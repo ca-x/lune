@@ -59,7 +59,9 @@ export function playerKeys(
   if (oldTab === null) video.tabIndex = 0;
   const doc = video.ownerDocument;
   const neutral = (node: EventTarget | null) =>
-    node === doc.body || node === doc.documentElement;
+    node === doc.body ||
+    node === doc.documentElement ||
+    (node instanceof HTMLElement && node.matches("main#content"));
   function keydown(event: KeyboardEvent) {
     // Native media buttons and the timeline retarget keyboard events to the
     // video host, but only the directly focused video matches :focus.

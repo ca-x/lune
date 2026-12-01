@@ -9,9 +9,12 @@ The optional second executable must embed a build with a different entry hash.
 import argparse
 import re
 import shutil
-from time import monotonic
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
+from time import monotonic
 from urllib.parse import urlencode, urlsplit
 
 from smoke import CONFIG, FILM_ID, TITLE, FixtureHandler, check, setup
@@ -36,6 +39,49 @@ class PwaUpstream(FixtureHandler):
             self.reply(b'{"status":"ok","data":{"movie_count":0}}', 'application/json')
         else:
             super().do_GET()
+
+
+class GatewayOutage(FixtureHandler):
+    def do_GET(self):
+        server = self.server
+        if urlsplit(self.path).path == '/healthz':
+            start = monotonic()
+            server.probes.append(start)
+            if server.health == 'stalled':
+                # A real stalled HTTP exchange. Measure cancellation at the peer.
+                self.connection.settimeout(8)
+                try:
+                    closed = self.connection.recv(1) == b''
+                except ConnectionResetError:
+                    closed = True
+                except TimeoutError:
+                    closed = False
+                server.disconnects.append((start, monotonic(), closed))
+                return
+            if server.health == 'ok':
+                self.reply(b'{"status":"ok"}', 'application/json')
+                return
+            if server.health == 'starting':
+                self.reply(b'{"status":"starting"}', 'application/json')
+                return
+        elif urlsplit(self.path).path == '/watch-room':
+            server.documents.append(self.path)
+        self.reply(b'Gateway unavailable', 'text/plain', 503, {'Cache-Control': 'no-store'})
+
+
+@contextmanager
+def gateway(app, health):
+    origin = urlsplit(app.client.origin)
+    with ThreadingHTTPServer((origin.hostname, origin.port), GatewayOutage) as server:
+        server.health = health
+        server.probes, server.disconnects, server.documents = [], [], []
+        thread = Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def cache_privacy(page, origin):
@@ -72,7 +118,16 @@ def installed_shell(page, entry):
 
 
 def current_shell(name):
-    check(int(name.rsplit('-v', 1)[1]) >= 4, f'current build reused a pre-v4 shell cache: {name}')
+    check(int(name.rsplit('-v', 1)[1]) >= 5, f'current build reused a pre-v5 shell cache: {name}')
+
+
+def reconnect(context, page):
+    url = page.url
+    context.set_offline(False)
+    # replaceState emits a same-document navigation before the real reload.
+    page.wait_for_function("document.querySelector('html:not([data-lune-offline]) #root')?.childElementCount > 0")
+    check(page.url == url,
+          'existing offline tab did not restore the online document at its URL')
 
 
 def ready(page):
@@ -216,6 +271,67 @@ def offline(context, app, page, invite, entry, chinese, localized=True, custom=N
         cache_privacy(page, app.client.origin)
 
 
+def recovery(context, app, page, entry, chinese):
+    # Start on an offline deep link. From the online event through recovery,
+    # only the installed application can navigate this tab.
+    path = '/watch-room?view=pwa-recovery'
+    url = app.client.origin + path + '#resume'
+    offline_document(page, url, entry, chinese)
+    history_length = page.evaluate('history.length')
+    health_url = app.client.origin + '/healthz'
+    with gateway(app, 'unavailable') as outage:
+        with page.expect_response(lambda r: r.url == health_url and r.status == 503, timeout=6000):
+            context.set_offline(False)
+        with page.expect_response(lambda r: r.url == health_url and r.ok, timeout=8000):
+            outage.health = 'starting'
+        check(not outage.documents and page.locator('html[data-lune-offline]').count() == 1,
+              'online event or unsuccessful health probe reloaded the offline tab')
+        # A healthy load balancer may still return 503 for the actual document.
+        old_document = page.evaluate('performance.timeOrigin')
+        with page.expect_response(lambda r: r.request.is_navigation_request() and r.url == app.client.origin + path,
+                                  timeout=10000):
+            outage.health = 'ok'
+        page.wait_for_function('t => performance.timeOrigin !== t && document.documentElement.hasAttribute("data-lune-offline")',
+                               arg=old_document)
+        check(outage.documents == [path] and page.url == url and page.locator('html[data-lune-offline]').count() == 1,
+              f'gateway 503 deep link: requests={outage.documents}, URL={page.url}, expected={url}')
+    # app.start() independently reads the real /healthz JSON. The browser's
+    # response body is discarded by Chromium when its successful probe reloads.
+    with page.expect_response(lambda r: r.url == health_url and r.ok and not r.from_service_worker, timeout=15000):
+        app.start()
+    page.get_by_role('heading', name='一起看' if chinese else 'Watch together').wait_for(timeout=15000)
+    check(page.url == url and page.evaluate('history.length') == history_length and
+          page.locator('html[data-lune-offline]').count() == 0 and page.locator('#root').is_visible(),
+          'automatic recovery changed the URL/history or left the offline shell visible')
+    check(page.evaluate("async () => (await (await fetch('/api/session')).json()).username") == app.owner,
+          'recovered page lost the authenticated account')
+    print('PASS  Online event, health 503, healthy probe with document 503, then automatic signed-in recovery at the same URL/query/fragment', flush=True)
+
+    app.stop()
+    path = '/watch-room?view=stalled-health'
+    with gateway(app, 'stalled') as outage:
+        offline_document(page, app.client.origin + path, entry, chinese)
+        deadline = monotonic() + 45
+        while True:
+            now = monotonic()
+            check(len(outage.probes) <= 5, 'stalled health probes exceeded the five-request budget')
+            check(now < deadline, 'stalled health probes did not stop within the retry budget')
+            if outage.disconnects:
+                start, end, closed = outage.disconnects[-1]
+                check(closed and end - start < 6, 'browser did not cancel its stalled health request within 6s')
+                if len(outage.disconnects) == len(outage.probes) and now - end >= 8:
+                    break
+            page.wait_for_timeout(100)
+        spans = sorted(outage.disconnects)
+        check(len(spans) >= 2 and all(next_start >= end for (_, end, _), (next_start, _, _) in zip(spans, spans[1:])),
+              'expected non-overlapping health retries after a stalled probe')
+        check(outage.documents == [path] and page.locator('html[data-lune-offline]').count() == 1,
+              'unhealthy gateway caused a reload loop or exposed the application')
+        print(f'PASS  {len(spans)} sequential stalled health probes, longest {max(end-start for start,end,_ in spans):.2f}s, '
+              '8s quiet after last cancellation, one document navigation', flush=True)
+    cache_privacy(page, app.client.origin)
+
+
 def private_requests(page, app):
     owner = app.owner
     registry = '/api/plugins?' + urlencode({'expectedUser': owner})
@@ -343,7 +459,7 @@ def run(context, binary, updated, chinese):
             app.login().close()
             cfg.setdefault('SiteConfig', {})['SiteName'] = custom
             app.client.open(CONFIG, method='PUT', data=cfg).close()
-            context.set_offline(False)
+            reconnect(context, page)
             page.goto(origin + '/watch-room')
             check_install_language(page, chinese, custom=custom)
             switch_language(page, chinese, custom)
@@ -353,7 +469,7 @@ def run(context, binary, updated, chinese):
             app.start()
             cfg['SiteConfig']['SiteName'] = '月白 Lune'
             app.client.open(CONFIG, method='PUT', data=cfg).close()
-            context.set_offline(False)
+            reconnect(context, page)
             page.goto(origin + '/watch-room')
             check_install_language(page, not chinese)
             offline(context, app, page, invite, first, not chinese, private_urls=private_urls)
@@ -362,29 +478,43 @@ def run(context, binary, updated, chinese):
         if updated:
             shutil.copy2(updated, app.binary)
             app.start()
+            # Keep the legacy tab open throughout activation. Earlier releases
+            # can miss the online event; a second tab visits the new production app.
+            legacy = page
             context.set_offline(False)
+            page = context.new_page()
+            new_cdp = context.new_cdp_session(page)
+            new_cdp.on('ServiceWorker.workerVersionUpdated', activated)
+            new_cdp.send('ServiceWorker.enable')
             page.goto(origin + '/watch-room')
             page.get_by_role('heading', name='一起看' if chinese else 'Watch together').wait_for()
             with app.client.open('/sw.js') as worker:
                 changed_worker = old_worker != worker.read()
             if changed_worker:
-                # Ask the browser to check now instead of relying on its periodic update timer.
-                page.evaluate('async () => { await (await navigator.serviceWorker.ready).update(); }')
                 deadline = monotonic() + 30
                 while not active_versions - previous_versions:
-                    check(monotonic() < deadline, 'Chromium did not activate a second worker version')
+                    if monotonic() >= deadline:
+                        workers = page.evaluate('''async () => {
+                          const reg = await navigator.serviceWorker.getRegistration();
+                          return Object.fromEntries(['active', 'waiting', 'installing'].map(k =>
+                            [k, reg[k] && [reg[k].scriptURL, reg[k].state]]));
+                        }''')
+                        raise AssertionError(f'Chromium did not activate a second worker version: {workers}')
                     page.wait_for_timeout(100)
             second = ready(page)
             check(first != second, 'builds must have distinct entry hashes')
             second_shell = installed_shell(page, second)
             current_shell(second_shell)
             cdp.detach()
+            new_cdp.detach()
+            legacy.close()
             private_urls = private_requests(page, app)
             check_install_language(page, chinese)
             offline(context, app, page, invite, second, chinese, private_urls=private_urls)
             print(f'PASS  Existing installation {first_shell} → {second_shell}, {first} → {second}; '
                   f'worker replacement observed: {changed_worker}', flush=True)
         print('PASS  Four cold offline routes, unlisted and API navigation denied, private JSON and full/range media uncached', flush=True)
+        recovery(context, app, page, second if updated else first, chinese if updated else not chinese)
 
 
 if __name__ == '__main__':

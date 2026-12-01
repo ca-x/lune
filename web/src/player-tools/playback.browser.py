@@ -137,7 +137,7 @@ def page_shortcuts(browser, origin, clip):
     expect(scope).to_have_value("series")
     title = page.get_by_role("heading", name="Keyboard fixture")
     title.click()
-    assert page.evaluate("document.activeElement === document.body")
+    assert page.evaluate("document.activeElement.matches('main#content, body')")
     video.evaluate("v => { v.currentTime = 20; v.pause() }")
     page.wait_for_function('!document.querySelector("video").seeking')
     scroll = page.evaluate("window.scrollY")
@@ -186,11 +186,11 @@ def page_shortcuts(browser, origin, clip):
     assert not page.evaluate("!!document.fullscreenElement")
     key("Escape")
     expect(page.get_by_role("dialog")).to_have_count(0)
-    # A native manual popover can open while focus remains on the body.
+    # A native manual popover can open while focus remains on the page.
     title.click()
     page.evaluate("""() => {const p = document.createElement('div'); p.popover = 'manual';
       p.textContent = 'Open popover'; document.body.append(p); p.showPopover()}""")
-    assert page.evaluate("document.activeElement === document.body")
+    assert page.evaluate("document.activeElement.matches('main#content, body')")
     key("f")
     key("Space")
     assert video.evaluate("v => v.paused && !document.fullscreenElement")
