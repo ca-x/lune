@@ -33,7 +33,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]
+          number='(0|[1-9][0-9]*)'
+          pre='(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)'
+          pattern="^v${number}\.${number}\.${number}(-${pre}(\.${pre})*)?$"
+          [[ "$TAG" =~ $pattern ]]
           [[ ${#TAG} -le 128 ]]
           # GraphQL variables are expanded by the API server.
           # shellcheck disable=SC2016
