@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""Optional browser smoke. Requires Python Playwright, Chromium and ffmpeg (libx264).
+
+    python -m playwright install chromium
+    python scripts/browser-smoke.py target/release/lune [--chromium /path/to/chromium]
+
+For the stdlib-only CI suite run scripts/smoke.py with the same binary.
+"""
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+from urllib.parse import urlsplit
+
+# Keep the test import and generated media out of the checkout.
+sys.dont_write_bytecode = True
+from smoke import CONFIG, KEY, TITLE, arguments, check, setup
+
+
+def generate_media(directory):
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg:
+        raise SystemExit('Browser smoke requires ffmpeg on PATH with the libx264 encoder.')
+    common = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-y']
+    subprocess.run(common + ['-f', 'lavfi', '-i', 'testsrc2=size=256x144:rate=12', '-t', '12',
+                             '-c:v', 'libx264', '-threads', '2', '-preset', 'ultrafast',
+                             '-pix_fmt', 'yuv420p', '-g', '12', '-sc_threshold', '0',
+                             '-movflags', '+faststart', 'film.mp4'], cwd=directory, check=True, timeout=45)
+    subprocess.run(common + ['-i', 'film.mp4', '-c', 'copy', '-f', 'hls', '-hls_time', '1',
+                             '-hls_playlist_type', 'vod', '-hls_segment_filename', 'part%02d.ts',
+                             'live.m3u8'], cwd=directory, check=True, timeout=30)
+
+
+def assert_layout(page, selector):
+    selector.wait_for()
+    check(page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'),
+          f'horizontal overflow on {urlsplit(page.url).path}')
+    rect = selector.bounding_box()
+    view = page.viewport_size
+    check(rect and rect['x'] >= -1 and rect['x'] + rect['width'] <= view['width'] + 1,
+          f'content exceeds viewport: {rect} in {view}')
+
+
+def login(page, app, english):
+    username, secret, submit = ('Username', 'Password', 'Sign in') if english else ('用户名', '密码', '登录')
+    page.get_by_label(username, exact=True).fill(app.owner)
+    page.get_by_label(secret, exact=True).fill(app.secret)
+    page.get_by_role('button', name=submit, exact=True).click()
+    page.get_by_role('heading', name='Library' if english else '片库', exact=True).wait_for()
+    check_identity(page, english)
+    for next_english in (not english, english):
+        menu = '账户菜单' if next_english else 'Account menu'
+        switch = '切换至英文' if next_english else 'Switch to Chinese'
+        page.get_by_role('button', name=menu, exact=True).click()
+        page.get_by_role('button', name=switch, exact=True).click()
+        page.keyboard.press('Escape')
+        page.get_by_role('heading', name='Library' if next_english else '片库', exact=True).wait_for()
+        check_identity(page, next_english)
+
+
+def check_identity(page, english):
+    from playwright.sync_api import expect
+
+    expect(page.locator('html')).to_have_attribute('lang', 'en' if english else 'zh-CN')
+    product = re.compile('Lune', re.IGNORECASE) if english else re.compile('月白')
+    expect(page).to_have_title(product)
+    name = page.locator('.brand').first.inner_text().strip()
+    wrong_script = r'[\u3400-\u9fff]' if english else r'[a-zA-Z]'
+    check(product.search(name) and not re.search(wrong_script, name + page.title()),
+          f'mixed or missing localized product name: {name!r}, {page.title()!r}')
+
+
+def choose_theme(page, english, choice):
+    from playwright.sync_api import expect
+
+    panel_name = 'Appearance' if english else '外观'
+    page.get_by_role('button', name=panel_name, exact=True).click()
+    panel = page.get_by_role('dialog', name=panel_name, exact=True)
+    assert_layout(page, panel)
+    modes = panel.get_by_role('group', name='Appearance' if english else '显示模式', exact=True)
+    labels = ('System', 'Light', 'Dark') if english else ('跟随系统', '浅色', '深色')
+    expect(modes.get_by_role('radio')).to_have_count(len(labels))
+    for label in labels:
+        expect(modes.get_by_role('radio', name=label, exact=True)).to_be_attached()
+    radio = modes.get_by_role('radio', name=choice, exact=True)
+    # The visible label and its native input share the same pointer target.
+    modes.locator('label').filter(has=page.get_by_role('radio', name=choice, exact=True)).click()
+    expect(radio).to_be_checked()
+    page.keyboard.press('Escape')
+    expect(panel).to_be_hidden()
+
+
+def expect_theme(page, theme):
+    from playwright.sync_api import expect
+
+    expect(page.locator('html')).to_have_attribute('data-theme', theme)
+
+
+def play(page, name, mobile=False):
+    video = page.locator('video')
+    assert_layout(page, video)
+    try:
+        # A mobile browser can defer the first HLS segment until a user starts playback.
+        page.wait_for_function("document.querySelector('video')?.src", timeout=15_000)
+        if not mobile:
+            page.get_by_role('button', name='Playback', exact=True).wait_for()
+            page.get_by_role('heading', name=TITLE, exact=True).click()
+        if video.evaluate('v => v.paused'):
+            if mobile:
+                video.scroll_into_view_if_needed()
+                # Chromium's native touch controls put the play toggle above the scrubber.
+                rect = video.bounding_box()
+                page.touchscreen.tap(rect['x'] + 24, rect['y'] + rect['height'] - 48)
+            else:
+                page.keyboard.press('Space')
+        start, frames = video.evaluate('v => [v.currentTime, v.getVideoPlaybackQuality().totalVideoFrames]')
+        page.wait_for_function('''([start, frames]) => {
+            const v = document.querySelector('video');
+            return v && !v.paused && !v.seeking && !v.error && v.videoWidth > 0 &&
+                v.currentTime >= start + 2 && v.getVideoPlaybackQuality().totalVideoFrames >= frames + 5;
+        }''', arg=[start, frames], timeout=15_000)
+        if not mobile:
+            page.keyboard.press('Space')
+            page.wait_for_function("document.querySelector('video').paused")
+        end = video.evaluate('v => v.currentTime')
+    except Exception as error:
+        state = video.evaluate('''v => ({time: v.currentTime, readyState: v.readyState,
+            networkState: v.networkState, error: v.error?.message, paused: v.paused})''')
+        raise AssertionError(f'{name} playback failed: {state}') from error
+    print(f'PASS  {name} decoded frames, currentTime {start:.2f}s → {end:.2f}s', flush=True)
+    return end
+
+
+def keyboard(page):
+    video = page.locator('video')
+    heading = page.get_by_role('heading', name=TITLE, exact=True)
+    heading.click()
+    check(page.evaluate('document.activeElement === document.body'), 'expected page keyboard focus')
+    start = video.evaluate('v => v.currentTime')
+    scroll = page.evaluate('window.scrollY')
+    page.keyboard.press('Space')
+    page.wait_for_function("t => document.querySelector('video').currentTime > t + 0.25", arg=start)
+    page.keyboard.press('Space')
+    page.wait_for_function("document.querySelector('video').paused")
+    check(abs(page.evaluate('window.scrollY') - scroll) < 2, 'Space scrolled instead of controlling the player')
+    paused = video.evaluate('v => v.currentTime')
+    page.keyboard.press('ArrowRight')
+    page.wait_for_function("t => document.querySelector('video').currentTime >= t", arg=min(paused + 9, 12))
+    page.keyboard.press('ArrowLeft')
+    page.wait_for_function("document.querySelector('video').currentTime < 3")
+    page.keyboard.press('f')
+    page.wait_for_function('!!document.fullscreenElement')
+    page.keyboard.press('f')
+    page.wait_for_function('!document.fullscreenElement')
+    # A focused form control retains its own normal arrow-key behavior.
+    speed = page.get_by_role('combobox', name='Playback speed')
+    speed.focus()
+    speed.press('ArrowDown')
+    check(speed.input_value() == '1.25', 'ArrowDown did not change the focused speed selector')
+    check(video.evaluate('v => v.paused && v.volume === 1'), 'page shortcut consumed a form control key')
+    print('PASS  Page-focused playback, seeking, fullscreen and native speed selector keyboard controls', flush=True)
+
+
+def browse_filters(page):
+    from playwright.sync_api import expect
+
+    # Each ordering is distinct, so an inert control cannot accidentally pass.
+    titles = page.locator('.film-card strong')
+    expect(titles).to_have_text([TITLE, 'Zenith', 'Apparition'])
+    toggle = page.get_by_role('button', name='Filter and sort')
+    toggle.click()
+    sort = page.get_by_role('combobox', name='Sort this page')
+    sort.select_option(label='Title A–Z')
+    expect(titles).to_have_text(['Apparition', TITLE, 'Zenith'])
+    sort.select_option(label='Title Z–A')
+    expect(titles).to_have_text(['Zenith', TITLE, 'Apparition'])
+    sort.select_option(label='Newest first')
+    expect(titles).to_have_text([TITLE, 'Apparition', 'Zenith'])
+    sort.select_option(label='Oldest first')
+    expect(titles).to_have_text(['Zenith', 'Apparition', TITLE])
+    page.get_by_role('combobox', name='Year on this page').select_option('2014')
+    expect(titles).to_have_text(['Apparition'])
+    search = page.get_by_role('searchbox', name='Search this source')
+    search.fill(TITLE)
+    search.press('Enter')
+    expect(titles).to_have_text([TITLE])
+    page.reload()
+    expect(titles).to_have_text([TITLE])
+    expect(search).to_have_value(TITLE)
+    expect(sort).to_have_value('oldest')
+    toggle.click()
+    expect(search).to_be_hidden()
+    print('PASS  In-source search, title/year ordering, year filter and restored browse URL', flush=True)
+
+
+def featured_titles(page):
+    from playwright.sync_api import expect
+
+    feature = page.get_by_role('region', name='In focus', exact=True)
+    title = feature.get_by_role('heading')
+    expect(title).to_have_text(TITLE)
+    next_title = feature.get_by_role('button', name='Next featured title')
+    next_title.click()
+    expect(title).to_have_text('Zenith')
+    next_title.press('ArrowLeft')
+    expect(title).to_have_text(TITLE)
+    feature.get_by_role('link', name='Play', exact=True).click()
+    expect(page.get_by_role('heading', name=TITLE, exact=True)).to_be_visible()
+    page.wait_for_function('''() => {
+        const v = document.querySelector('video');
+        return v && !v.paused && v.currentTime > 0.25 && v.getVideoPlaybackQuality().totalVideoFrames > 0;
+    }''')
+    page.go_back()
+    expect(feature).to_be_visible()
+    print('PASS  Featured title carousel, keyboard navigation and Play action', flush=True)
+
+
+def desktop(page, app, upstream):
+    page.goto('/login')
+    page.get_by_label('用户名', exact=True).wait_for()
+    check_identity(page, english=False)
+    choose_theme(page, False, '跟随系统')
+    page.emulate_media(color_scheme='dark')
+    expect_theme(page, 'dark')
+    page.emulate_media(color_scheme='light')
+    expect_theme(page, 'light')
+    light = page.locator('html').evaluate('el => getComputedStyle(el).backgroundColor')
+    page.get_by_role('button', name='切换至英文', exact=True).click()
+    check_identity(page, english=True)
+    choose_theme(page, True, 'Dark')
+    expect_theme(page, 'dark')
+    page.reload()
+    page.get_by_label('Username', exact=True).wait_for()
+    check_identity(page, english=True)
+    expect_theme(page, 'dark')
+    root = page.locator('html')
+    check(root.get_attribute('lang') == 'en' and root.evaluate('el => getComputedStyle(el).backgroundColor') != light,
+          'language and visible theme must persist after reload')
+    login(page, app, english=True)
+    nav = page.get_by_role('navigation', name='Main navigation')
+    assert_layout(page, nav)
+    page.get_by_role('button', name='Account menu').click()
+    page.get_by_role('link', name='Administration').click()
+    config = page.request.get(CONFIG).json()
+    config.update(upstream.config())
+    page.get_by_text('Advanced configuration', exact=True).click()
+    page.get_by_label('Configuration file').fill(json.dumps(config))
+    with page.expect_response(lambda r: urlsplit(r.url).path == CONFIG and r.request.method == 'PUT') as saved:
+        page.get_by_role('button', name='Save configuration').click()
+    check(saved.value.ok, f'config editor PUT returned HTTP {saved.value.status}')
+    check(page.request.get(CONFIG).json() == config, 'persisted config differs from submitted editor contents')
+    nav.get_by_role('link', name='Library').click()
+    page.get_by_role('combobox', name='Video source').select_option('fast')
+    featured_titles(page)
+    page.get_by_role('button', name='Fixture films').click()
+    browse_filters(page)
+    network = page.context.new_cdp_session(page)
+    network.send('Network.enable')
+    network.send('Network.emulateNetworkConditions', {'offline': False, 'latency': 350,
+                                                      'downloadThroughput': 125_000, 'uploadThroughput': 125_000})
+    upstream.slow_started.clear()
+    upstream.release_slow.clear()
+    try:
+        page.get_by_role('searchbox').fill(TITLE)
+        page.get_by_role('button', name='Submit search').click()
+        page.get_by_role('heading', name='Search results').wait_for()
+        result = page.get_by_role('link', name=re.compile(r'\bObservatory\b'))
+        result.wait_for(timeout=6_000)
+        check(upstream.slow_started.wait(2), 'search page did not query the slow CMS')
+        check(not page.get_by_role('link', name=re.compile(TITLE + ' Archive')).count(),
+              'slow CMS result rendered before the delayed source responded')
+    finally:
+        upstream.release_slow.set()
+        network.send('Network.emulateNetworkConditions', {'offline': False, 'latency': 0,
+                                                          'downloadThroughput': -1, 'uploadThroughput': -1})
+        network.detach()
+    page.get_by_role('link', name=re.compile(TITLE + ' Archive')).wait_for()
+    result.click()
+    page.get_by_role('heading', name=TITLE, exact=True).wait_for()
+    page.get_by_role('button', name='Save', exact=True).click()
+    page.get_by_role('button', name='Saved', exact=True).wait_for()
+    position = play(page, 'Desktop MP4')
+    check(upstream.media_requested['.mp4'].is_set(), 'MP4 fixture never requested')
+    # A timeupdate can save before pause. Wait for the final position in the database.
+    page.wait_for_function('''async ([key, position]) => {
+        const response = await fetch('/api/playrecords');
+        return (await response.json())[key]?.play_time >= Math.floor(position);
+    }''', arg=[KEY, position], timeout=10_000, polling=200)
+    app.stop()
+    app.start()
+    page.goto('/history')
+    page.get_by_role('heading', name='Watch history').wait_for()
+    page.get_by_role('link', name=re.compile(TITLE)).click()
+    page.get_by_role('button', name='Saved', exact=True).wait_for()
+    page.wait_for_function('''position => {
+        const v = document.querySelector('video');
+        return v && v.readyState >= 1 && Math.abs(v.currentTime - Math.floor(position)) < 1;
+    }''', arg=position, timeout=10_000)
+    keyboard(page)
+    print('PASS  Desktop language/theme, config editor, progressive search, favorite and resume after restart', flush=True)
+
+
+def mobile(page, app, upstream):
+    page.goto('/login')
+    page.get_by_label('用户名', exact=True).wait_for()
+    check_identity(page, english=False)
+    page.get_by_role('button', name='切换至英文', exact=True).click()
+    check_identity(page, english=True)
+    choose_theme(page, True, 'Light')
+    page.emulate_media(color_scheme='dark')
+    expect_theme(page, 'light')
+    page.get_by_role('button', name=re.compile('Switch to Chinese', re.IGNORECASE)).click()
+    check_identity(page, english=False)
+    login(page, app, english=False)
+    nav = page.get_by_role('navigation', name='移动导航')
+    assert_layout(page, nav)
+    nav.get_by_role('link', name='收藏').click()
+    page.get_by_role('heading', name='我的收藏').wait_for()
+    page.get_by_role('link', name=re.compile(TITLE)).wait_for()
+    nav.get_by_role('link', name='直播').click()
+    page.get_by_role('heading', name='电视直播').wait_for()
+    page.get_by_role('button', name=re.compile('Lune One')).click()
+    page.get_by_role('heading', name='Lune One').wait_for()
+    play(page, 'Mobile HLS via M3U channel', mobile=True)
+    check(all(upstream.media_requested[ext].is_set() for ext in ('.m3u8', '.ts')),
+          'expected requests for the HLS manifest and a transport stream segment')
+
+
+def run(args, playwright):
+    with setup(args.binary) as (app, upstream):
+        generate_media(upstream.media_dir)
+        browser = playwright.chromium.launch(executable_path=args.chromium)
+        try:
+            for scenario, viewport, touch in [(desktop, (1280, 800), False), (mobile, (390, 844), True)]:
+                context = browser.new_context(base_url=app.client.origin, locale='zh-CN', color_scheme='light',
+                                              viewport={'width': viewport[0], 'height': viewport[1]},
+                                              is_mobile=touch, has_touch=touch)
+                errors = []
+                allowed = {urlsplit(app.client.origin).netloc, urlsplit(upstream.origin).netloc}
+
+                def local_only(route):
+                    if urlsplit(route.request.url).netloc in allowed:
+                        route.continue_()
+                    else:
+                        errors.append('unexpected external request: ' + urlsplit(route.request.url).netloc)
+                        route.abort()
+
+                try:
+                    context.route(re.compile(r'^https?://'), local_only)
+                    page = context.new_page()
+                    page.on('pageerror', lambda error: errors.append(str(error)))
+                    page.set_default_timeout(10_000)
+                    scenario(page, app, upstream)
+                    check(not errors, f'{scenario.__name__}: {errors}')
+                finally:
+                    context.close()
+        finally:
+            browser.close()
+
+
+if __name__ == '__main__':
+    args = arguments(__doc__, browser=True)
+    try:
+        from playwright.sync_api import sync_playwright
+    except ModuleNotFoundError:
+        sys.exit('Browser smoke requires Python Playwright. Install playwright in your test environment.')
+    with sync_playwright() as driver:
+        run(args, driver)

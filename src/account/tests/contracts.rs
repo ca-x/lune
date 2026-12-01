@@ -1,0 +1,397 @@
+use super::*;
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode},
+    response::Response,
+};
+use tower::ServiceExt;
+
+const PHRASE: &str = "snapshot fixture";
+
+async fn call(
+    app: &Router,
+    method: Method,
+    path: &str,
+    cookie: &str,
+    body: Value,
+    status: StatusCode,
+) -> Response {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("Cookie", cookie)
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), status, "request to {path}");
+    response
+}
+async fn get(app: &Router, path: &str, cookie: &str) -> Value {
+    let r = call(app, Method::GET, path, cookie, Value::Null, StatusCode::OK).await;
+    serde_json::from_slice(&to_bytes(r.into_body(), 1024 * 1024).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn sqlite_access_retries_and_restore() {
+    contract("sqlite::memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires LUNE_TEST_POSTGRES_URL with permission to create a temporary schema"]
+async fn postgres_access_retries_and_restore() {
+    let address = std::env::var("LUNE_TEST_POSTGRES_URL").unwrap();
+    let db = sea_orm::Database::connect(&address).await.unwrap();
+    let schema = format!("lune_test_{:016x}", rand::random::<u64>());
+    db.execute_unprepared(&format!("CREATE SCHEMA {schema}"))
+        .await
+        .unwrap();
+    let mut uri = url::Url::parse(&address).unwrap();
+    uri.query_pairs_mut()
+        .append_pair("options", &format!("-c search_path={schema}"));
+    contract(uri.as_str()).await;
+    db.execute_unprepared(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
+}
+
+async fn contract(uri: &str) {
+    use axum::http::StatusCode as S;
+    let state = AppState {
+        db: storage::connect(uri).await.unwrap(),
+        http: Default::default(),
+        owner: "owner".into(),
+        catalog: Default::default(),
+        rooms: Default::default(),
+    };
+    let hash = hash_secret("test-fixture".into()).await.unwrap();
+    for name in ["owner", "staff", "alice", "bob"] {
+        create(&state.db, name, hash.clone()).await.unwrap();
+    }
+    viewer::Entity::update_many()
+        .col_expr(viewer::Column::Admin, sea_orm::sea_query::Expr::value(true))
+        .filter(viewer::Column::Username.eq("staff"))
+        .exec(&state.db)
+        .await
+        .unwrap();
+    let config = json!({"SiteConfig":{"TMDBApiKey":"private-fixture-key"},"UserConfig":{"Users":[{"username":"alice","enabledApis":["library"]}]},"api_site":{"library":{"api":"https://family.example/"},"extra":{"api":"https://other.example/"}},"tvbox":{"enabled":true,"device_token":"test-only-device-token-with-over-32-bytes","public_url":"https://fixture.example"}});
+    storage::save_config(&state.db, &config).await.unwrap();
+    let app = crate::app(state.clone());
+    let db = &state.db;
+    let cookie = |name| async move { format!("user_auth={}", issue(db, name).await.unwrap()) };
+    let (owner, staff, alice, bob) = tokio::join!(
+        cookie("owner"),
+        cookie("staff"),
+        cookie("alice"),
+        cookie("bob")
+    );
+    for path in [
+        "/api/favorites",
+        "/api/admin/config_file",
+        "/api/sources",
+        "/api/watch-room/config",
+        "/api/discovery/providers",
+        "/api/emby/sources",
+        "/api/player-tools/capabilities",
+        "/api/media/relay/example/stream.mp4",
+    ] {
+        call(&app, Method::GET, path, "", Value::Null, S::UNAUTHORIZED).await;
+    }
+    assert!(
+        !get(&app, "/api/server-config", "")
+            .await
+            .to_string()
+            .contains("private-fixture-key")
+    );
+    assert_eq!(
+        get(&app, "/api/admin/config_file", &owner).await["SiteConfig"]["TMDBApiKey"],
+        "private-fixture-key"
+    );
+    assert_eq!(
+        get(&app, "/api/tvbox/status", &alice).await["sites"],
+        json!([{"id":"library","name":"library"}])
+    );
+    for role in [&alice, &staff] {
+        call(
+            &app,
+            Method::GET,
+            "/api/admin/config_file",
+            role,
+            Value::Null,
+            S::FORBIDDEN,
+        )
+        .await;
+        for path in [
+            "/api/admin/data_migration/export",
+            "/api/admin/data_migration/import",
+        ] {
+            call(&app, Method::POST, path, role, json!({}), S::FORBIDDEN).await;
+        }
+    }
+    call(
+        &app,
+        Method::GET,
+        "/api/admin/user",
+        &alice,
+        Value::Null,
+        S::FORBIDDEN,
+    )
+    .await;
+    call(
+        &app,
+        Method::GET,
+        "/api/admin/user",
+        &staff,
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    call(
+        &app,
+        Method::POST,
+        "/api/admin/user",
+        &staff,
+        json!({"action":"setAdmin","targetUsername":"bob"}),
+        S::FORBIDDEN,
+    )
+    .await;
+    let mut base = json!({"title":"Film","source_name":"Home","save_time":100,"play_time":10,"index":1,"total_episodes":3});
+    call(
+        &app,
+        Method::POST,
+        "/api/playrecords",
+        &bob,
+        json!({"key":"home+1","expectedUser":"alice","record":base}),
+        S::CONFLICT,
+    )
+    .await;
+    for (kind, path) in [
+        ("favorite", "/api/favorites"),
+        ("record", "/api/playrecords"),
+    ] {
+        let save = |value: Value| {
+            call(
+                &app,
+                Method::POST,
+                path,
+                &alice,
+                json!({"key":"home+1",kind:value}),
+                S::OK,
+            )
+        };
+        let mut newer = base.clone();
+        newer["save_time"] = json!(200);
+        newer["play_time"] = json!(25);
+        tokio::join!(save(base.clone()), save(newer.clone()));
+        tokio::join!(save(base.clone()), save(newer.clone()));
+        assert_eq!(get(&app, path, &alice).await["home+1"]["play_time"], 25);
+        assert_eq!(get(&app, path, &bob).await, json!({}));
+        let params = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("key", "home+1")
+            .append_pair("save_time", "201")
+            .finish();
+        let deletion = format!("{path}?{params}");
+        call(&app, Method::DELETE, &deletion, &alice, Value::Null, S::OK).await;
+        save(newer.clone()).await;
+        assert_eq!(get(&app, path, &alice).await, json!({}));
+        newer["save_time"] = json!(202);
+        save(newer).await;
+        call(&app, Method::DELETE, &deletion, &alice, Value::Null, S::OK).await;
+        assert_eq!(get(&app, path, &alice).await["home+1"]["save_time"], 202);
+    }
+    versioned_deletes(&app, &bob).await;
+    let stats = "/api/user/my-stats";
+    let before = get(&app, stats, &alice).await;
+    assert_eq!(before["totalWatchTime"], 50.0);
+    assert_eq!(before["totalPlays"], 2);
+    let delta = json!({"timestamp":501,"movieKey":"home+1","watchTime":6});
+    let add = |v: Value| call(&app, Method::POST, stats, &alice, v, S::OK);
+    tokio::join!(add(delta.clone()), add(delta.clone()));
+    add(json!({"timestamp":500,"movieKey":"home+1","watchTime":3})).await;
+    let count = get(&app, stats, &alice).await;
+    assert_eq!(count["totalWatchTime"], 59.0);
+    assert_eq!(count["lastPlayTime"], 501);
+    let login = || {
+        call(
+            &app,
+            Method::PUT,
+            stats,
+            &alice,
+            json!({"loginTime":400}),
+            S::OK,
+        )
+    };
+    tokio::join!(login(), login());
+    assert_eq!(get(&app, stats, &alice).await["loginCount"], 1);
+    add(json!({"timestamp":700,"movieKey":"all","watchTime":40,"isRecalculation":true})).await;
+    add(delta).await;
+    assert_eq!(get(&app, stats, &alice).await["totalWatchTime"], 40.0);
+    let backup = call(
+        &app,
+        Method::POST,
+        "/api/admin/data_migration/export",
+        &owner,
+        json!({"password":PHRASE}),
+        S::OK,
+    )
+    .await;
+    let bytes = to_bytes(backup.into_body(), 8 * 1024 * 1024).await.unwrap();
+    base["save_time"] = json!(1000);
+    call(
+        &app,
+        Method::POST,
+        "/api/favorites",
+        &alice,
+        json!({"key":"after+backup","favorite":base}),
+        S::OK,
+    )
+    .await;
+    let params = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("key", "after+backup")
+        .append_pair("versioned", "true")
+        .finish();
+    let revision = get(&app, &format!("/api/favorites?{params}"), &alice).await["revision"].clone();
+    let broken = super::super::backup::tests::unowned_entry(&bytes, PHRASE);
+    restore_with_queued_write(&app, &owner, &alice, &broken, S::BAD_REQUEST, S::OK).await;
+    assert_eq!(
+        get(&app, "/api/favorites", &alice).await["after+backup"]["save_time"],
+        1000
+    );
+    restore_with_queued_write(&app, &owner, &alice, &bytes, S::OK, S::UNAUTHORIZED).await;
+    call(
+        &app,
+        Method::GET,
+        "/api/favorites",
+        &alice,
+        Value::Null,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let fresh_cookie = cookie("alice").await;
+    call(
+        &app,
+        Method::POST,
+        "/api/favorites",
+        &fresh_cookie,
+        json!({"key":"after+backup","favorite":base,"revision":revision}),
+        S::PRECONDITION_FAILED,
+    )
+    .await;
+    let restored = get(&app, "/api/favorites", &fresh_cookie).await;
+    assert!(restored.get("after+backup").is_none());
+    assert!(restored.get("during+restore").is_none());
+    assert_eq!(restored["home+1"]["save_time"], 202);
+}
+
+async fn versioned_deletes(app: &Router, user: &str) {
+    use axum::http::StatusCode as S;
+    let path = "/api/playrecords";
+    let version = |key: &str| {
+        let q = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("key", key)
+            .append_pair("versioned", "true")
+            .finish();
+        format!("{path}?{q}")
+    };
+    let a = get(app, &version("home+fast"), user).await["revision"].clone();
+    let b = get(app, &version("home+queued"), user).await["revision"].clone();
+    let stamp = now() + 300_000;
+    let save = |key: &str, revision: &Value, time: i64, status| {
+        call(
+            app,
+            Method::POST,
+            path,
+            user,
+            json!({"key":key,"revision":revision,"record":{"title":"A","source_name":"Home","index":1,"save_time":time}}),
+            status,
+        )
+    };
+    save("home+fast", &a, stamp, S::OK).await;
+    call(
+        app,
+        Method::DELETE,
+        "/api/playrecords?expectedUser=alice",
+        user,
+        Value::Null,
+        S::CONFLICT,
+    )
+    .await;
+    assert_eq!(get(app, path, user).await["home+fast"]["save_time"], stamp);
+    let params = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("key", "home+fast")
+        .append_pair("operationId", "item-delete")
+        .finish();
+    let deletion = format!("{path}?{params}");
+    call(app, Method::DELETE, &deletion, user, Value::Null, S::OK).await;
+    assert_eq!(get(app, path, user).await, json!({}));
+    save("home+fast", &a, stamp + 1, S::PRECONDITION_FAILED).await;
+    let fresh = get(app, &version("home+fast"), user).await["revision"].clone();
+    save("home+fast", &fresh, stamp, S::OK).await;
+    call(app, Method::DELETE, &deletion, user, Value::Null, S::OK).await;
+    assert_eq!(get(app, path, user).await["home+fast"]["save_time"], stamp);
+    save("home+queued", &b, stamp, S::OK).await;
+    call(
+        app,
+        Method::DELETE,
+        "/api/playrecords?operationId=clear",
+        user,
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    assert_eq!(get(app, path, user).await, json!({}));
+    save("home+queued", &b, stamp + 10, S::PRECONDITION_FAILED).await;
+    save("home+fast", &fresh, stamp + 10, S::PRECONDITION_FAILED).await;
+    let fresh = get(app, &version("home+queued"), user).await["revision"].clone();
+    save("home+queued", &fresh, stamp - 300_000, S::OK).await;
+}
+
+async fn restore_with_queued_write(
+    app: &Router,
+    owner: &str,
+    alice: &str,
+    bytes: &[u8],
+    import_status: StatusCode,
+    queued_status: StatusCode,
+) {
+    // Hold an import mid-upload. A normal write arriving now must reauthenticate after restore.
+    let (ready, waiting) = tokio::sync::oneshot::channel();
+    let (resume, proceed) = tokio::sync::oneshot::channel();
+    let mut form = format!("--test\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n{PHRASE}\r\n--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"fixture.dat\"\r\n\r\n").into_bytes();
+    form.extend(bytes);
+    form.extend(b"\r\n--test--\r\n");
+    let body = Body::from_stream(
+        async_stream::stream! { ready.send(()).unwrap(); proceed.await.unwrap(); yield Ok::<_,std::io::Error>(form); },
+    );
+    let import = Request::builder()
+        .method(Method::POST)
+        .uri("/api/admin/data_migration/import")
+        .header("Content-Type", "multipart/form-data; boundary=test")
+        .header("Cookie", owner)
+        .body(body)
+        .unwrap();
+    let importing = tokio::spawn(app.clone().oneshot(import));
+    waiting.await.unwrap();
+    let write = call(
+        app,
+        Method::POST,
+        "/api/favorites",
+        alice,
+        json!({"key":"during+restore","favorite":{"title":"Late","source_name":"Home"}}),
+        queued_status,
+    );
+    tokio::pin!(write);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(30), &mut write)
+            .await
+            .is_err()
+    );
+    resume.send(()).unwrap();
+    assert_eq!(importing.await.unwrap().unwrap().status(), import_status);
+    write.await;
+}

@@ -1,0 +1,54 @@
+# LunaTV 对照与部署边界
+
+对照版本为 LunaTV Enhanced Edition `d37fb8fc`。Lune 保留影视聚合服务的使用流程，重新实现 Rust 服务端和 React 客户端。前端采用 Apache-2.0 的 Adobe React Aria Components、TanStack Query 和按需加载的 HLS.js、mpegts.js。[参考项目](https://github.com/SzeMeng76/LunaTV) · [React Aria Components](https://react-aria.adobe.com/)
+
+| 流程 | Lune 行为 | 验收方式 |
+| --- | --- | --- |
+| 登录和注册 | 站长、管理员和普通账号，邀请码、分组、独立会话；支持 OIDC 和 Telegram | 本地账户、真实数据库；外部身份使用本地协议夹具 |
+| 片库和搜索 | 苹果 CMS 列表、分类、繁简搜索、多源逐步返回、列表或网格、单源检索、页内年份筛选与排序、自定义栏目 | 正常、慢和坏源并行；浏览器键盘和手机触屏 |
+| 播放 | 选集、换源、倍速、连续播放、收藏、断线进度补传、片头片尾、弹幕、离线导出 | 真实解码 MP4、HLS 和 FLV；检查当前时间和解码帧数；切源和刷新后核对集数、时间 |
+| 直播 | M3U、TXT、TVBox 播放列表，按需查看 XMLTV，支持 gzip 和节目时区 | 对照原版解析器的频道元数据；夹具覆盖断线、重试和跨日节目 |
+| 私有片库和设备 | Emby 目录、搜索、多音轨、Range；TVBox 使用专用设备凭证 | 模拟协议服务器和浏览器；尚未使用实体电视盒或生产 Emby 库验证 |
+| 发现 | Bilibili、YouTube、Bangumi、豆瓣、TMDB、短剧、网盘、ACG 和 AI 推荐 | Bilibili 热门和搜索、豆瓣分类获取过真实结果；需密钥或区域可用性的服务使用本地夹具 |
+| 观影房 | 内建 WebSocket 同步播放、聊天，WebRTC 语音和屏幕共享 | 三个独立 Chromium 会话，同步、重连、音视频数据。公网 NAT、TURN、真机麦克风和 Safari 仍需部署方验证 |
+| 个人页 | 观看记录、续播、统计、剧集关注、上映提醒和站内通知 | 分账号存储，后台按当前片源访问权限读取；按业务键防止重复通知 |
+| 运维 | 订阅、访问权限、源检测、缓存统计、加密快照和恢复 | 临时数据目录、正常权限矩阵、承担慢源的测试服务；详见数据审查 |
+
+## 配置可选集成
+
+下列键位于「站点管理 → 站点配置」的 JSON 顶层。JSON 中的密钥由站长配置。浏览器通过同源 API 获取列表和状态。填写前确认服务端可以访问目标服务。
+
+| 配置块 | 关键字段 |
+| --- | --- |
+| `emby` | `sources` 数组，每项含 `id`、`name`、`url`、`api_key` 和 `user_id`。`url` 指向 Emby API 基址。 |
+| `tvbox` | `enabled`、`public_url`、`device_token`。专用随机 token 使用字母、数字、`_`、`-`，长度 32 至 160 字符。 |
+| `WatchRoomConfig` | `enabled` 启用内置房间，`publicOrigin` 可填写公网源站。需要跨 NAT 语音和共享时配置 `iceServers` 的 TURN 地址和凭证。 |
+| `OIDCProviders` | 数组项含 `id`、`name`、`enabled`、`issuer`、`clientId`、可选 `clientSecret` 和 `enableRegistration`。注册 `SITE_BASE/api/auth/oidc/callback/<id>`，提供商须支持 discovery、签名 ID Token 和 S256 PKCE。 |
+| `TelegramAuthConfig` | `enabled`、`botToken`、`botUsername`、`autoRegister`、`webhookSecret`。注册 `SITE_BASE/api/telegram/webhook`，将同一个随机 secret 配入 Telegram 的 `secret_token`。 |
+| `YouTubeConfig` | `enabled`、`apiKey`、`enableDemo: false` 和可选的 `enabledRegions`。 |
+| `SiteConfig` | `TMDBApiKey`、`TMDBLanguage`、`EnableTMDBActorSearch`、`EnableTMDBReleases`。 |
+| `NetDiskConfig` | `enabled`、`pansouUrl` 和可选的 `enabledCloudTypes`。 |
+| `AIRecommendConfig` | `enabled`、`apiUrl`、`apiKey` 和 `model`。需要兼容 OpenAI 的服务。 |
+| `DanmuApiConfig` | `enabled`、`useCustomApi`。自建服务另设 `customApiUrl` 和可选的 `customToken`。 |
+| `DownloadConfig` | `enabled` 控制浏览器导出。支持渐进视频和有限时长、可独立播放的 HLS，HLS 以本地清单与分片 ZIP 导出。 |
+
+## 用户体验复审
+
+原版和新界面均以普通用户的实际入口检查。复审发现旧播放链接的集数下标与新链接不同、桌面播放器的进度条曾被挤出首屏、部分源切换会错误继承旧时间，片库缺少源内搜索与年份筛选，以及节目单加载失败时缺少就地重试入口。修复后用桌面和手机视口重新打开这些路径。
+
+- `index=1&t=4` 的旧链接打开第二集第 4 秒。换源时读取目标剧集列表。同一集在备用源排序靠前时仍能按名称或集号匹配，保留时间与暂停状态。目标集号不明确时，原视频留在页面，用户选择剧集后从头播放。
+- 1280×800 桌面视口，播放器底边从 877 像素调整到 764 像素。1024×650 下底边为 604 像素。换源面板支持键盘关闭并回到原按钮，320 像素宽的手机使用底部面板。
+- 在 400 Kibit/s、250 ms 延迟的 Chromium 模拟条件下，本地夹具冷启动片库约 4.62 秒可操作。搜索首组结果约 0.86 秒出现。数值用于比较当前构建，公网片源延迟会影响实际体验。
+- 提供的 Base58 订阅成功导入 28 个源。站长登录后在 Chrome 实际播放《流浪地球之大夏战狼》，所选源返回 52 集，播放器解码 69 帧并前进到 2.62 秒。部分其他来源返回无效分片或证书错误。
+
+## 与参考版的差异
+
+Lune 以常驻单实例、同源网页和 SQL 数据库为部署方式。原版的 Upstash、Kvrocks、纯浏览器存储、Vercel Functions 和 EdgeOne 静态发布方式不能直接运行这个二进制。外部网关可以反代常驻的 Lune。
+
+内建房间使用 Lune 的 WebSocket 协议。原有 Socket.IO 房间可由独立部署的旧版客户端访问。Bilibili 使用公开目录与官方播放器；参考版的扫码登录、私有 Cookie 管理不在此实现中。内建 AI 使用配置的推荐服务；Tavily 搜索模式、可信网段免登录、TVBox 自定义 JAR、视频转码及 DRM 播放均未移植。健康检查在 `/healthz`，管理页可查看 HTTP 状态、响应时间、传出字节和上游按域缓存命中；指标覆盖当前进程的滚动窗口。第三方服务可能限制跨域、区域访问、编解码或嵌入播放。
+
+Rust 后端与原版客户端之间没有逐项 API 兼容承诺。原版加密备份有独立导入路径，升级前保留原文件。原项目的内容和许可证见其仓库；本项目代码许可证见根目录 `LICENSE`。
+
+## 截图来源
+
+两份 README 的桌面截图为 1280×900 的实际片库，手机截图为 390×844 CSS 像素、DPR 2 的实际播放页。演示源提供 12 部用公开太空摄影制作的 H.264 摄影短片；它们不随程序分发。月面影像为 Apollo 11 的 `AS11-40-5903`，登录页采用 Apollo 8 的地出影像。拍摄使用本地账户，未包含真实用户的记录。[NASA 月面影像](https://images.nasa.gov/details/as11-40-5903) · [NASA 地出影像](https://images.nasa.gov/details/as08-14-2383)

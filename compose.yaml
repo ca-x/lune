@@ -1,0 +1,21 @@
+services:
+  lune:
+    build: .
+    image: ${LUNE_IMAGE:-lune:local}
+    restart: unless-stopped
+    ports:
+      - "${LUNE_PORT:-3000}:3000"
+    environment:
+      USERNAME: ${USERNAME:-admin}
+      PASSWORD: ${PASSWORD:?Set PASSWORD in .env}
+      NEXT_PUBLIC_SITE_NAME: ${NEXT_PUBLIC_SITE_NAME:-月白}
+      ANNOUNCEMENT: ${ANNOUNCEMENT:-}
+      SITE_BASE: ${SITE_BASE:-}
+      NEXT_PUBLIC_SEARCH_MAX_PAGE: ${NEXT_PUBLIC_SEARCH_MAX_PAGE:-5}
+      NEXT_PUBLIC_FLUID_SEARCH: ${NEXT_PUBLIC_FLUID_SEARCH:-true}
+      NEXT_PUBLIC_DISABLE_YELLOW_FILTER: ${NEXT_PUBLIC_DISABLE_YELLOW_FILTER:-false}
+    env_file: .env
+    volumes:
+      - lune-data:/app/data
+volumes:
+  lune-data:

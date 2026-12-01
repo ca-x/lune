@@ -1,0 +1,24 @@
+FROM node:24-bookworm-slim AS web
+WORKDIR /src/web
+COPY web/package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+FROM rust:1.100-bookworm AS server
+WORKDIR /src
+COPY Cargo.toml Cargo.lock build.rs ./
+COPY src/ src/
+COPY --from=web /src/web/dist /build/web
+ENV LUNE_WEB_DIST=/build/web
+RUN cargo build --locked --release
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates util-linux && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /app/data && chown 65532:65532 /app/data
+WORKDIR /app
+COPY --from=server /src/target/release/lune /usr/local/bin/lune
+ENV DATA_DIR=/app/data PORT=3000
+EXPOSE 3000
+COPY --chmod=755 scripts/container-start.sh /usr/local/bin/lune-start
+ENTRYPOINT ["/usr/local/bin/lune-start"]

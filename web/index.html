@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta
+      name="theme-color"
+      content="#faf9f7"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#141415"
+      media="(prefers-color-scheme: dark)"
+    />
+    <meta name="application-name" content="月白" />
+    <meta name="apple-mobile-web-app-title" content="月白" />
+    <title>月白</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon-64.png" type="image/png" />
+    <link rel="apple-touch-icon" href="/icon-180.png" sizes="180x180" />
+    <style>
+      #lune-offline {
+        display: none;
+      }
+      html[data-lune-offline] #root {
+        display: none;
+      }
+      html[data-lune-offline] #lune-offline {
+        display: grid;
+        align-content: center;
+        gap: 1rem;
+        min-height: 85vh;
+        max-width: 36rem;
+        margin: auto;
+        padding: 2rem;
+        font-family: system-ui, sans-serif;
+        color: var(--text, CanvasText);
+      }
+      #lune-offline h1 {
+        font-size: clamp(1.8rem, 6vw, 3rem);
+      }
+      #lune-offline a {
+        color: var(--accent, LinkText);
+        text-decoration: underline;
+        padding-block: 0.65rem;
+        width: fit-content;
+      }
+      html:lang(en) #lune-offline [lang="zh"],
+      html:not(:lang(en)) #lune-offline [lang="en"] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <main id="lune-offline" aria-labelledby="offline-title">
+      <img src="/icon-64.png" alt="" width="48" height="48" loading="lazy" />
+      <h1 id="offline-title">
+        <span lang="zh">暂时无法连接月白</span
+        ><span lang="en">LUNE is offline</span>
+      </h1>
+      <p>
+        <span lang="zh">连接恢复后，可继续观影或重新加入房间。</span
+        ><span lang="en"
+          >Reconnect to continue watching or rejoin your room.</span
+        >
+      </p>
+      <a href=""
+        ><span lang="zh">重新连接</span><span lang="en">Try again</span></a
+      >
+    </main>
+    <noscript>请启用 JavaScript 以使用月白。</noscript>
+    <script type="module" src="/pwa.js"></script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

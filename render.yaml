@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: lune
+    runtime: docker
+    plan: starter
+    numInstances: 1
+    healthCheckPath: /healthz
+    disk:
+      name: lune-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: USERNAME
+        value: admin
+      - key: PASSWORD
+        sync: false
+      - key: SITE_BASE
+        sync: false

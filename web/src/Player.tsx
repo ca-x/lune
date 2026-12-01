@@ -1,0 +1,444 @@
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import {
+  Link,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from "react-router-dom";
+import {
+  Bookmark,
+  BookmarkCheck,
+  ChevronLeft,
+  SkipForward,
+  UsersRound,
+  Gauge,
+} from "lucide-react";
+import {
+  client,
+  message,
+  post,
+  query,
+  useApi,
+  deleteMedia,
+  versionPath,
+  type MediaVersion,
+  type Film,
+  type Saved,
+  type Session,
+} from "./api";
+import { remember, unsent } from "./progress";
+import { Button, Empty, Problem, Waiting } from "./ui";
+import { useText } from "./preferences";
+import Media from "./media";
+import { ResolveTitle, SwitchSource } from "./SourceChoice";
+import { EpisodePicker, episodeName } from "./player-tools/EpisodePicker";
+import "./player-tools/cinema.css";
+
+function searchReturnPath(value: unknown) {
+  if (
+    typeof value !== "string" ||
+    !value.startsWith("/search?") ||
+    /[\s\\#\u0000-\u001f]/u.test(value)
+  )
+    return undefined;
+  const url = new URL(value, window.location.origin);
+  return url.origin === window.location.origin &&
+    url.pathname === "/search" &&
+    url.search
+    ? value
+    : undefined;
+}
+
+function numberParam(value: string | null) {
+  const n = Number(value);
+  return value?.trim() && Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+function explicitEpisode(params: URLSearchParams) {
+  const episode = numberParam(params.get("episode"));
+  if (episode && Number.isSafeInteger(episode)) return episode;
+  const index = numberParam(params.get("index"));
+  return index !== undefined && Number.isSafeInteger(index)
+    ? index + 1
+    : undefined;
+}
+function explicitTime(params: URLSearchParams) {
+  return numberParam(params.get("t")) ?? numberParam(params.get("time"));
+}
+const PlayerTools = lazy(() => import("./PlayerTools"));
+function Watch({
+  film,
+  record,
+  initial,
+  user,
+  revision,
+}: {
+  film: Film;
+  record?: Saved;
+  initial: number;
+  user: string;
+  revision?: string;
+}) {
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null);
+  const navigate = useNavigate();
+  const startedRevision = useRef(revision);
+  if (!startedRevision.current && revision) startedRevision.current = revision;
+  const canSave = revision && startedRevision.current === revision;
+  const t = useText(),
+    [params, setParams] = useSearchParams(),
+    episodes = film.episodes || [],
+    key = `${film.source}+${film.id}`;
+  const [autoNext, setAutoNext] = useState(() => {
+    try {
+      return localStorage.getItem("lune.autoNext") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const explicit = explicitEpisode(params),
+    seek = explicitTime(params),
+    loc = useLocation(),
+    searchFrom = searchReturnPath(loc.state?.searchFrom),
+    episode = Math.max(1, Math.min(episodes.length, explicit ?? initial));
+  const [autoplayEpisode, setAutoplayEpisode] = useState(
+    loc.state?.autoplay ? episode : 0,
+  );
+  const [speed, setSpeed] = useState(() => {
+      try {
+        return Number(localStorage.getItem("lune.speed")) || 1;
+      } catch {
+        return 1;
+      }
+    }),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const favs = useApi<MediaVersion>(versionPath("/api/favorites", key)),
+    saved = !!favs.data?.record;
+  const base = {
+    title: film.title,
+    source_name: film.source_name,
+    cover: film.poster,
+    year: film.year || "",
+    search_title: film.title,
+    total_episodes: episodes.length,
+  };
+  async function favorite() {
+    setBusy(true);
+    setError("");
+    try {
+      if (saved) await deleteMedia("/api/favorites", key);
+      else
+        await post("/api/favorites", {
+          key,
+          revision: favs.data?.revision,
+          expectedUser: user,
+          favorite: { ...base, save_time: Date.now() },
+        });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["/api/favorites"] }),
+        favs.refetch(),
+      ]);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function choose(n: number) {
+    const updated = new URLSearchParams(params);
+    for (const key of ["index", "t", "time"]) updated.delete(key);
+    updated.set("episode", String(n));
+    setParams(updated, {
+      replace: true,
+      preventScrollReset: true,
+      state: loc.state,
+    });
+  }
+  const currentName = episodeName(
+    film.episodes_titles?.[episode - 1],
+    episode,
+    t,
+  );
+  const currentLabel =
+    episodes.length > 1
+      ? [t(`第 ${episode} 集`, `Episode ${episode}`), currentName]
+          .filter(Boolean)
+          .join(" · ")
+      : currentName;
+  function selectEpisode(n: number) {
+    if (n === episode) return;
+    setAutoplayEpisode(video && !video.paused ? n : 0);
+    choose(n);
+  }
+  return (
+    <article className="cinema">
+      <nav className="cinema-nav" aria-label={t("影片操作", "Title actions")}>
+        <Link
+          to={searchFrom || "/"}
+          className="back"
+          onClick={(event) => {
+            if (
+              searchFrom &&
+              window.history.state?.idx > 0 &&
+              event.button === 0 &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.shiftKey &&
+              !event.altKey
+            ) {
+              event.preventDefault();
+              navigate(-1);
+            }
+          }}
+        >
+          <ChevronLeft size={17} aria-hidden="true" />
+          {searchFrom ? t("返回搜索", "Back to search") : t("片库", "Library")}
+        </Link>
+        <div className="cinema-actions">
+          <SwitchSource film={film} episode={episode} video={video} />
+          <Link
+            className="text-action"
+            to={query("/watch-room", {
+              media: new URL(
+                query("/play", { source: film.source, id: film.id, episode }),
+                location.origin,
+              ).href,
+              title: film.title,
+            })}
+          >
+            <UsersRound size={16} aria-hidden="true" />
+            {t("一起看", "Watch together")}
+          </Link>
+          <Button
+            className="cinema-favorite"
+            onClick={favorite}
+            aria-pressed={saved}
+            disabled={busy || !favs.data}
+          >
+            {saved ? <BookmarkCheck size={17} /> : <Bookmark size={17} />}{" "}
+            {saved ? t("已收藏", "Saved") : t("收藏", "Save")}
+          </Button>
+        </div>
+      </nav>
+      {error && <Problem>{error}</Problem>}
+      {revision && !canSave && (
+        <Problem>
+          {t(
+            "观看记录已重置。重新打开影片后可继续保存进度。",
+            "Watch history was reset. Reopen this title to save progress again.",
+          )}
+        </Problem>
+      )}
+      {favs.isError && (
+        <Problem retry={() => favs.refetch()}>{message(favs.error)}</Problem>
+      )}
+      <div className="cinema-stage">
+        <header className="cinema-heading">
+          <div>
+            <h1>{film.title}</h1>
+            <div className="cinema-context" aria-live="polite">
+              {currentLabel && <strong>{currentLabel}</strong>}
+              {(film.year || film.source_name) && (
+                <span>
+                  {[film.year, film.source_name].filter(Boolean).join(" · ")}
+                </span>
+              )}
+            </div>
+          </div>
+          {episode < episodes.length && (
+            <button
+              className="cinema-next"
+              onClick={() => selectEpisode(episode + 1)}
+            >
+              <SkipForward size={16} fill="currentColor" aria-hidden="true" />
+              {t("下一集", "Next episode")}{" "}
+              <span>{String(episode + 1).padStart(2, "0")}</span>
+            </button>
+          )}
+        </header>
+        {episodes.length ? (
+          <Media
+            key={`${key}:${episode}`}
+            title={[film.title, currentLabel].filter(Boolean).join(" · ")}
+            onElement={setVideo}
+            autoplay={autoplayEpisode === episode}
+            onEnd={() => {
+              if (autoNext && episode < episodes.length) {
+                setAutoplayEpisode(episode + 1);
+                choose(episode + 1);
+              }
+            }}
+            url={episodes[episode - 1]}
+            relay={film.playback_urls?.[episode - 1]}
+            poster={film.poster}
+            seek={explicit && explicit !== episode ? 0 : seek}
+            onSeekApplied={
+              seek !== undefined ||
+              (explicit !== undefined && explicit !== episode)
+                ? () => choose(episode)
+                : undefined
+            }
+            resume={record?.index === episode ? record.play_time : 0}
+            speed={speed}
+            onProgress={(seconds, duration) =>
+              canSave &&
+              remember(user, key, {
+                ...base,
+                revision,
+                save_time: Date.now(),
+                index: episode,
+                play_time: Math.floor(seconds),
+                total_time: Math.floor(duration),
+              })
+            }
+          />
+        ) : (
+          <Empty title={t("暂无可播放的剧集", "No playable episodes")} />
+        )}
+      </div>
+      {episodes.length > 0 && (
+        <div className="cinema-toolbar">
+          <Suspense fallback={null}>
+            {video && episodes.length > 0 && (
+              <PlayerTools
+                video={video}
+                source={film.source}
+                id={film.id}
+                title={film.title}
+                episode={episode}
+                url={film.playback_urls?.[episode - 1] || episodes[episode - 1]}
+              />
+            )}
+          </Suspense>
+          <label className="cinema-speed">
+            <Gauge size={17} aria-hidden="true" />
+            <span>{t("播放速度", "Playback speed")}</span>
+            <select
+              value={speed}
+              onChange={(e) => {
+                const value = Number(e.target.value);
+                setSpeed(value);
+                try {
+                  localStorage.setItem("lune.speed", String(value));
+                } catch {
+                  /* private browsing */
+                }
+              }}
+            >
+              {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => (
+                <option key={s} value={s}>
+                  {s}×
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
+      {episodes.length > 1 && (
+        <EpisodePicker
+          count={episodes.length}
+          titles={film.episodes_titles}
+          current={episode}
+          choose={selectEpisode}
+          t={t}
+        >
+          <label className="cinema-auto">
+            <input
+              type="checkbox"
+              checked={autoNext}
+              onChange={(e) => {
+                const value = e.target.checked;
+                setAutoNext(value);
+                try {
+                  localStorage.setItem("lune.autoNext", String(value));
+                } catch {
+                  /* private mode */
+                }
+              }}
+            />
+            {t("自动连播", "Play next episode")}
+          </label>
+        </EpisodePicker>
+      )}
+      {(film.desc || film.type_name || film.remarks) && (
+        <section className="cinema-about">
+          <h2>{t("影片信息", "About this title")}</h2>
+          {(film.type_name || film.remarks) && (
+            <p>{[film.type_name, film.remarks].filter(Boolean).join(" · ")}</p>
+          )}
+          {film.desc && <p>{film.desc.replace(/<[^>]+>/g, " ")}</p>}
+        </section>
+      )}
+    </article>
+  );
+}
+export default function Player() {
+  const [params] = useSearchParams(),
+    source = params.get("source") || "",
+    id = params.get("id") || "",
+    t = useText(),
+    user = client.getQueryData<Session>(["/api/session"])!.username;
+  const detail = useApi<Film>(
+      query("/api/detail", { source, id }),
+      !!source && !!id,
+    ),
+    key = `${source}+${id}`,
+    history = useApi<MediaVersion>(
+      versionPath("/api/playrecords", key),
+      !!source && !!id,
+    ),
+    stored = history.data?.record || undefined,
+    queued = unsent(user, key),
+    local =
+      history.data && queued?.revision !== history.data.revision
+        ? undefined
+        : queued,
+    record =
+      local && (!stored || local.save_time > stored.save_time) ? local : stored;
+  // Keep the initial episode stable while this player's own saves update the query cache.
+  const [start, setStart] = useState<{ key: string; index: number }>();
+  const requested = explicitEpisode(params),
+    time = explicitTime(params);
+  useEffect(() => {
+    if (
+      (!history.isPending || (requested !== undefined && time !== undefined)) &&
+      start?.key !== key
+    )
+      setStart({ key, index: requested || record?.index || 1 });
+  }, [history.isPending, key, record, start, requested, time]);
+  if ((!id || !source) && (params.get("title") || params.get("stitle")))
+    return <ResolveTitle key={params.toString()} params={params} />;
+  if (!id || !source)
+    return (
+      <Problem>
+        {t(
+          "播放链接缺少片源或影片编号",
+          "The playback URL is missing a source or title ID.",
+        )}
+      </Problem>
+    );
+  if (detail.isError)
+    return (
+      <Problem retry={() => detail.refetch()}>{message(detail.error)}</Problem>
+    );
+  if (detail.isPending || !start || start.key !== key) return <Waiting />;
+  return (
+    <>
+      {history.isError && !local?.revision && (
+        <Problem retry={() => history.refetch()}>
+          {t(
+            "观看进度暂时无法同步",
+            "Watch progress is temporarily unavailable",
+          )}
+        </Problem>
+      )}
+      <Watch
+        key={key}
+        film={detail.data}
+        record={record}
+        initial={start.index}
+        user={user}
+        revision={history.data?.revision ?? local?.revision}
+      />
+    </>
+  );
+}

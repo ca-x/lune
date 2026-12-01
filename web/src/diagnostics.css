@@ -1,0 +1,193 @@
+.diagnostics-view {
+  min-width: 0;
+}
+.diagnostics-view .admin-section {
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+}
+.diagnostics-view .monitoring {
+  margin-block: 1.5rem 2rem;
+}
+.monitoring .section-head {
+  align-items: center;
+  margin: 0 0 1.15rem;
+}
+.monitoring .section-head h2 {
+  display: block;
+}
+.monitoring .section-head > button {
+  flex: none;
+}
+.monitoring .monitoring-period {
+  margin: 0.3rem 0 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.monitoring-overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.25rem;
+  margin: 0;
+  padding: clamp(1rem, 2.4vw, 1.6rem) 0;
+  border-block: 1px solid var(--line);
+}
+.monitoring-overview div + div {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 1.25rem;
+}
+.monitoring dt,
+.monitoring-note {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.monitoring dd {
+  margin: 0.25rem 0 0;
+  line-height: 1.15;
+  font-size: clamp(1.35rem, 2.4vw, 2rem);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.monitoring .monitoring-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.25rem;
+  margin: 0.85rem 0 1.75rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.monitoring-status strong {
+  margin-inline-start: 0.15rem;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.monitoring-table {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  margin: 1.5rem 0;
+  scrollbar-width: thin;
+}
+.monitoring-table table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.monitoring-table caption {
+  text-align: start;
+  font-size: 1.075rem;
+  font-weight: 650;
+  margin-bottom: 0.5rem;
+}
+.monitoring-table td,
+.monitoring-table th {
+  text-align: end;
+  padding: 0.66rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+.monitoring-table th:first-child,
+.monitoring-table td[colspan] {
+  text-align: start;
+}
+.monitoring-table th:first-child {
+  position: sticky;
+  inset-inline-start: 0;
+  background: var(--bg);
+}
+.monitoring-table th[scope="row"] {
+  min-width: 6rem;
+  max-width: 14rem;
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+.monitoring-table thead th {
+  background: var(--soft);
+  color: var(--muted);
+  font-weight: 550;
+  white-space: nowrap;
+}
+.monitoring-table thead th:first-child {
+  background: var(--soft);
+}
+.monitoring-table td {
+  white-space: nowrap;
+}
+.monitoring-table td[colspan] {
+  white-space: normal;
+  color: var(--muted);
+}
+.monitoring-note > summary {
+  min-height: 44px;
+  align-content: center;
+  font-weight: 550;
+}
+.monitoring .monitoring-note p {
+  max-width: 78ch;
+  margin: 0 0 0.85rem;
+  line-height: 1.6;
+}
+.diagnostic-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1.65rem;
+  border-top: 1px solid var(--line);
+  padding-top: 1.5rem;
+}
+.diagnostic-tools h2 {
+  margin-bottom: 0.75rem;
+  font-size: 1.16rem;
+}
+.diagnostic-tools .inline-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  align-content: start;
+  gap: 0.75rem;
+  margin: 0;
+}
+.diagnostic-tools .inline-form label {
+  width: 100%;
+  display: grid;
+  gap: 0.35rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.diagnostic-tools input,
+.diagnostic-tools select {
+  width: 100%;
+  min-height: 44px;
+}
+.diagnostic-tools p,
+.diagnostic-tools li {
+  font-size: 0.875rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.diagnostic-tools .cache-usage {
+  font-variant-numeric: tabular-nums;
+}
+.diagnostic-tools .diagnostic-result {
+  margin-top: 0.85rem;
+  padding-inline-start: 0.8rem;
+  border-inline-start: 2px solid var(--accent);
+}
+@media (max-width: 45rem) {
+  .monitoring-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+  .monitoring-overview div:nth-child(odd) {
+    border: 0;
+    padding-inline-start: 0;
+  }
+  .monitoring-overview div:nth-child(even) {
+    padding-inline-start: 1rem;
+  }
+  .monitoring-table td,
+  .monitoring-table th {
+    padding: 0.6rem 0.5rem;
+  }
+}

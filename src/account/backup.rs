@@ -1,0 +1,557 @@
+//! Owner-only encrypted snapshots. The environment supplies the destination owner's credentials.
+
+use super::{Reply, User, now};
+use crate::{
+    AppState, Error,
+    storage::{
+        self,
+        entities::{entry, invite, session, viewer},
+    },
+};
+use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
+use argon2::{Argon2, PasswordHash};
+use axum::{
+    Extension, Json, Router,
+    extract::{DefaultBodyLimit, Multipart, State},
+    http::header,
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use chacha20poly1305::{
+    XChaCha20Poly1305, XNonce,
+    aead::{Aead, KeyInit},
+};
+use md5::Md5;
+use rand::{RngCore, rngs::OsRng};
+use sea_orm::{
+    ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, TransactionTrait,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::Digest;
+use std::{collections::BTreeSet, io::Read};
+use subtle::ConstantTimeEq;
+
+const MAGIC: &[u8; 8] = b"LUNEDAT1";
+const LIMIT: usize = 32 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    version: u8,
+    owner: String,
+    created: i64,
+    config: Value,
+    users: Vec<viewer::Model>,
+    entries: Vec<entry::Model>,
+    invites: Vec<invite::Model>,
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/admin/data_migration/export", post(export))
+        .route(
+            "/api/admin/data_migration/import",
+            post(import).layer(DefaultBodyLimit::max(LIMIT + 8192)),
+        )
+}
+fn owner(s: &AppState, user: &User) -> Result<(), Error> {
+    if user.username == s.owner {
+        Ok(())
+    } else {
+        Err(Error::forbidden())
+    }
+}
+fn phrase(s: &str) -> Result<(), Error> {
+    if s.is_empty() || s.len() > 1024 {
+        Err(Error::bad("请输入备份密码，最多 1024 字节"))
+    } else {
+        Ok(())
+    }
+}
+async fn snapshot(db: &DatabaseConnection, owner: String) -> Result<Snapshot, Error> {
+    let tx = super::read_snapshot(db).await?;
+    let mut users = viewer::Entity::find().all(&tx).await?;
+    if let Some(user) = users.iter_mut().find(|u| u.username == owner) {
+        user.hash.clear();
+    }
+    let mut config = storage::config(&tx).await?.unwrap_or_else(|| json!({}));
+    // Older imported configuration may still carry a redundant plaintext credential.
+    if let Some(users) = config
+        .pointer_mut("/UserConfig/Users")
+        .and_then(Value::as_array_mut)
+    {
+        for user in users.iter_mut().filter_map(Value::as_object_mut) {
+            user.remove("password");
+        }
+    }
+    let result = Snapshot {
+        version: 1,
+        owner,
+        created: now(),
+        config,
+        users,
+        entries: entry::Entity::find().all(&tx).await?,
+        invites: invite::Entity::find().all(&tx).await?,
+    };
+    tx.commit().await?;
+    Ok(result)
+}
+fn cipher(secret: &str, salt: &[u8]) -> anyhow::Result<XChaCha20Poly1305> {
+    let mut key = [0; 32];
+    Argon2::default().hash_password_into(secret.as_bytes(), salt, &mut key)?;
+    Ok(XChaCha20Poly1305::new((&key).into()))
+}
+fn seal(secret: &str, data: &Snapshot) -> anyhow::Result<Vec<u8>> {
+    let plain = serde_json::to_vec(data)?;
+    anyhow::ensure!(plain.len() <= LIMIT - 64, "备份超过 32 MiB");
+    let mut salt = [0; 16];
+    let mut nonce = [0; 24];
+    OsRng.fill_bytes(&mut salt);
+    OsRng.fill_bytes(&mut nonce);
+    let encrypted = cipher(secret, &salt)?
+        .encrypt(XNonce::from_slice(&nonce), plain.as_slice())
+        .map_err(|_| anyhow::anyhow!("加密失败"))?;
+    Ok([MAGIC.as_slice(), &salt, &nonce, &encrypted].concat())
+}
+fn open(secret: &str, bytes: &[u8]) -> anyhow::Result<Snapshot> {
+    anyhow::ensure!(
+        (64..=LIMIT).contains(&bytes.len()) && bytes.starts_with(MAGIC),
+        "无效的备份文件头"
+    );
+    let plain = cipher(secret, &bytes[8..24])?
+        .decrypt(XNonce::from_slice(&bytes[24..48]), &bytes[48..])
+        .map_err(|_| anyhow::anyhow!("解密失败"))?;
+    Ok(serde_json::from_slice(&plain)?)
+}
+
+async fn export(
+    State(s): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(input): Json<Value>,
+) -> Result<Response, Error> {
+    owner(&s, &user)?;
+    let secret = input["password"].as_str().unwrap_or_default().to_owned();
+    phrase(&secret)?;
+    let data = snapshot(&s.db, s.owner).await?;
+    let filename = format!("attachment; filename=\"lune-{}.dat\"", data.created);
+    let bytes = super::kdf(move || seal(&secret, &data))
+        .await
+        .map_err(|_| Error::bad("加密失败或备份过大"))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (header::CONTENT_DISPOSITION, filename),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+async fn import(
+    State(s): State<AppState>,
+    Extension(user): Extension<User>,
+    mut form: Multipart,
+) -> Reply {
+    owner(&s, &user)?;
+    let mut secret = String::new();
+    let mut file = None;
+    while let Some(field) = form
+        .next_field()
+        .await
+        .map_err(|_| Error::bad("无效的备份表单"))?
+    {
+        match field.name() {
+            Some("password") => {
+                secret = field.text().await.map_err(|_| Error::bad("无效的密码"))?;
+                phrase(&secret)?;
+            }
+            Some("file") => {
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|_| Error::bad("备份文件读取失败"))?;
+                if bytes.len() > LIMIT {
+                    return Err(Error::bad("备份文件过大"));
+                }
+                file = Some(bytes)
+            }
+            _ => {}
+        }
+    }
+    phrase(&secret)?;
+    let file = file.ok_or_else(|| Error::bad("缺少备份文件"))?;
+    let data = if file.starts_with(MAGIC) {
+        super::kdf(move || open(&secret, &file))
+            .await
+            .map_err(|_| Error::bad("备份格式或密码错误"))?
+    } else {
+        let legacy = super::kdf(move || legacy_data(&secret, &file))
+            .await
+            .map_err(|_| Error::bad("LunaTV 备份格式或密码错误"))?;
+        legacy_snapshot(legacy, &s.owner).await?
+    };
+    let imported = data.users.len();
+    let timestamp = data.created;
+    restore(&s.db, &s.owner, data).await?;
+    Ok(Json(
+        json!({"message":"数据导入成功，请重新登录","importedUsers":imported,"timestamp":timestamp,"serverVersion":env!("CARGO_PKG_VERSION")}),
+    ))
+}
+
+fn valid_hash(hash: &str) -> bool {
+    if let Some(s) = hash.strip_prefix("lunatv-scrypt:") {
+        return legacy_scrypt(s);
+    }
+    let Ok(hash) = PasswordHash::new(hash) else {
+        return false;
+    };
+    hash.algorithm.as_str() == "argon2id"
+        && hash.version == Some(19)
+        && hash.params.get_decimal("m") == Some(19456)
+        && hash.params.get_decimal("t") == Some(2)
+        && hash.params.get_decimal("p") == Some(1)
+        && hash.salt.is_some()
+        && hash.hash.is_some()
+}
+async fn restore(db: &DatabaseConnection, owner: &str, mut data: Snapshot) -> Result<(), Error> {
+    if data.version != 1
+        || !data.users.iter().any(|u| u.username == data.owner)
+        || (data.owner != owner && data.users.iter().any(|u| u.username == owner))
+    {
+        return Err(Error::bad("备份版本或站长账号冲突"));
+    }
+    crate::config::validate(&data.config)?;
+    let tx = db.begin().await?;
+    use sea_orm::{ConnectionTrait, DbBackend};
+    if tx.get_database_backend() == DbBackend::Postgres {
+        tx.execute_unprepared(
+            "LOCK TABLE viewers, library_entries, sessions, invites, settings IN EXCLUSIVE MODE",
+        )
+        .await?;
+    }
+    let owner_model = viewer::Entity::find_by_id(owner)
+        .one(&tx)
+        .await?
+        .ok_or_else(Error::unauthorized)?;
+    session::Entity::delete_many().exec(&tx).await?;
+    entry::Entity::delete_many().exec(&tx).await?;
+    invite::Entity::delete_many().exec(&tx).await?;
+    viewer::Entity::delete_many().exec(&tx).await?;
+    let mut names = BTreeSet::new();
+    for mut u in data.users {
+        if u.username == data.owner {
+            u.username = owner.to_owned();
+            u.hash = owner_model.hash.clone();
+            u.admin = false;
+            u.banned = false;
+        } else if u.username.is_empty() || u.username.len() > 256 || !valid_hash(&u.hash) {
+            return Err(Error::bad("无效的用户凭证"));
+        }
+        if !names.insert(u.username.clone()) {
+            return Err(Error::bad("备份中含重复用户"));
+        }
+        u.into_active_model().reset_all().insert(&tx).await?;
+    }
+    for mut item in data.entries {
+        if item.username == data.owner {
+            item.username = owner.into();
+        }
+        let valid = match item.kind.as_str() {
+            "stats" | "favorite" | "record" | "skip" | "episode_skip" | "reminder" => {
+                item.value.is_object()
+            }
+            "history" if item.key == "keywords" => item
+                .value
+                .as_array()
+                .is_some_and(|list| list.iter().all(Value::is_string)),
+            _ => true,
+        };
+        if !valid
+            || !names.contains(&item.username)
+            || item.key.len() > 1024
+            || item.kind.is_empty()
+        {
+            return Err(Error::bad("用户记录无效"));
+        }
+        item.into_active_model().reset_all().insert(&tx).await?;
+    }
+    let revision = json!(super::library_revision::random());
+    for user in &names {
+        storage::put(&tx, user, "library_state", "restore", revision.clone()).await?;
+    }
+    for mut code in data.invites {
+        if code.creator == data.owner {
+            code.creator = owner.into();
+        }
+        code.into_active_model().reset_all().insert(&tx).await?;
+    }
+    // Credentials of the deployment owner always come from the environment.
+    if let Some(users) = data
+        .config
+        .pointer_mut("/UserConfig/Users")
+        .and_then(Value::as_array_mut)
+    {
+        for u in users {
+            if let Some(obj) = u.as_object_mut() {
+                obj.remove("password");
+                if obj.get("username").and_then(Value::as_str) == Some(&data.owner) {
+                    obj.insert("username".into(), json!(owner));
+                }
+            }
+        }
+    }
+    storage::save_config(&tx, &data.config).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+// Old CryptoJS exports are OpenSSL Salted__ AES-256-CBC containing base64(gzip(JSON)).
+fn legacy_data(secret: &str, bytes: &[u8]) -> anyhow::Result<Value> {
+    let encrypted = STANDARD.decode(std::str::from_utf8(bytes)?.trim())?;
+    anyhow::ensure!(
+        encrypted.len() > 16 && encrypted.starts_with(b"Salted__"),
+        "无效的 LunaTV 文件头"
+    );
+    let mut derived = Vec::with_capacity(48);
+    let mut digest = Vec::new();
+    while derived.len() < 48 {
+        let mut md = Md5::new();
+        md.update(&digest);
+        md.update(secret.as_bytes());
+        md.update(&encrypted[8..16]);
+        digest = md.finalize().to_vec();
+        derived.extend_from_slice(&digest);
+    }
+    let decryptor =
+        cbc::Decryptor::<aes::Aes256>::new_from_slices(&derived[..32], &derived[32..48])
+            .map_err(|_| anyhow::anyhow!("无效的密钥"))?;
+    let encoded = decryptor
+        .decrypt_padded_vec_mut::<Pkcs7>(&encrypted[16..])
+        .map_err(|_| anyhow::anyhow!("解密失败"))?;
+    let gzip = STANDARD.decode(encoded)?;
+    let mut plain = Vec::new();
+    flate2::read::GzDecoder::new(gzip.as_slice())
+        .take(LIMIT as u64 + 1)
+        .read_to_end(&mut plain)?;
+    anyhow::ensure!(plain.len() <= LIMIT, "备份解压后过大");
+    Ok(serde_json::from_slice(&plain)?)
+}
+fn legacy_scrypt(hash: &str) -> bool {
+    hash.split_once(':').is_some_and(|(salt, digest)| {
+        salt.len() == 32
+            && digest.len() == 128
+            && salt
+                .bytes()
+                .chain(digest.bytes())
+                .all(|b| b.is_ascii_hexdigit())
+    })
+}
+pub(super) fn verify_legacy(secret: &str, stored: &str) -> anyhow::Result<bool> {
+    let Some(hash) = stored
+        .strip_prefix("lunatv-scrypt:")
+        .filter(|s| legacy_scrypt(s))
+    else {
+        return Ok(false);
+    };
+    let Some((salt, expected)) = hash.split_once(':') else {
+        return Ok(false);
+    };
+    let mut key = [0; 64];
+    scrypt::scrypt(
+        secret.as_bytes(),
+        salt.as_bytes(),
+        &scrypt::Params::new(14, 8, 1, 64).map_err(|e| anyhow::anyhow!(e.to_string()))?,
+        &mut key,
+    )
+    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let digest = key.iter().map(|v| format!("{v:02x}")).collect::<String>();
+    Ok(digest.as_bytes().ct_eq(expected.as_bytes()).into())
+}
+async fn legacy_snapshot(value: Value, owner: &str) -> Result<Snapshot, Error> {
+    let cfg = value
+        .pointer("/data/adminConfig")
+        .filter(|v| v.is_object())
+        .ok_or_else(|| Error::bad("缺少 adminConfig"))?;
+    let accounts = value
+        .pointer("/data/userData")
+        .and_then(Value::as_object)
+        .ok_or_else(|| Error::bad("缺少用户数据"))?;
+    let config_users = cfg
+        .pointer("/UserConfig/Users")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let src_owner = config_users
+        .iter()
+        .find(|v| v["role"] == "owner")
+        .and_then(|v| v["username"].as_str())
+        .unwrap_or(owner);
+    let mut users = Vec::new();
+    let mut entries = Vec::new();
+    for (name, data) in accounts {
+        let info = config_users
+            .iter()
+            .find(|v| v["username"].as_str() == Some(name))
+            .unwrap_or(&data["userInfoV2"]);
+        let hash = if name == src_owner {
+            String::new()
+        } else {
+            match data["password"].as_str() {
+                Some(s) if legacy_scrypt(s) => format!("lunatv-scrypt:{s}"),
+                Some(s) if !s.is_empty() && s.len() <= 1024 => {
+                    super::hash_secret(s.to_string()).await?
+                }
+                _ => {
+                    let mut random = [0; 32];
+                    OsRng.fill_bytes(&mut random);
+                    super::hash_secret(STANDARD.encode(random)).await?
+                }
+            }
+        };
+        users.push(viewer::Model {
+            username: name.clone(),
+            hash,
+            admin: info["role"] == "admin",
+            banned: info["banned"].as_bool().unwrap_or(false),
+            created: info["createdAt"].as_i64().unwrap_or_else(now),
+        });
+        for (key, kind) in [
+            ("playRecords", "record"),
+            ("favorites", "favorite"),
+            ("skipConfigs", "skip"),
+            ("reminders", "reminder"),
+            ("episodeSkipConfigs", "episode_skip"),
+        ] {
+            if let Some(map) = data[key].as_object() {
+                for (key, val) in map {
+                    entries.push(entry::Model {
+                        username: name.clone(),
+                        kind: kind.into(),
+                        key: key.clone(),
+                        value: val.clone(),
+                    });
+                }
+            }
+        }
+        for (field, kind, key) in [
+            ("searchHistory", "history", "keywords"),
+            ("loginStats", "stats", "totals"),
+        ] {
+            if !data[field].is_null() {
+                entries.push(entry::Model {
+                    username: name.clone(),
+                    kind: kind.into(),
+                    key: key.into(),
+                    value: data[field].clone(),
+                });
+            }
+        }
+    }
+    Ok(Snapshot {
+        version: 1,
+        owner: src_owner.to_string(),
+        created: value["timestamp"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map_or_else(now, |d| d.timestamp_millis()),
+        config: cfg.clone(),
+        users,
+        entries,
+        invites: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    /// Make one malformed entry after all valid entries to exercise rollback late in restore.
+    pub(in crate::account) fn unowned_entry(bytes: &[u8], secret: &str) -> Vec<u8> {
+        let mut data = open(secret, bytes).unwrap();
+        let mut extra = data.entries.first().unwrap().clone();
+        extra.username = "missing-account".into();
+        data.entries.push(extra);
+        seal(secret, &data).unwrap()
+    }
+
+    #[tokio::test]
+    async fn encrypted_restore_changes_owner_name_revokes_sessions_and_rolls_back_errors() {
+        let db = storage::connect("sqlite::memory:").await.expect("database");
+        super::super::create(&db, "owner", "environment-credential".into())
+            .await
+            .expect("owner");
+        let token = super::super::issue(&db, "owner").await.expect("session");
+        storage::put(&db, "owner", "record", "source+1", json!({"title":"星辰"}))
+            .await
+            .expect("record");
+        storage::save_config(
+            &db,
+            &json!({"UserConfig":{"Users":[{"username":"owner","password":"legacy-credential"}]}}),
+        )
+        .await
+        .unwrap();
+        let mut data = snapshot(&db, "owner".into()).await.expect("snapshot");
+        assert!(data.users[0].hash.is_empty());
+        assert!(
+            data.config["UserConfig"]["Users"][0]
+                .get("password")
+                .is_none()
+        );
+        let bytes = seal("备份口令", &data).expect("encrypted snapshot");
+        assert!(open("错误口令", &bytes).is_err());
+        data.entries[0].username = "unknown".into();
+        assert!(restore(&db, "owner", data).await.is_err());
+        assert!(
+            session::Entity::find_by_id(super::super::digest(&token))
+                .one(&db)
+                .await
+                .expect("read session")
+                .is_some()
+        );
+        assert!(
+            storage::item(&db, "owner", "record", "source+1")
+                .await
+                .expect("read record")
+                .is_some()
+        );
+        super::super::create(&db, "new-owner", "another-credential".into())
+            .await
+            .expect("new owner");
+        let data = open("备份口令", &bytes).expect("decrypted snapshot");
+        restore(&db, "new-owner", data).await.expect("restore");
+        assert!(
+            session::Entity::find()
+                .one(&db)
+                .await
+                .expect("sessions")
+                .is_none()
+        );
+        assert_eq!(
+            viewer::Entity::find_by_id("new-owner")
+                .one(&db)
+                .await
+                .expect("read")
+                .expect("new owner")
+                .hash,
+            "another-credential"
+        );
+        assert_eq!(
+            storage::item(&db, "new-owner", "record", "source+1")
+                .await
+                .expect("read")
+                .expect("restored record")["title"],
+            "星辰"
+        );
+    }
+    #[tokio::test]
+    async fn cryptojs_compatible_legacy_file_recovers_library() {
+        // OpenSSL EVP_BytesToKey matches the CryptoJS AES passphrase formatter.
+        let data=legacy_data("fixture",b"U2FsdGVkX1++tHNdB2d7RC4vetLkeaAEOBNEDsx3xByqt5Lf47muwSoY/Ae/DookinOZ/Me+0yKB/GJgRNVLT2pT2gPUpTJPqRvseZ/f4Zi1AtOtJVDIipzmz9HS0RYZqSVxdXo9PMspd1FnuY6PBhMGQlpk5BRuAeo8/RdEkjcfo84hXLVOuzmyxtPsyMXD2pewAehNepjedCAdc3Npbu9YVrwWyX8rS0BKcJv8xMU=").expect("reference export");
+        let snapshot = legacy_snapshot(data, "admin")
+            .await
+            .expect("legacy metadata");
+        assert_eq!(snapshot.entries[0].key, "site+1");
+        assert_eq!(snapshot.entries[0].value["title"], "星光");
+    }
+}

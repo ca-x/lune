@@ -1,0 +1,229 @@
+//! Lune serves its embedded web client and media APIs from one HTTP listener.
+mod account;
+mod assets;
+mod catalog;
+mod config;
+mod discovery;
+mod integrations;
+mod metrics;
+mod player_tools;
+mod request_origin;
+mod rooms;
+mod storage;
+
+use std::{env, path::PathBuf, time::Duration};
+
+use anyhow::Context;
+use axum::{
+    Json, Router,
+    extract::DefaultBodyLimit,
+    http::{HeaderValue, StatusCode, header},
+    middleware,
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use sea_orm::{DatabaseConnection, DbErr};
+use serde_json::{Value, json};
+use tower_http::{compression::CompressionLayer, set_header::SetResponseHeaderLayer};
+
+#[derive(Clone)]
+struct AppState {
+    db: DatabaseConnection,
+    http: reqwest::Client,
+    owner: String,
+    catalog: catalog::Catalog,
+    rooms: rooms::Rooms,
+}
+
+#[derive(Debug)]
+struct Error(StatusCode, String);
+
+impl Error {
+    fn bad(msg: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, msg.into())
+    }
+    fn unauthorized() -> Self {
+        Self(StatusCode::UNAUTHORIZED, "Unauthorized".into())
+    }
+    fn forbidden() -> Self {
+        Self(StatusCode::FORBIDDEN, "Forbidden".into())
+    }
+    fn internal(err: impl std::fmt::Display) -> Self {
+        tracing::error!(error = %err, "request failed");
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal server error".into(),
+        )
+    }
+}
+impl From<DbErr> for Error {
+    fn from(err: DbErr) -> Self {
+        // Driver messages can include the failed row, including account hashes or provider keys.
+        use sea_orm::{RuntimeErr, SqlxError};
+        let category = match &err {
+            DbErr::ConnectionAcquire(_) | DbErr::Conn(_) => "connection",
+            DbErr::Exec(_) => "execution",
+            DbErr::Query(_) => "query",
+            _ => "model",
+        };
+        let code = match &err {
+            DbErr::Exec(RuntimeErr::SqlxError(SqlxError::Database(e)))
+            | DbErr::Query(RuntimeErr::SqlxError(SqlxError::Database(e))) => e.code(),
+            _ => None,
+        };
+        tracing::error!(category, code = code.as_deref(), "database request failed");
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal server error".into(),
+        )
+    }
+}
+impl From<anyhow::Error> for Error {
+    fn from(err: anyhow::Error) -> Self {
+        match err.downcast::<DbErr>() {
+            Ok(db) => db.into(),
+            Err(other) => Self::internal(other),
+        }
+    }
+}
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error":self.1}))).into_response()
+    }
+}
+
+async fn health() -> Json<Value> {
+    Json(json!({"status":"ok", "version": env!("CARGO_PKG_VERSION")}))
+}
+
+fn app(state: AppState) -> Router {
+    let private = account::routes()
+        .merge(config::routes())
+        .merge(catalog::routes())
+        .merge(discovery::routes())
+        .merge(integrations::routes())
+        .merge(rooms::routes())
+        .merge(player_tools::routes())
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            account::require_user,
+        ));
+    let api = private
+        .merge(account::public_routes())
+        .merge(integrations::public_routes())
+        .route("/api/health", get(health))
+        .route("/api/server-config", get(config::public))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            account::guard_restore,
+        ))
+        .layer(middleware::from_fn(request_origin::protect))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        ));
+    Router::new()
+        .merge(api)
+        .route("/healthz", get(health))
+        .fallback(assets::serve)
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(CompressionLayer::new())
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("same-origin"),
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.catalog.metrics.clone(),
+            metrics::observe,
+        ))
+        .with_state(state)
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "lune=info".into()),
+        )
+        .init();
+    let owner = env::var("USERNAME").unwrap_or_else(|_| "admin".into());
+    let secret = env::var("PASSWORD")
+        .context("set PASSWORD for the site owner in the environment or .env")?;
+    account::validate_owner_credentials(&owner, &secret)?;
+    let port: u16 = env::var("PORT")
+        .unwrap_or_else(|_| "3000".into())
+        .parse()
+        .context("parse PORT")?;
+    let bind = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".into());
+    let listener = tokio::net::TcpListener::bind((bind.as_str(), port))
+        .await
+        .context("bind HTTP listener")?;
+    let db_url = match env::var("DATABASE_URL") {
+        Ok(url) => url,
+        Err(_) => {
+            let dir = PathBuf::from(env::var_os("DATA_DIR").unwrap_or_else(|| "data".into()));
+            tokio::fs::create_dir_all(&dir)
+                .await
+                .context("create data directory")?;
+            format!("sqlite://{}?mode=rwc", dir.join("lune.sqlite3").display())
+        }
+    };
+    let db = storage::connect(&db_url)
+        .await
+        .context("open application database")?;
+    let http = reqwest::Client::builder()
+        .user_agent(concat!("Lune/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(Duration::from_secs(20))
+        .build()?;
+    let state = AppState {
+        db,
+        http,
+        owner,
+        catalog: Default::default(),
+        rooms: Default::default(),
+    };
+    config::initialize(&state).await?;
+    account::initialize(&state, &secret).await?;
+    let tracking = account::tracking::start(state.clone());
+    let subscriptions = tokio::spawn(config::refresh_subscriptions(state.clone()));
+    tracing::info!(address=%listener.local_addr()?, "listening");
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(listener, app(state))
+        .with_graceful_shutdown(async {
+            let _ = stopped.await;
+        })
+        .into_future();
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => result?,
+        () = shutdown() => {
+            tracking.abort();
+            subscriptions.abort();
+            let _ = stop.send(());
+            // Live streams can be open indefinitely. Give ordinary writes a chance to finish.
+            match tokio::time::timeout(Duration::from_secs(5), server).await {
+                Ok(result) => result?,
+                Err(_) => tracing::info!("closing remaining connections at shutdown deadline"),
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn shutdown() {
+    #[cfg(unix)]
+    if let Ok(mut terminate) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}

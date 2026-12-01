@@ -1,0 +1,430 @@
+use super::{
+    AppState, Duration, Failure, Json, Params, Query, Result, Source, Sources, State, StatusCode,
+    Url, Value, field, json, url,
+};
+use axum::http::header;
+use futures_util::{StreamExt, stream};
+use regex::Regex;
+use serde::Serialize;
+use std::{collections::HashMap, fmt::Write as _, io::Read, sync::LazyLock};
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Channel {
+    pub(super) id: String,
+    tvg_id: String,
+    pub(super) name: String,
+    logo: String,
+    pub(super) group: String,
+    pub(super) url: String,
+}
+pub(super) struct Playlist {
+    pub(super) channels: Vec<Channel>,
+    pub(super) epg: String,
+}
+static ATTR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"([\w-]+)\s*=\s*["']([^"']*)["']"#).expect("playlist attribute syntax")
+});
+fn resolved(base: &Url, value: &str) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    base.join(value.trim())
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+        .map(String::from)
+        .unwrap_or_default()
+}
+fn attributes(line: &str) -> HashMap<&str, &str> {
+    ATTR.captures_iter(line)
+        .filter_map(|m| Some((m.get(1)?.as_str(), m.get(2)?.as_str())))
+        .collect()
+}
+pub(super) fn playlist(key: &str, base: &Url, document: &str) -> Playlist {
+    let mut result = Playlist {
+        channels: Vec::new(),
+        epg: String::new(),
+    };
+    let mut pending = None;
+    let mut group = "默认分组";
+    for line in document
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if line.starts_with("#EXTM3U") {
+            let attr = attributes(line);
+            if let Some(value) = attr.get("x-tvg-url").or_else(|| attr.get("url-tvg")) {
+                result.epg = resolved(base, value.split(',').next().unwrap_or_default());
+            }
+            continue;
+        }
+        if line.starts_with("#EXTINF:") {
+            let attr = attributes(line);
+            let title = line
+                .rsplit_once(',')
+                .map(|(_, n)| n.trim())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| attr.get("tvg-name").copied().unwrap_or_default());
+            pending = Some((title, attr));
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        let (name, group, tvg_id, logo, stream) = if let Some((title, attrs)) = pending.take() {
+            (
+                title,
+                attrs.get("group-title").copied().unwrap_or("无分组"),
+                attrs.get("tvg-id").copied().unwrap_or_default(),
+                attrs.get("tvg-logo").copied().unwrap_or_default(),
+                line,
+            )
+        } else if let Some((title, stream)) = line.split_once(',') {
+            if stream.trim() == "#genre#" {
+                group = title.trim();
+                continue;
+            }
+            (
+                title.trim(),
+                group,
+                title.trim(),
+                "",
+                stream.split(['$', '#']).next().unwrap_or_default(),
+            )
+        } else {
+            continue;
+        };
+        let address = resolved(base, stream);
+        if !name.is_empty() && !address.is_empty() {
+            result.channels.push(Channel {
+                id: format!("{key}-{}", result.channels.len()),
+                tvg_id: tvg_id.into(),
+                name: name.into(),
+                logo: resolved(base, logo),
+                group: group.into(),
+                url: address,
+            });
+        }
+    }
+    result
+}
+pub(super) async fn load(state: &AppState, source: &Source, ttl: Duration) -> Result<Playlist> {
+    let base = url(&source.address)?;
+    let mut document = state
+        .catalog
+        .fetch_from(source, &base, &base, ttl, super::CacheKind::Live)
+        .await?;
+    // Resolve nested TVBox and playlist references against the final URL of each response.
+    let text = String::from_utf8_lossy(&document.bytes);
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    if text.starts_with('{')
+        && let Ok(wrapper) = serde_json::from_str::<Value>(text)
+        && let Some(link) = wrapper["lives"]
+            .as_array()
+            .and_then(|items| items.first())
+            .and_then(|item| item["url"].as_str())
+    {
+        let endpoint = document.url.join(link).map_err(|_| super::UPSTREAM)?;
+        document = state
+            .catalog
+            .fetch_from(source, &base, &endpoint, ttl, super::CacheKind::Live)
+            .await?;
+    }
+    let raw = String::from_utf8_lossy(&document.bytes);
+    let endpoint = document.url;
+    let mut list = playlist(&source.key, &endpoint, &raw);
+    if raw.contains("#EXT-X-") && raw.trim_start_matches('\u{feff}').starts_with("#EXTM3U") {
+        list.channels = vec![Channel {
+            id: format!("{}-0", source.key),
+            tvg_id: String::new(),
+            name: source.name.clone(),
+            logo: String::new(),
+            group: "无分组".into(),
+            url: endpoint.into(),
+        }];
+    }
+    if !source.epg.is_empty() {
+        list.epg = source.epg.clone();
+    }
+    Ok(list)
+}
+pub(super) async fn sources(cfg: Sources) -> Result<Json<Value>> {
+    Ok(Json(
+        json!({"success":true,"data":cfg.lives.iter().map(Source::summary).collect::<Vec<_>>()}),
+    ))
+}
+pub(super) async fn channels(
+    State(state): State<AppState>,
+    cfg: Sources,
+    Query(params): Query<Params>,
+) -> Result<Json<Value>> {
+    let site = cfg.live(field(&params, "source")?)?;
+    let list = load(&state, site, cfg.ttl).await?;
+    let channels = list
+        .channels
+        .into_iter()
+        .map(|channel| {
+            let playback = state.catalog.relay.live(&cfg, site, &channel.url);
+            let mut data = json!(channel);
+            data["playback_url"] = json!(playback);
+            data
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({"success":true,"data":channels})))
+}
+pub(super) async fn merged(
+    State(state): State<AppState>,
+    cfg: Sources,
+) -> Result<([(header::HeaderName, &'static str); 2], String)> {
+    let requests = cfg
+        .lives
+        .iter()
+        .map(|source| {
+            let task = load(&state, source, cfg.ttl);
+            async move { (source, task.await) }
+        })
+        .collect::<Vec<_>>();
+    let mut sources = stream::iter(requests).buffered(4);
+    let mut output = String::from("#EXTM3U\n");
+    let escape = |s: &str| s.replace(['\r', '\n', '"'], " ");
+    while let Some((source, result)) = sources.next().await {
+        if let Ok(list) = result {
+            for c in list.channels {
+                let group = if c.group == "无分组" {
+                    &source.name
+                } else {
+                    &c.group
+                };
+                let _ = writeln!(
+                    output,
+                    "#EXTINF:-1 tvg-id=\"{}\" tvg-logo=\"{}\" group-title=\"{}\",{}\n{}",
+                    escape(&c.tvg_id),
+                    escape(&c.logo),
+                    escape(group),
+                    escape(&c.name),
+                    c.url
+                );
+            }
+        }
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-mpegurl"),
+            (header::CACHE_CONTROL, "private, no-cache"),
+        ],
+        output,
+    ))
+}
+fn channel_name(name: &str) -> String {
+    static PREFIX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:\[[^\]]*\]\s*)?(?:\d+\s+)?").expect("channel prefix"));
+    static QUALITY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:\s*(?:fhd|uhd|hd|4k)\s*$|\s+(?:fhd|uhd|hd|4k)\s+)")
+            .expect("channel quality")
+    });
+    let name = PREFIX.replace(name.trim(), "");
+    QUALITY
+        .replace_all(&name, " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+fn schedule(xml: &str, id: &str, name: &str) -> Option<(String, Vec<Value>)> {
+    let doc = roxmltree::Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: 250_000,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    if !doc.root_element().has_tag_name("tv") {
+        return None;
+    }
+    let channels = || {
+        doc.root_element()
+            .children()
+            .filter(|n| n.has_tag_name("channel"))
+    };
+    let channel = channels()
+        .find(|n| n.attribute("id") == Some(id))
+        .or_else(|| {
+            let normalized = channel_name(name);
+            channels().find(|n| {
+                n.children().any(|c| {
+                    c.has_tag_name("display-name")
+                        && c.text().is_some_and(|s| channel_name(s) == normalized)
+                })
+            })
+        });
+    let logo = channel
+        .and_then(|n| {
+            n.children()
+                .find(|c| c.has_tag_name("icon"))?
+                .attribute("src")
+        })
+        .unwrap_or_default()
+        .to_owned();
+    let mapped = channel.and_then(|n| n.attribute("id")).unwrap_or(id);
+    let programs = doc
+        .root_element()
+        .children()
+        .filter(|n| n.has_tag_name("programme") && n.attribute("channel") == Some(mapped))
+        .filter_map(|p| {
+            let title = p.children().find(|n| n.has_tag_name("title"))?.text()?;
+            Some(json!({"start":p.attribute("start")?, "end":p.attribute("stop")?, "title":title}))
+        })
+        .collect();
+    Some((logo, programs))
+}
+
+const GUIDE_UNAVAILABLE: Failure = Failure(StatusCode::BAD_GATEWAY, "节目单暂时无法读取");
+const MAX_GUIDE_BYTES: u64 = 32 * 1024 * 1024;
+static GUIDE_PARSERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+fn guide(body: &[u8], id: &str, name: &str) -> Option<(String, Vec<Value>)> {
+    let mut inflated = Vec::new();
+    let xml = if body.starts_with(&[0x1f, 0x8b]) {
+        let len = flate2::read::MultiGzDecoder::new(body)
+            .take(MAX_GUIDE_BYTES + 1)
+            .read_to_end(&mut inflated)
+            .ok()?;
+        if len as u64 > MAX_GUIDE_BYTES {
+            return None;
+        }
+        inflated.as_slice()
+    } else {
+        body
+    };
+    schedule(std::str::from_utf8(xml).ok()?, id, name)
+}
+pub(super) async fn epg(
+    State(state): State<AppState>,
+    cfg: Sources,
+    Query(params): Query<Params>,
+) -> Result<Json<Value>> {
+    let key = field(&params, "source")?;
+    let id = field(&params, "tvgId")?;
+    let mut data = json!({"source":key,"tvgId":id,"epgUrl":"","logo":"","programs":[]});
+    if let Ok(site) = cfg.live(key) {
+        let list = load(&state, site, cfg.ttl)
+            .await
+            .map_err(|_| GUIDE_UNAVAILABLE)?;
+        let name = list
+            .channels
+            .iter()
+            .find(|c| c.tvg_id == id || c.name == id)
+            .map(|c| c.name.as_str())
+            .unwrap_or(id);
+        if !list.epg.is_empty() {
+            let endpoint = url(&list.epg).map_err(|_| GUIDE_UNAVAILABLE)?;
+            let configured = if site.epg.is_empty() {
+                url(&site.address)?
+            } else {
+                endpoint.clone()
+            };
+            let body = state
+                .catalog
+                .fetch_from(
+                    site,
+                    &configured,
+                    &endpoint,
+                    cfg.ttl,
+                    super::CacheKind::Live,
+                )
+                .await
+                .map_err(|_| GUIDE_UNAVAILABLE)?
+                .bytes;
+            let mut display_url = endpoint;
+            display_url.set_query(None);
+            display_url.set_fragment(None);
+            data["epgUrl"] = json!(display_url.as_str());
+            let permit = GUIDE_PARSERS
+                .acquire()
+                .await
+                .map_err(|_| GUIDE_UNAVAILABLE)?;
+            let (id, name) = (id.to_owned(), name.to_owned());
+            let doc = body.clone();
+            let parsed = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                guide(&doc, &id, &name)
+            })
+            .await
+            .map_err(|_| GUIDE_UNAVAILABLE)?;
+            let Some((logo, programs)) = parsed else {
+                // A transient upstream error can be an HTTP 200 document. Allow a real retry.
+                state.catalog.cache.lock().await.discard(&body);
+                return Err(GUIDE_UNAVAILABLE);
+            };
+            data["logo"] = json!(logo);
+            data["programs"] = json!(programs);
+        }
+    }
+    Ok(Json(json!({"success":true,"data":data})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn xmltv_maps_names_when_channel_identifiers_differ() {
+        let xml = r#"<tv><channel id="guide1"><display-name>News</display-name><icon src="https://tv.test/news.png"/></channel><programme start="20261201090000 +0000" stop="20261201100000 +0000" channel="guide1"><title>早间 &amp; 新闻</title></programme></tv>"#;
+        let (logo, programs) = schedule(xml, "01", "News").expect("XMLTV schedule");
+        assert!(logo.ends_with("news.png"));
+        assert_eq!(programs[0]["title"], "早间 & 新闻");
+    }
+
+    #[test]
+    fn gzip_guide_matches_channel_quality_labels_and_rejects_invalid_documents() {
+        use std::io::Write;
+        let xml = r#"<!DOCTYPE tv SYSTEM "xmltv.dtd"><tv><channel id="local"><display-name>World News</display-name></channel><programme start="20261201090000 +0800" stop="20261201100000 +0800" channel="local"><title>Morning news</title></programme></tv>"#;
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(xml.as_bytes()).unwrap();
+        let bytes = gzip.finish().unwrap();
+        let (_, schedule) =
+            guide(&bytes, "[TV] 01 World News HD", "[TV] 01 World News HD").unwrap();
+        assert_eq!(schedule[0]["title"], "Morning news");
+        assert!(guide(&bytes[..5], "local", "local").is_none());
+        assert!(guide(b"<html>not a guide</html>", "local", "local").is_none());
+        assert!(guide(b"<tv/>", "local", "local").unwrap().1.is_empty());
+    }
+    #[tokio::test]
+    async fn redirected_tvbox_and_channel_list_use_the_final_url_even_on_warm_reads() {
+        use axum::{Router, response::Redirect, routing::get};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route("/entry", get(|| async { Redirect::temporary("/box/index.json") }))
+            .route("/box/index.json", get(|| async { "\u{feff}{\"lives\":[{\"url\":\"channels\"}]}" }))
+            .route("/box/channels", get(|| async { Redirect::temporary("/lineup/list.m3u") }))
+            .route("/lineup/list.m3u", get(|| async { "#EXTM3U url-tvg=\"epg.xml\"\n#EXTINF:-1 tvg-logo=\"icon.png\",Morning\nvideo.m3u8\n" }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let state = AppState {
+            db: crate::storage::connect("sqlite::memory:").await.unwrap(),
+            http: reqwest::Client::new(),
+            owner: "owner".into(),
+            rooms: Default::default(),
+            catalog: Default::default(),
+        };
+        let source = Source {
+            key: "local".into(),
+            address: format!("{origin}/entry"),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let list = load(&state, &source, Duration::from_secs(60))
+                .await
+                .unwrap();
+            assert_eq!(list.channels.len(), 1);
+            assert_eq!(list.channels[0].url, format!("{origin}/lineup/video.m3u8"));
+            assert_eq!(list.channels[0].logo, format!("{origin}/lineup/icon.png"));
+            assert_eq!(list.epg, format!("{origin}/lineup/epg.xml"));
+        }
+        assert_eq!(state.catalog.cache.lock().await.stats()["live"], 2);
+        server.abort();
+    }
+}

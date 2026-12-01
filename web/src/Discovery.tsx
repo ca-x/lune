@@ -1,0 +1,888 @@
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import {
+  ArrowLeft,
+  ArrowRight,
+  CalendarDays,
+  Clapperboard,
+  Compass,
+  ExternalLink,
+  Play,
+  Search as SearchIcon,
+  Star,
+  X,
+} from 'lucide-react';
+import './Discovery.css';
+import { api, ApiError, query } from './api';
+import { useLang, type Lang } from './preferences';
+import { TrackRelease } from './Tracking';
+import { Empty, Problem, Waiting } from './ui';
+
+const names = {
+  bangumi: ['Bangumi', 'Bangumi'],
+  douban: ['豆瓣', 'Douban'],
+  bilibili: ['哔哩哔哩', 'Bilibili'],
+  youtube: ['YouTube', 'YouTube'],
+  tmdb: ['TMDB', 'TMDB'],
+  shortdrama: ['短剧', 'Short dramas'],
+  acg: ['动漫订阅', 'Anime feeds'],
+  netdisk: ['网盘搜索', 'Cloud drives'],
+  ai: ['观影推荐', 'AI picks'],
+} as const;
+type Provider = keyof typeof names;
+type Reason = 'disabled' | 'unconfigured' | 'demo';
+type ProviderInfo = { id: Provider; available: boolean; reason: Reason | null };
+type Status = {
+  providers: ProviderInfo[];
+  tmdbActor: boolean;
+  tmdbReleases: boolean;
+  youtubeRegions: string[];
+};
+type Item = {
+  id: string;
+  title: string;
+  url?: string;
+  image?: string;
+  subtitle?: string;
+  date?: string;
+  weekday?: number;
+  rating?: string;
+  accessCode?: string;
+  enclosure?: string;
+};
+type Listing = { items: Item[]; next?: string };
+type Text = (zh: string, en: string) => string;
+type Option = readonly [string, string, string];
+const providerIds = Object.keys(names) as Provider[];
+const weekdays = [
+  ['周一', 'Monday'],
+  ['周二', 'Tuesday'],
+  ['周三', 'Wednesday'],
+  ['周四', 'Thursday'],
+  ['周五', 'Friday'],
+  ['周六', 'Saturday'],
+  ['周日', 'Sunday'],
+] as const;
+const media: Option[] = [
+  ['movie', '电影', 'Films'],
+  ['tv', '剧集', 'TV shows'],
+];
+const tags: Option[] = [
+  ['热门', '热门', 'Popular'],
+  ['最新', '最新', 'Latest'],
+  ['豆瓣高分', '豆瓣高分', 'Highly rated'],
+];
+const movieRegions: Option[] = [
+  ['全部', '全部地区', 'All regions'],
+  ['华语', '华语', 'Chinese-language'],
+  ['欧美', '欧美', 'Western'],
+  ['韩国', '韩国', 'South Korean'],
+  ['日本', '日本', 'Japanese'],
+];
+const tvRegions: Option[] = [
+  ['tv', '全部地区', 'All regions'],
+  ['tv_domestic', '国产', 'Chinese'],
+  ['tv_american', '欧美', 'Western'],
+  ['tv_japanese', '日本', 'Japanese'],
+  ['tv_korean', '韩国', 'South Korean'],
+];
+const feeds: Option[] = [
+  ['mikan', '蜜柑计划', 'Mikan'],
+  ['dmhy', '动漫花园', 'DMHY'],
+  ['acgrip', 'ACG.RIP', 'ACG.RIP'],
+];
+
+function localizedError(error: unknown, t: Text) {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return t('请登录后再试。', 'Sign in to continue.');
+    if (error.status === 403)
+      return t(
+        '此服务当前不可用，请检查站点配置。',
+        'This service is unavailable. Check the site configuration.',
+      );
+    if (error.status === 400 || error.status === 422)
+      return t('请检查查询条件后再试。', 'Check your search options and try again.');
+    if (error.status === 502)
+      return t('上游服务暂时无法提供结果。', 'The provider could not return results.');
+  }
+  return t('请求失败，请重试。', 'The request failed. Please try again.');
+}
+function Select({
+  name,
+  label,
+  value,
+  onChange,
+  options,
+  t,
+}: {
+  name: string;
+  label: string;
+  value: string;
+  onChange: (s: string) => void;
+  options: readonly Option[];
+  t: Text;
+}) {
+  const id = useId();
+  return (
+    <label htmlFor={id}>
+      {label}
+      <select id={id} name={name} value={value} onChange={(e) => onChange(e.target.value)}>
+        {options.map(([key, zh, en]) => (
+          <option key={key} value={key}>
+            {t(zh, en)}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+function dayString(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+function defaults(provider: Provider, status: Status) {
+  const now = new Date();
+  const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  return {
+    q: '',
+    kind: 'movie',
+    tag: '热门',
+    category: '全部',
+    feed: 'mikan',
+    weekday: String(now.getDay() || 7),
+    region: status.youtubeRegions[0] || 'US',
+    mode:
+      provider === 'tmdb'
+        ? status.tmdbReleases
+          ? 'releases'
+          : 'actor'
+        : provider === 'douban'
+          ? 'categories'
+          : 'list',
+    from: dayString(now),
+    to: dayString(end),
+  };
+}
+type Filters = ReturnType<typeof defaults>;
+type VideoProvider = 'youtube' | 'bilibili';
+function isVideo(id: Provider): id is VideoProvider {
+  return id === 'youtube' || id === 'bilibili';
+}
+type ArtworkLayout = 'compact' | 'landscape' | 'portrait';
+function artworkLayout(provider: Provider, items: Item[]): ArtworkLayout {
+  if (!items.some((item) => item.image && /^https?:\/\//i.test(item.image))) return 'compact';
+  if (isVideo(provider)) return 'landscape';
+  return ['bangumi', 'douban', 'tmdb', 'shortdrama'].includes(provider) ? 'portrait' : 'compact';
+}
+const videoIds = { youtube: /^[A-Za-z0-9_-]{11}$/, bilibili: /^BV1[A-Za-z0-9]{9}$/ };
+function directVideoId(provider: VideoProvider, value: string) {
+  if (provider === 'bilibili' && videoIds.bilibili.test(value)) return value;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) return;
+  const host = url.hostname;
+  const path = url.pathname;
+  let id: string | undefined | null;
+  if (provider === 'bilibili') {
+    if (['bilibili.com', 'www.bilibili.com', 'm.bilibili.com'].includes(host))
+      id = path.match(/^\/video\/([^/]+)\/?$/)?.[1];
+  } else if (host === 'youtu.be') id = path.match(/^\/([^/]+)\/?$/)?.[1];
+  else if (['youtube.com', 'www.youtube.com', 'm.youtube.com'].includes(host)) {
+    id =
+      path === '/watch'
+        ? url.searchParams.get('v')
+        : path.match(/^\/(?:embed|shorts|live|v)\/([^/]+)\/?$/)?.[1];
+  } else if (host === 'www.youtube-nocookie.com') id = path.match(/^\/embed\/([^/]+)\/?$/)?.[1];
+  return id && videoIds[provider].test(id) ? id : undefined;
+}
+function videoLinks(provider: VideoProvider, id: string) {
+  if (!videoIds[provider].test(id)) return;
+  return provider === 'youtube'
+    ? {
+        watch: `https://www.youtube.com/watch?v=${id}`,
+        embed: `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&playsinline=1&rel=0`,
+      }
+    : {
+        watch: `https://www.bilibili.com/video/${id}/`,
+        embed: `https://player.bilibili.com/player.html?bvid=${id}&autoplay=1`,
+      };
+}
+function enclosureHref(value?: string) {
+  if (!value) return;
+  try {
+    const url = new URL(value);
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) return url.href;
+    if (
+      url.protocol === 'magnet:' &&
+      !url.host &&
+      !url.pathname &&
+      url.searchParams.getAll('xt').some((xt) => /^urn:btih:(?:[\da-f]{40}|[a-z2-7]{32})$/i.test(xt))
+    )
+      return url.href;
+  } catch {
+    /* Invalid upstream enclosure. */
+  }
+}
+function listingPath(id: Provider, f: Filters, cursor: string | undefined) {
+  const q = f.q.trim();
+  if (isVideo(id)) {
+    const video = directVideoId(id, q);
+    if (video) return query(`/api/${id}/video`, { id: video });
+  }
+  switch (id) {
+    case 'youtube':
+      return query(`/api/youtube/${q ? 'search' : 'popular'}`, {
+        q,
+        regionCode: f.region,
+        pageToken: cursor,
+      });
+    case 'bilibili':
+      return query(`/api/bilibili/${q ? 'search' : 'popular'}`, { q, page: cursor });
+    case 'bangumi':
+      return query('/api/bangumi/calendar', { weekday: f.weekday });
+    case 'douban':
+      return f.mode === 'categories'
+        ? query('/api/douban/categories', {
+            kind: f.kind,
+            category: f.kind === 'tv' ? 'tv' : f.tag,
+            type: f.category,
+            page: cursor,
+          })
+        : query('/api/douban', { type: f.kind, tag: f.tag, page: cursor });
+    case 'tmdb':
+      if (f.mode === 'actor')
+        return q ? query('/api/tmdb/actor', { type: f.kind, actor: q, page: cursor }) : '';
+      if (f.mode === 'calendar')
+        return query('/api/release-calendar', { type: f.kind, dateFrom: f.from, dateTo: f.to, page: cursor });
+      return query('/api/tmdb/releases', { type: f.kind, page: cursor });
+    case 'netdisk':
+      return q ? query('/api/netdisk/search', { q }) : '';
+    case 'acg':
+      return q ? query(`/api/acg/${f.feed}`, { q, page: cursor }) : '';
+    case 'shortdrama':
+      return query(`/api/shortdrama/${q ? 'search' : 'list'}`, { q, page: cursor });
+    case 'ai':
+      return '';
+  }
+}
+function ExternalVideo({ provider, href, t }: { provider: VideoProvider; href: string; t: Text }) {
+  const name = t(names[provider][0], names[provider][1]);
+  return (
+    <a className="discovery-action" href={href} target="_blank" rel="noopener noreferrer">
+      <ExternalLink size={15} aria-hidden="true" />
+      {t(`在${name}观看`, `Watch on ${name}`)}
+    </a>
+  );
+}
+function VideoPlayer({
+  item,
+  provider,
+  close,
+  t,
+}: {
+  item: Item;
+  provider: VideoProvider;
+  close: () => void;
+  t: Text;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const name = t(names[provider][0], names[provider][1]);
+  const links = videoLinks(provider, item.id);
+  useEffect(() => {
+    const node = dialog.current;
+    node?.showModal();
+    return () => node?.close();
+  }, []);
+  if (!links) return null;
+  return (
+    <dialog
+      className="discovery-player"
+      ref={dialog}
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+    >
+      <header>
+        <h2 id={titleId} dir="auto">
+          {item.title}
+        </h2>
+        <button
+          className="icon-btn"
+          type="button"
+          aria-label={t('返回结果', 'Back to results')}
+          onClick={close}
+          autoFocus
+        >
+          <X size={20} />
+        </button>
+      </header>
+      <iframe
+        src={links.embed}
+        title={t(`${name}播放器 · ${item.title}`, `${name} player · ${item.title}`)}
+        loading="lazy"
+        allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+        allowFullScreen
+        referrerPolicy="strict-origin-when-cross-origin"
+      />
+      <footer>
+        <ExternalVideo provider={provider} href={links.watch} t={t} />
+      </footer>
+    </dialog>
+  );
+}
+function ResultCard({
+  item,
+  provider,
+  play,
+  t,
+  lang,
+  layout,
+  first,
+}: {
+  item: Item;
+  provider: Provider;
+  play: (item: Item, trigger: HTMLButtonElement) => void;
+  t: Text;
+  lang: Lang;
+  layout: ArtworkLayout;
+  first: boolean;
+}) {
+  const [failed, setFailed] = useState('');
+  const links = isVideo(provider) ? videoLinks(provider, item.id) : undefined;
+  const image =
+    item.image && /^https?:\/\//i.test(item.image) && item.image !== failed ? item.image : undefined;
+  const day = item.weekday ? weekdays[item.weekday - 1] : undefined;
+  let date = item.date;
+  if (date && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(date)) {
+    const stamp = new Date(date.slice(0, 10) + 'T12:00:00');
+    if (!Number.isNaN(stamp.valueOf()))
+      date = stamp.toLocaleDateString(lang === 'en' ? 'en' : 'zh-CN', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      });
+  }
+  const content = (
+    <>
+      {(layout !== 'compact' || image || links) && (
+        <span className="discovery-art" aria-hidden="true">
+          {image ? (
+            <img
+              src={image}
+              width={layout === 'landscape' ? 480 : 240}
+              height={layout === 'landscape' ? 270 : 360}
+              alt=""
+              loading={first ? 'eager' : 'lazy'}
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onError={() => setFailed(image)}
+            />
+          ) : (
+            !links && <Clapperboard size={25} strokeWidth={1.4} />
+          )}
+          {links && (
+            <span className="discovery-play">
+              <Play size={16} fill="currentColor" />
+            </span>
+          )}
+        </span>
+      )}
+      <span className="discovery-caption">
+        <strong dir="auto">{item.title}</strong>
+        {item.subtitle && <small dir="auto">{item.subtitle}</small>}
+        {(day || date || item.rating) && (
+          <small>
+            {(day || date) && <span>{[day && t(day[0], day[1]), date].filter(Boolean).join(' · ')}</span>}
+            {item.rating && (
+              <span className="discovery-rating">
+                <Star size={13} role="img" aria-label={t('评分', 'Rating')} />
+                {item.rating}
+              </span>
+            )}
+          </small>
+        )}
+        {item.accessCode && (
+          <small>
+            {t('提取码', 'Access code')} <code>{item.accessCode}</code>
+          </small>
+        )}
+      </span>
+    </>
+  );
+  if (isVideo(provider)) {
+    return (
+      <>
+        {links ? (
+          <>
+            <button
+              type="button"
+              className="discovery-card"
+              aria-label={t(`播放 ${item.title}`, `Play ${item.title}`)}
+              onClick={(e) => play(item, e.currentTarget)}
+            >
+              {content}
+            </button>
+            <ExternalVideo provider={provider} href={links.watch} t={t} />
+          </>
+        ) : (
+          <div className="discovery-card">{content}</div>
+        )}
+      </>
+    );
+  }
+  const enclosure = provider === 'acg' && enclosureHref(item.enclosure);
+  const library = ['bangumi', 'douban', 'tmdb'].includes(provider);
+  return (
+    <>
+      {provider === 'shortdrama' && item.url?.startsWith('/play?') ? (
+        <Link to={item.url} className="discovery-card">
+          {content}
+        </Link>
+      ) : item.url && /^https?:\/\//i.test(item.url) ? (
+        <a href={item.url} className="discovery-card" target="_blank" rel="noopener noreferrer">
+          {content}
+        </a>
+      ) : (
+        <div className="discovery-card">{content}</div>
+      )}
+      {library && (
+        <Link className="discovery-action" to={query('/search', { q: item.title })}>
+          <SearchIcon size={15} aria-hidden="true" />
+          {t('搜索片库', 'Search library')}
+        </Link>
+      )}
+      {enclosure && (
+        <a className="discovery-action" href={enclosure} target="_blank" rel="noopener noreferrer">
+          <ExternalLink size={15} aria-hidden="true" />
+          {enclosure.startsWith('magnet:')
+            ? t('打开磁力链接', 'Open magnet link')
+            : t('打开种子', 'Open torrent')}
+        </a>
+      )}
+    </>
+  );
+}
+type DiscoveryHistory = { provider: Provider; filters?: Filters; pages?: string[]; playerFrom?: string };
+function Browser({
+  id,
+  status,
+  t,
+  lang,
+  entry,
+}: {
+  id: Provider;
+  status: Status;
+  t: Text;
+  lang: Lang;
+  entry?: DiscoveryHistory;
+}) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [applied] = useState(() => ({ ...defaults(id, status), ...entry?.filters }));
+  const [draft, setDraft] = useState(applied);
+  const pages = entry?.pages ?? [];
+  const [player, setPlayer] = useState<Item>();
+  const playButton = useRef<HTMLButtonElement | null>(null);
+  const listUrl = location.pathname + location.search;
+  function openList(filters: Filters, pages: string[]) {
+    void navigate(listUrl, { state: { discovery: { provider: id, filters, pages } } });
+  }
+  function play(item: Item, trigger: HTMLButtonElement) {
+    playButton.current = trigger;
+    setPlayer(item);
+    void navigate(listUrl, {
+      replace: Boolean(entry?.playerFrom),
+      state: {
+        discovery: {
+          provider: id,
+          filters: applied,
+          pages,
+          playerFrom: entry?.playerFrom ?? location.key,
+        },
+      },
+    });
+  }
+  useEffect(() => {
+    if (!entry?.playerFrom) {
+      setPlayer(undefined);
+      playButton.current?.focus({ preventScroll: true });
+      playButton.current = null;
+    }
+  }, [entry?.playerFrom]);
+  const [answer, setAnswer] = useState<{ text: string; lang: Lang }>();
+  const [aiError, setAiError] = useState<unknown>();
+  const [asking, setAsking] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      active.current?.abort();
+    },
+    [],
+  );
+  const change = (key: keyof Filters, value: string) =>
+    setDraft((prev) => ({
+      ...prev,
+      [key]: value,
+      ...(key === 'kind' ? { category: value === 'tv' ? 'tv' : '全部' } : {}),
+    }));
+  const path = listingPath(id, applied, pages.at(-1));
+  const info = status.providers.find((p) => p.id === id);
+  const data = useQuery({
+    queryKey: ['discovery', path],
+    queryFn: ({ signal }) => api<Listing>(path, { signal }),
+    enabled: Boolean(path) && info?.available === true,
+    retry: false,
+  });
+  const actor = id === 'tmdb' && draft.mode === 'actor';
+  const required = actor || id === 'acg' || id === 'netdisk';
+  const showSearch = required || ['youtube', 'bilibili', 'shortdrama'].includes(id);
+  const regionOptions = useMemo((): Option[] => {
+    if (id !== 'youtube' || !status.youtubeRegions.length) return [];
+    const labels = new Intl.DisplayNames([lang === 'zh' ? 'zh-CN' : 'en'], { type: 'region' });
+    return status.youtubeRegions.map((code) => {
+      const label = labels.of(code) || code;
+      return [code, label, label];
+    });
+  }, [id, lang, status.youtubeRegions]);
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const field = e.currentTarget.elements.namedItem('q') as HTMLInputElement | HTMLTextAreaElement | null;
+    if (field?.required && !field.value.trim()) {
+      field.setCustomValidity(t('请输入内容。', 'Enter a search term.'));
+      field.reportValidity();
+      return;
+    }
+    if (id === 'ai') {
+      if (asking) return;
+      const controller = new AbortController();
+      active.current = controller;
+      setAsking(true);
+      setAiError(undefined);
+      setAnswer(undefined);
+      try {
+        const reply = await api<{ text: string }>('/api/ai-recommend', {
+          method: 'POST',
+          body: JSON.stringify({ prompt: draft.q.trim(), lang }),
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setAnswer({ text: reply.text, lang });
+      } catch (err) {
+        if (!controller.signal.aborted) setAiError(err);
+      } finally {
+        if (!controller.signal.aborted) setAsking(false);
+      }
+      return;
+    }
+    if (
+      isVideo(id) &&
+      /^(?:[a-z][a-z\d+.-]*:\/\/|\/\/)/i.test(draft.q.trim()) &&
+      !directVideoId(id, draft.q.trim())
+    ) {
+      field?.setCustomValidity(
+        t('请粘贴此平台的有效视频链接。', 'Paste a valid video link from this provider.'),
+      );
+      field?.reportValidity();
+      return;
+    }
+    if (path && path === listingPath(id, draft, undefined) && !pages.length) void data.refetch();
+    else openList(draft, []);
+  };
+  const select = (key: keyof Filters, label: string, options: readonly Option[]) => (
+    <Select
+      name={key}
+      label={label}
+      value={draft[key]}
+      onChange={(v) => change(key, v)}
+      options={options}
+      t={t}
+    />
+  );
+  const views: Option[] = [];
+  if (status.tmdbReleases)
+    views.push(['releases', '近期发行', 'Upcoming & on air'], ['calendar', '发行日历', 'Release calendar']);
+  if (status.tmdbActor) views.push(['actor', '演员作品', 'Actor credits']);
+  if (!info?.available) {
+    const hint =
+      info?.reason === 'demo'
+        ? t(
+            '在管理设置中关闭演示模式并配置 API 密钥。',
+            'Turn off demo mode and configure an API key in administration.',
+          )
+        : info?.reason === 'unconfigured'
+          ? t('管理员完成服务配置后即可使用。', 'This provider needs to be configured by the administrator.')
+          : t('管理员已关闭此服务。', 'The administrator has turned this provider off.');
+    return <Empty title={t('服务未启用', 'Provider unavailable')} hint={hint} />;
+  }
+  const name = t(names[id][0], names[id][1]);
+  let results: ReactNode;
+  if (id === 'ai')
+    results = asking ? (
+      <Waiting>{t('正在生成推荐…', 'Preparing your recommendations…')}</Waiting>
+    ) : aiError ? (
+      <Problem>{localizedError(aiError, t)}</Problem>
+    ) : answer ? (
+      <article className="discovery-answer" lang={answer.lang} dir="auto" aria-live="polite">
+        {answer.text}
+      </article>
+    ) : null;
+  else if (!path) results = null;
+  else if (data.isPending) results = <Waiting />;
+  else if (data.isError)
+    results = <Problem retry={() => void data.refetch()}>{localizedError(data.error, t)}</Problem>;
+  else {
+    const layout = artworkLayout(id, data.data.items);
+    results = (
+      <>
+        {data.data.items.length === 0 ? (
+          <Empty
+            title={t('没有找到结果', 'No results found')}
+            hint={t('试试其他条件或关键词。', 'Try a different filter or search term.')}
+          />
+        ) : (
+          <ul
+            className="discovery-results"
+            data-layout={layout}
+            role="list"
+            aria-label={t('发现结果', 'Discovery results')}
+          >
+            {data.data.items.map((item, i) => (
+              <li key={`${item.id}:${i}`}>
+                <ResultCard
+                  item={item}
+                  provider={id}
+                  play={play}
+                  t={t}
+                  lang={lang}
+                  layout={layout}
+                  first={i === 0}
+                />
+                {id === 'tmdb' && (applied.mode === 'releases' || applied.mode === 'calendar') && (
+                  <TrackRelease kind={applied.kind} item={item} />
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </>
+    );
+  }
+  const next =
+    data.isSuccess && data.data.next && !pages.includes(data.data.next) ? data.data.next : undefined;
+  const direct = isVideo(id) && directVideoId(id, applied.q.trim());
+  const directLinks = direct && isVideo(id) && videoLinks(id, direct);
+  return (
+    <>
+      <div className="discovery-fields">
+        <h2>{name}</h2>
+        <form className="discovery-form" onSubmit={submit} aria-label={name}>
+          {id === 'tmdb' && select('mode', t('浏览方式', 'Browse by'), views)}
+          {id === 'douban' &&
+            select('mode', t('浏览方式', 'Browse by'), [
+              ['list', '标签片单', 'Tagged lists'],
+              ['categories', '分类榜单', 'Category charts'],
+            ])}
+          {(id === 'douban' || id === 'tmdb') && select('kind', t('类型', 'Type'), media)}
+          {id === 'douban' &&
+            (draft.mode === 'list' || draft.kind === 'movie') &&
+            select('tag', t('榜单', 'Chart'), tags)}
+          {id === 'douban' &&
+            draft.mode === 'categories' &&
+            select('category', t('地区', 'Region'), draft.kind === 'tv' ? tvRegions : movieRegions)}
+          {id === 'acg' && select('feed', t('订阅源', 'Feed'), feeds)}
+          {id === 'bangumi' &&
+            select('weekday', t('播出日', 'Air day'), [
+              ['', '整周', 'All week'],
+              ...weekdays.map(([zh, en], i) => [String(i + 1), zh, en] as const),
+            ])}
+          {id === 'youtube' &&
+            (status.youtubeRegions.length ? (
+              select('region', t('地区', 'Region'), regionOptions)
+            ) : (
+              <label>
+                {t('地区代码', 'Region code')}
+                <input
+                  name="region"
+                  value={draft.region}
+                  required
+                  pattern="[A-Za-z]{2}"
+                  maxLength={2}
+                  onChange={(e) => change('region', e.target.value.toUpperCase())}
+                />
+              </label>
+            ))}
+          {id === 'tmdb' && draft.mode === 'calendar' && (
+            <>
+              <label>
+                {t('起始日期', 'From')}
+                <input
+                  type="date"
+                  name="from"
+                  required
+                  value={draft.from}
+                  max={draft.to}
+                  onChange={(e) => change('from', e.target.value)}
+                />
+              </label>
+              <label>
+                {t('结束日期', 'Through')}
+                <input
+                  type="date"
+                  name="to"
+                  required
+                  value={draft.to}
+                  min={draft.from}
+                  onChange={(e) => change('to', e.target.value)}
+                />
+              </label>
+            </>
+          )}
+          {showSearch && (
+            <label className="discovery-wide">
+              {isVideo(id)
+                ? t('关键词或视频链接', 'Search term or video link')
+                : actor
+                  ? t('演员姓名', 'Actor name')
+                  : required
+                    ? t('关键词', 'Search term')
+                    : t('关键词（可选）', 'Search term (optional)')}
+              <input
+                type="search"
+                name="q"
+                required={required}
+                maxLength={isVideo(id) ? 2048 : actor ? 120 : 160}
+                enterKeyHint="search"
+                value={draft.q}
+                placeholder={!required ? t('留空浏览热门内容', 'Leave blank to browse') : undefined}
+                onChange={(e) => {
+                  e.target.setCustomValidity('');
+                  change('q', e.target.value);
+                }}
+              />
+            </label>
+          )}
+          {id === 'ai' && (
+            <label className="discovery-wide">
+              {t('想看什么？', 'What would you like to watch?')}
+              <textarea
+                name="q"
+                value={draft.q}
+                required
+                maxLength={2000}
+                onChange={(e) => {
+                  e.target.setCustomValidity('');
+                  change('q', e.target.value);
+                }}
+              />
+            </label>
+          )}
+          <button type="submit" className="primary" disabled={id === 'ai' && asking}>
+            {id === 'bangumi' ? (
+              <CalendarDays size={17} />
+            ) : id === 'ai' ? (
+              <Compass size={17} />
+            ) : (
+              <SearchIcon size={17} />
+            )}
+            {id === 'ai'
+              ? t('获取推荐', 'Get recommendations')
+              : showSearch && (required || draft.q.trim())
+                ? t('搜索', 'Search')
+                : t('浏览', 'Browse')}
+          </button>
+        </form>
+      </div>
+      {results}
+      {data.isError && directLinks && isVideo(id) && (
+        <ExternalVideo href={directLinks.watch} provider={id} t={t} />
+      )}
+      {(pages.length > 0 || next) && (
+        <nav className="pagination" aria-label={t('结果分页', 'Result pages')}>
+          <button
+            type="button"
+            className="secondary"
+            disabled={!pages.length}
+            onClick={() => openList(applied, pages.slice(0, -1))}
+          >
+            <ArrowLeft size={16} />
+            {t('上一页', 'Previous')}
+          </button>
+          <span>{t(`第 ${pages.length + 1} 页`, `Page ${pages.length + 1}`)}</span>
+          <button
+            type="button"
+            className="secondary"
+            disabled={!next}
+            onClick={() => next && openList(applied, [...pages, next])}
+          >
+            {t('下一页', 'Next')}
+            <ArrowRight size={16} />
+          </button>
+        </nav>
+      )}
+      {entry?.playerFrom && player && isVideo(id) && (
+        <VideoPlayer item={player} provider={id} close={() => void navigate(-1)} t={t} />
+      )}
+    </>
+  );
+}
+export default function Discovery() {
+  const lang = useLang();
+  const t: Text = (zh, en) => (lang === 'zh' ? zh : en);
+  const [params] = useSearchParams();
+  const location = useLocation();
+  const status = useQuery({
+    queryKey: ['/api/discovery/providers'],
+    queryFn: ({ signal }) => api<Status>('/api/discovery/providers', { signal }),
+    staleTime: 0,
+    retry: false,
+  });
+  const id =
+    providerIds.find((p) => p === params.get('provider')) ??
+    providerIds.find((p) => status.data?.providers.some((info) => info.id === p && info.available)) ??
+    'bangumi';
+  const saved = location.state?.discovery as DiscoveryHistory | undefined;
+  const entry = saved?.provider === id ? saved : undefined;
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // Deep links and browser Back can select a provider outside a narrow navigation strip.
+    const strip = nav.current;
+    const link = strip?.querySelector('[aria-current="page"]');
+    if (!strip || !link) return;
+    const bounds = strip.getBoundingClientRect();
+    const target = link.getBoundingClientRect();
+    if (target.left < bounds.left) strip.scrollLeft += target.left - bounds.left;
+    else if (target.right > bounds.right) strip.scrollLeft += target.right - bounds.right;
+  }, [id, lang]);
+  return (
+    <section className="discovery-page">
+      <h1>{t('发现', 'Discover')}</h1>
+      <nav className="discovery-nav" ref={nav} aria-label={t('内容服务', 'Content providers')}>
+        {providerIds.map((p) => (
+          <Link key={p} to={query('/discover', { provider: p })} aria-current={p === id ? 'page' : undefined}>
+            {t(names[p][0], names[p][1])}
+          </Link>
+        ))}
+      </nav>
+      {status.isPending ? (
+        <Waiting />
+      ) : status.isError ? (
+        <Problem retry={() => void status.refetch()}>{localizedError(status.error, t)}</Problem>
+      ) : (
+        <Browser
+          key={`${id}:${entry?.playerFrom ?? location.key}`}
+          id={id}
+          entry={entry}
+          status={status.data}
+          t={t}
+          lang={lang}
+        />
+      )}
+    </section>
+  );
+}

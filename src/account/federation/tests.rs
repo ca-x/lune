@@ -1,0 +1,552 @@
+use super::*;
+use crate::{
+    account,
+    storage::{
+        self,
+        entities::{session, viewer},
+    },
+};
+use axum::{
+    body::{Body, to_bytes},
+    http::Request,
+};
+use base64::engine::general_purpose::STANDARD;
+use openidconnect::{
+    JsonWebKeyId, PrivateSigningKey,
+    core::{CoreEdDsaPrivateSigningKey, CoreJwsSigningAlgorithm},
+};
+use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait, PaginatorTrait};
+use sha2::{Digest, Sha256};
+use tower::ServiceExt;
+use url::Url;
+
+const SITE: &str = "https://lune.example";
+const ISSUER: &str = "https://id.example/tenant";
+async fn state(cfg: &Value) -> AppState {
+    let db = storage::connect("sqlite::memory:").await.unwrap();
+    storage::save_config(&db, cfg).await.unwrap();
+    AppState {
+        db,
+        owner: "owner".into(),
+        http: Default::default(),
+        catalog: Default::default(),
+        rooms: Default::default(),
+    }
+}
+fn no_oidc() -> oidc::Transport {
+    oidc::Transport(Box::new(|_| panic!("unexpected OIDC request")))
+}
+async fn call(app: &Router, path: &str, headers: &[(&str, &str)], body: Option<Value>) -> Response {
+    let mut req = Request::builder().uri(path);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let req = if let Some(body) = body {
+        req.method("POST")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+    } else {
+        req.body(Body::empty())
+    };
+    app.clone().oneshot(req.unwrap()).await.unwrap()
+}
+async fn json_body(r: Response) -> Value {
+    serde_json::from_slice(&to_bytes(r.into_body(), 64 * 1024).await.unwrap()).unwrap()
+}
+fn cookie(r: &Response) -> &str {
+    r.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+}
+fn location(r: &Response) -> &str {
+    r.headers()[header::LOCATION].to_str().unwrap()
+}
+
+#[test]
+fn settings_fail_closed_without_falling_back_to_another_provider() {
+    for base in [
+        "http://lune.example",
+        "https://user@lune.example",
+        "https://lune.example/path",
+        "https://lune.example?",
+        "https://lune.example/#fragment",
+        " HTTPS://lune.example",
+    ] {
+        assert!(config::site_base(base).is_none(), "{base}");
+    }
+    assert_eq!(
+        config::site_base("https://lune.example:443/"),
+        Some(SITE.into())
+    );
+    let legacy = json!({"enabled":true,"issuer":ISSUER,"clientId":"lune"});
+    let p = config::providers(&json!({"OIDCAuthConfig":legacy}))
+        .pop()
+        .unwrap();
+    assert_eq!(p.callback_path(), "/api/auth/oidc/callback");
+    let mut modern = legacy.clone();
+    modern["id"] = "work".into();
+    for rows in [json!([]), json!({}), json!([modern, modern])] {
+        assert!(
+            config::providers(&json!({"OIDCProviders":rows,"OIDCAuthConfig":legacy})).is_empty()
+        );
+    }
+    for (key, val) in [
+        ("enabled", false.into()),
+        ("issuer", "http://id.example".into()),
+        ("minTrustLevel", 1.into()),
+        ("id", "../bad".into()),
+        ("clientId", "".into()),
+    ] {
+        let mut invalid = modern.clone();
+        invalid[key] = val;
+        assert!(config::providers(&json!({"OIDCProviders":[invalid]})).is_empty());
+    }
+    assert!(!config::registration(
+        &json!({"UserConfig":{"RequireInviteCode":true}}),
+        true
+    ));
+    assert!(!config::registration(
+        &json!({"UserConfig":{"AllowRegister":false}}),
+        true
+    ));
+}
+
+#[tokio::test]
+async fn binding_survives_login_and_refuses_collisions_bans_and_owner() {
+    let mut state = state(&json!({"SiteConfig":{"DefaultUserTags":["members"]}})).await;
+    let id = ["oidc", ISSUER, "owner"];
+    account::create(&state.db, "owner", "existing hash".into())
+        .await
+        .unwrap();
+    storage::put(
+        &state.db,
+        "owner",
+        "favorite",
+        "movie",
+        json!({"title":"private"}),
+    )
+    .await
+    .unwrap();
+    assert!(identity::sign_in(&state, id, |_| Ok(false)).await.is_err());
+    let (first, second) = tokio::join!(
+        identity::sign_in(&state, id, |_| Ok(true)),
+        identity::sign_in(&state, id, |_| Ok(true))
+    );
+    assert!(first.is_ok() && second.is_ok());
+    let response = identity::sign_in(&state, id, |_| Ok(false)).await.unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(header::COOKIE, cookie(&response).parse().unwrap());
+    let user = account::authenticate(&state, &headers).await.unwrap();
+    assert_eq!(user.role, "user");
+    assert_ne!(user.username, "owner");
+    assert_eq!(
+        state.config().await.unwrap()["UserConfig"]["Users"][0],
+        json!({"username":user.username,"tags":["members"]})
+    );
+    assert!(
+        storage::items(&state.db, &user.username, "favorite")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let view = viewer::Entity::find_by_id(&user.username)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(view.hash.starts_with("$argon2id$"));
+    let mut banned: viewer::ActiveModel = view.into();
+    banned.banned = Set(true);
+    banned.update(&state.db).await.unwrap();
+    assert!(identity::sign_in(&state, id, |_| Ok(true)).await.is_err());
+    let other = identity::sign_in(&state, ["oidc", "https://second.example", "owner"], |_| {
+        Ok(true)
+    })
+    .await
+    .unwrap();
+    headers.insert(header::COOKIE, cookie(&other).parse().unwrap());
+    assert_ne!(
+        account::authenticate(&state, &headers)
+            .await
+            .unwrap()
+            .username,
+        user.username
+    );
+    state.owner = user.username.clone();
+    assert!(identity::sign_in(&state, id, |_| Ok(true)).await.is_err());
+    state.owner = "owner".into();
+    let existing = viewer::Entity::find_by_id(&user.username)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    storage::remove_viewer(&state.db, existing).await.unwrap();
+    account::create(&state.db, &user.username, "local hash".into())
+        .await
+        .unwrap();
+    assert!(identity::sign_in(&state, id, |_| Ok(true)).await.is_err());
+    assert_eq!(
+        viewer::Entity::find_by_id(&user.username)
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .hash,
+        "local hash"
+    );
+    assert_eq!(
+        viewer::Entity::find_by_id("owner")
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .hash,
+        "existing hash"
+    );
+}
+
+fn signing_key() -> CoreEdDsaPrivateSigningKey {
+    // RFC 8410 PKCS#8 Ed25519 prefix plus a fresh per-test seed.
+    let mut der = vec![
+        0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20,
+    ];
+    let mut seed = [0; 32];
+    OsRng.fill_bytes(&mut seed);
+    der.extend_from_slice(&seed);
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(der)
+    );
+    CoreEdDsaPrivateSigningKey::from_ed25519_pem(&pem, Some(JsonWebKeyId::new("fixture".into())))
+        .unwrap()
+}
+
+// The browser and fixture provider communicate only through public routes and normal HTTP messages.
+// Sign each response with the key whose public half was served from the discovered JWKS endpoint.
+fn provider_transport(authorization: Arc<Mutex<HashMap<String, String>>>) -> oidc::Transport {
+    let key = signing_key();
+    oidc::Transport(Box::new(move |req| {
+        let response = match req.uri().path() {
+            "/tenant/.well-known/openid-configuration" => {
+                json!({"issuer":ISSUER,"authorization_endpoint":"https://id.example/authorize","jwks_uri":"https://id.example/keys","token_endpoint":"https://id.example/token","response_types_supported":["code"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["EdDSA"],"token_endpoint_auth_methods_supported":["client_secret_basic"]})
+            }
+            "/keys" => json!({"keys":[key.as_verification_key()]}),
+            "/token" => {
+                assert_eq!(req.method(), "POST");
+                assert!(req.headers().contains_key(header::AUTHORIZATION));
+                let form: HashMap<_, _> = url::form_urlencoded::parse(req.body())
+                    .into_owned()
+                    .collect();
+                let params = authorization.lock().unwrap();
+                assert_eq!(form["redirect_uri"], params["redirect_uri"]);
+                assert_eq!(
+                    URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes())),
+                    params["code_challenge"]
+                );
+                let now = chrono::Utc::now().timestamp();
+                let mut claims = json!({"iss":ISSUER,"sub":"owner","preferred_username":"owner","aud":"lune","exp":now+300,"iat":now,"nonce":params["nonce"]});
+                let code = form["code"].as_str();
+                match code {
+                    "wrong-nonce" => claims["nonce"] = "other".into(),
+                    "wrong-aud" => claims["aud"] = "other".into(),
+                    "wrong-iss" => claims["iss"] = "https://other.example".into(),
+                    "expired" => claims["exp"] = (now - 1).into(),
+                    "wrong-azp" => claims["azp"] = "other".into(),
+                    "wrong-hash" => claims["at_hash"] = "other".into(),
+                    "ok" => {
+                        claims["at_hash"] = URL_SAFE_NO_PAD
+                            .encode(&sha2::Sha512::digest(b"fixture-access")[..32])
+                            .into()
+                    }
+                    _ => {}
+                }
+                let signing_input = format!(
+                    "{}.{}",
+                    URL_SAFE_NO_PAD.encode(br#"{"kid":"fixture","alg":"EdDSA"}"#),
+                    URL_SAFE_NO_PAD.encode(claims.to_string())
+                );
+                let mut signature = key
+                    .sign(&CoreJwsSigningAlgorithm::EdDsa, signing_input.as_bytes())
+                    .unwrap();
+                if code == "wrong-signature" {
+                    signature[0] ^= 1;
+                }
+                let mut tokens = json!({"access_token":"fixture-access","token_type":"Bearer"});
+                if code != "missing-id-token" {
+                    tokens["id_token"] =
+                        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature)).into();
+                }
+                tokens
+            }
+            path => panic!("unexpected endpoint {path}"),
+        };
+        Box::pin(std::future::ready(Ok(axum::http::Response::builder()
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(response.to_string().into_bytes())
+            .unwrap())))
+    }))
+}
+
+#[tokio::test]
+async fn oidc_routes_use_discovery_pkce_browser_binding_and_verified_id_tokens() {
+    let p = json!({"id":"work","name":"Work","issuer":ISSUER,"clientId":"lune","clientSecret":"fixture-secret","enabled":true,"enableRegistration":true});
+    let state = state(&json!({"OIDCProviders":[p,{"enabled":false,"id":"off"}]})).await;
+    let auth = Arc::new(Mutex::new(HashMap::new()));
+    let app = router(Some(SITE.into()), provider_transport(auth.clone())).with_state(state.clone());
+    assert_eq!(
+        json_body(call(&app, "/api/auth/providers", &[], None).await).await,
+        json!({"oidc":[{"id":"work","name":"Work"}],"telegram":false})
+    );
+    for code in [
+        "wrong-nonce",
+        "wrong-aud",
+        "wrong-iss",
+        "expired",
+        "wrong-azp",
+        "wrong-hash",
+        "wrong-signature",
+        "missing-id-token",
+        "ok",
+    ] {
+        let start = call(
+            &app,
+            "/api/auth/oidc/login?provider=work",
+            &[("x-forwarded-host", "untrusted.example")],
+            None,
+        )
+        .await;
+        let flow_cookie = cookie(&start);
+        let url = Url::parse(location(&start)).unwrap();
+        assert_eq!(
+            url.as_str().split('?').next(),
+            Some("https://id.example/authorize")
+        );
+        let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            params["redirect_uri"],
+            format!("{SITE}/api/auth/oidc/callback/work")
+        );
+        assert_eq!(params["scope"], "openid");
+        assert_eq!(params["response_type"], "code");
+        assert_eq!(params["code_challenge_method"], "S256");
+        let callback = format!(
+            "/api/auth/oidc/callback/work?code={code}&state={}",
+            params["state"]
+        );
+        *auth.lock().unwrap() = params;
+        let no_cookie = call(&app, &callback, &[], None).await;
+        assert!(location(&no_cookie).starts_with("/login?"));
+        let wrong = call(
+            &app,
+            &callback,
+            &[("cookie", &format!("{COOKIE}={}", random()))],
+            None,
+        )
+        .await;
+        assert!(location(&wrong).starts_with("/login?"));
+        let result = call(&app, &callback, &[("cookie", flow_cookie)], None).await;
+        if code == "ok" {
+            assert_eq!(location(&result), "/");
+            let mut h = HeaderMap::new();
+            h.insert(header::COOKIE, cookie(&result).parse().unwrap());
+            assert_eq!(
+                account::authenticate(&state, &h).await.unwrap().role,
+                "user"
+            );
+        } else {
+            assert!(!result.headers().contains_key(header::SET_COOKIE), "{code}");
+            assert!(location(&result).starts_with("/login?"), "{code}");
+        }
+        assert!(
+            location(&call(&app, &callback, &[("cookie", flow_cookie)], None).await)
+                .starts_with("/login?")
+        );
+    }
+    assert_eq!(session::Entity::find().count(&state.db).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn legacy_callback_rejects_mode_mixup_and_rechecks_registration_policy() {
+    let mut cfg = json!({"OIDCAuthConfig":{"issuer":ISSUER,"clientId":"lune","clientSecret":"fixture-secret","enabled":true,"enableRegistration":true},"UserConfig":{"RequireInviteCode":true}});
+    let state = state(&cfg).await;
+    let auth = Arc::new(Mutex::new(HashMap::new()));
+    let app = router(Some(SITE.into()), provider_transport(auth.clone())).with_state(state.clone());
+    for attempt in ["wrong_path", "invited_only", "disabled", "allowed"] {
+        cfg["OIDCAuthConfig"]["enabled"] = true.into();
+        cfg["UserConfig"]["RequireInviteCode"] = (attempt == "invited_only").into();
+        storage::save_config(&state.db, &cfg).await.unwrap();
+        let start = call(&app, "/api/auth/oidc/login", &[], None).await;
+        let params: HashMap<_, _> = Url::parse(location(&start))
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect();
+        assert_eq!(
+            params["redirect_uri"],
+            format!("{SITE}/api/auth/oidc/callback")
+        );
+        let suffix = if attempt == "wrong_path" { "/oidc" } else { "" };
+        let path = format!(
+            "/api/auth/oidc/callback{suffix}?code=ok&state={}",
+            params["state"]
+        );
+        *auth.lock().unwrap() = params;
+        if attempt == "disabled" {
+            cfg["OIDCAuthConfig"]["enabled"] = false.into();
+            storage::save_config(&state.db, &cfg).await.unwrap();
+        }
+        let r = call(&app, &path, &[("cookie", cookie(&start))], None).await;
+        assert_eq!(
+            r.headers().contains_key(header::SET_COOKIE),
+            attempt == "allowed",
+            "{attempt}"
+        );
+        assert_eq!(location(&r) == "/", attempt == "allowed", "{attempt}");
+    }
+    assert_eq!(viewer::Entity::find().count(&state.db).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn only_usable_discovered_providers_are_advertised() {
+    let cfg = json!({"OIDCAuthConfig":{"issuer":ISSUER,"clientId":"lune","enabled":true}});
+    let state = state(&cfg).await;
+    let empty = json!({"oidc":[],"telegram":false});
+    assert_eq!(
+        json_body(
+            call(
+                &router(None, no_oidc()).with_state(state.clone()),
+                "/api/auth/providers",
+                &[],
+                None
+            )
+            .await
+        )
+        .await,
+        empty
+    );
+    for (key, value) in [
+        ("code_challenge_methods_supported", json!(["plain"])),
+        ("token_endpoint", json!("http://id.example/token")),
+        ("id_token_signing_alg_values_supported", json!(["none"])),
+        ("issuer", json!("https://other.example")),
+        ("response_types_supported", json!(["id_token"])),
+    ] {
+        let mut metadata = json!({"issuer":ISSUER,"authorization_endpoint":"https://id.example/authorize","token_endpoint":"https://id.example/token","jwks_uri":"https://id.example/keys","response_types_supported":["code"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["EdDSA"]});
+        metadata[key] = value;
+        let keys = json!({"keys":[signing_key().as_verification_key()]});
+        let transport = oidc::Transport(Box::new(move |r| {
+            let body = if r.uri().path() == "/keys" {
+                &keys
+            } else {
+                &metadata
+            };
+            Box::pin(std::future::ready(Ok(axum::http::Response::builder()
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body.to_string().into_bytes())
+                .unwrap())))
+        }));
+        let app = router(Some(SITE.into()), transport).with_state(state.clone());
+        assert_eq!(
+            json_body(call(&app, "/api/auth/providers", &[], None).await).await,
+            empty,
+            "{key}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn telegram_requires_authenticated_private_sender_and_one_browser_redemption() {
+    let secret = random();
+    let tg = json!({"enabled":true,"botToken":format!("123456:{}",random()),"webhookSecret":secret,"botUsername":"LuneTestBot","autoRegister":true});
+    let state=state(&json!({"TelegramAuthConfig":tg,"TrustedNetworkConfig":{"enabled":true,"trustedIPs":["127.0.0.1"]}})).await;
+    let app = router(Some(SITE.into()), no_oidc()).with_state(state.clone());
+    assert_eq!(
+        json_body(call(&app, "/api/auth/providers", &[], None).await).await,
+        json!({"oidc":[],"telegram":true})
+    );
+    let start = call(&app, "/api/telegram/login", &[], None).await;
+    let challenge = location(&start)
+        .strip_prefix("https://t.me/LuneTestBot?start=")
+        .unwrap();
+    let flow = cookie(&start);
+    let update = json!({"message":{"text":format!("/start {challenge}"),"chat":{"id":42,"type":"private"},"from":{"id":42,"username":"owner","is_bot":false}}});
+    let webhook = "/api/telegram/webhook";
+    let authenticated = [("x-telegram-bot-api-secret-token", secret.as_str())];
+    assert_eq!(
+        call(
+            &app,
+            webhook,
+            &[("x-forwarded-for", "127.0.0.1")],
+            Some(update.clone())
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    for (field, val) in [
+        ("/message/chat/type", "group".into()),
+        ("/message/from/is_bot", true.into()),
+        ("/message/chat/id", 43.into()),
+    ] {
+        let mut ignored = update.clone();
+        *ignored.pointer_mut(field).unwrap() = val;
+        assert_eq!(
+            json_body(call(&app, webhook, &authenticated, Some(ignored)).await).await,
+            json!({"ok":true})
+        );
+    }
+    let msg = json_body(call(&app, webhook, &authenticated, Some(update.clone())).await).await;
+    assert_eq!(msg["chat_id"], 42);
+    assert_eq!(msg["method"], "sendMessage");
+    let magic = msg["text"]
+        .as_str()
+        .unwrap()
+        .split("https://lune.example/login#telegram=")
+        .nth(1)
+        .unwrap();
+    assert_ne!(magic, challenge);
+    assert_eq!(
+        json_body(call(&app, webhook, &authenticated, Some(update)).await).await,
+        json!({"ok":true})
+    );
+    let verify = "/api/telegram/verify";
+    let body = || Some(json!({"token":magic}));
+    assert_eq!(
+        call(&app, verify, &[], body()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            &app,
+            verify,
+            &[("cookie", flow)],
+            Some(json!({"token":challenge}))
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let headers = [("cookie", flow)];
+    let (a, b) = tokio::join!(
+        call(&app, verify, &headers, body()),
+        call(&app, verify, &headers, body())
+    );
+    let mut statuses = [a.status().as_u16(), b.status().as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 401]);
+    assert_eq!(session::Entity::find().count(&state.db).await.unwrap(), 1);
+}
+
+#[test]
+fn expired_state_cannot_be_consumed() {
+    let store = Pending::default();
+    store
+        .0
+        .lock()
+        .unwrap()
+        .insert("old".into(), (Instant::now() - Duration::from_secs(1), ()));
+    assert!(store.take("old").is_err());
+}

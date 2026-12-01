@@ -1,0 +1,9 @@
+.git
+.nightshift
+.env
+.env.*
+data
+target
+web/node_modules
+web/dist
+web/*.tsbuildinfo

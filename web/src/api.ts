@@ -1,0 +1,174 @@
+import { localizedError } from "./messages";
+import { text } from "./preferences";
+import { QueryClient, useQuery } from "@tanstack/react-query";
+
+export type Source = { key: string; name: string };
+export type Site = {
+  SiteName?: string;
+  Announcement?: string;
+  AllowRegister?: boolean;
+  RequireInviteCode?: boolean;
+  requireInviteCode?: boolean;
+  FluidSearch?: boolean;
+  custom_category?: Array<{ name: string; type: string; query: string }>;
+};
+export type Session = { username: string; admin: boolean; role: string };
+export type Film = {
+  id: string;
+  title: string;
+  poster: string;
+  source: string;
+  source_name: string;
+  year?: string;
+  type_name?: string;
+  remarks?: string;
+  desc?: string;
+  episodes?: string[];
+  episodes_titles?: string[];
+  playback_urls?: string[];
+};
+export type Saved = {
+  revision?: string;
+  title: string;
+  cover: string;
+  source_name: string;
+  year: string;
+  save_time: number;
+  index?: number;
+  play_time?: number;
+  total_time?: number;
+  total_episodes: number;
+  search_title?: string;
+};
+export type Collection = Record<string, Saved>;
+export type Listing = {
+  items: Film[];
+  source: Source;
+  meta: { page: number; pagecount: number };
+};
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+export const client = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 60_000,
+      gcTime: 10 * 60_000,
+      retry: (count, error) =>
+        count < 1 && (!(error instanceof ApiError) || error.status >= 500),
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+export function query(
+  path: string,
+  values: Record<string, string | number | undefined>,
+) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(values))
+    if (value !== undefined && value !== "") params.set(key, String(value));
+  return params.size ? `${path}?${params}` : path;
+}
+export async function api<T>(
+  url: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const res = await fetch(url, {
+    ...options,
+    credentials: "same-origin",
+    headers: {
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...options.headers,
+    },
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    if (
+      res.status === 401 &&
+      client.getQueryData<Session>(["/api/session"]) &&
+      !url.startsWith("/api/login")
+    ) {
+      client.clear();
+      client.setQueryData(["/api/session"], null);
+    }
+    const detail =
+      url === "/api/login" && res.status === 401
+        ? "用户名或密码无效"
+        : data?.error ||
+          data?.message ||
+          `${text("请求失败", "Request failed")} (${res.status})`;
+    throw new ApiError(detail, res.status);
+  }
+  if (res.status === 204) return undefined as T;
+  return res.json();
+}
+export function post<T = unknown>(url: string, data: unknown) {
+  return api<T>(url, { method: "POST", body: JSON.stringify(data) });
+}
+export type MediaVersion = { record: Saved | null; revision: string };
+export function versionPath(collection: string, key: string) {
+  return query(collection, { key, versioned: "true" });
+}
+export async function deleteMedia(collection: string, key: string) {
+  const operationId = Array.from(
+    crypto.getRandomValues(new Uint32Array(4)),
+    (value) => value.toString(16).padStart(8, "0"),
+  ).join("");
+  const expectedUser = client.getQueryData<Session>(["/api/session"])?.username;
+  await api(query(collection, { key, operationId, expectedUser }), {
+    method: "DELETE",
+  });
+  await client.invalidateQueries({ queryKey: [versionPath(collection, key)] });
+}
+export function useApi<T>(url: string, enabled = true) {
+  return useQuery({
+    queryKey: [url],
+    enabled,
+    queryFn: ({ signal }) => api<T>(url, { signal }),
+  });
+}
+export function safeMedia(value?: string) {
+  try {
+    const url = new URL(value || "", location.origin);
+    if (value && ["http:", "https:"].includes(url.protocol)) return url.href;
+  } catch {
+    /* Invalid upstream URL. */
+  }
+  return "";
+}
+export function filmLink(film: Pick<Film, "id" | "source">) {
+  return query("/play", { source: film.source, id: film.id });
+}
+export function savedFilms(data?: Collection): Film[] {
+  return Object.entries(data || {})
+    .sort((a, b) => b[1].save_time - a[1].save_time)
+    .map(([key, record]) => {
+      const sep = key.indexOf("+");
+      return {
+        source: key.slice(0, sep),
+        id: key.slice(sep + 1),
+        source_name: record.source_name,
+        title: record.title,
+        poster: record.cover,
+        year: record.year,
+        remarks: record.index
+          ? text(`第 ${record.index} 集`, `Episode ${record.index}`)
+          : undefined,
+      };
+    });
+}
+export function message(error: unknown) {
+  if (error instanceof ApiError) return localizedError(error.message, error.status);
+  if (error instanceof SyntaxError) return localizedError("Invalid server response");
+  if (error instanceof Error && !(error instanceof TypeError)) {
+    if (error.name === "AbortError") return localizedError("Request cancelled");
+    if (error.name === "TimeoutError") return localizedError("", 408);
+    return localizedError(error.message);
+  }
+  return localizedError("Failed to fetch");
+}

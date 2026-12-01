@@ -1,0 +1,339 @@
+.watch-page .cinema {
+  max-width: 74rem;
+  margin-inline: auto;
+}
+.cinema-nav,
+.cinema-actions,
+.cinema-heading,
+.cinema-section-head,
+.cinema-episode-controls {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+.cinema-nav,
+.cinema-heading,
+.cinema-section-head {
+  justify-content: space-between;
+}
+.cinema-nav {
+  margin-block-end: 0.5rem;
+}
+.cinema .cinema-nav :is(.back, .text-action, .cinema-favorite) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 44px;
+  font-size: 0.875rem;
+  color: var(--muted);
+  font-weight: 570;
+}
+.cinema-nav .cinema-favorite[aria-pressed="true"],
+.cinema .cinema-nav :is(a, button):hover {
+  color: var(--accent);
+}
+.cinema .cinema-stage {
+  background: #080a0c;
+  color: #f6f7f8;
+  border-radius: 1rem 1rem 0 0;
+}
+.cinema-heading {
+  padding: clamp(0.9rem, 1.85vw, 1.5rem) clamp(1rem, 2.5vw, 2rem);
+  border-radius: inherit;
+  background: linear-gradient(105deg, #22262c, #15181c 66%, #111317);
+}
+.cinema-heading > div,
+.cinema-heading h1,
+.cinema-context > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cinema-heading h1 {
+  font-size: clamp(1.45rem, 2.7vw, 2.4rem);
+  letter-spacing: -0.035em;
+  line-height: 1.16;
+}
+.cinema-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.55rem;
+  font-size: 0.86rem;
+  color: #bdc3cc;
+}
+.cinema-context:not(:empty) {
+  margin-top: 0.35rem;
+}
+.cinema-context strong {
+  color: #f2f3f5;
+}
+.cinema-context > * + *::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 3px;
+  background: #8d939c;
+  border-radius: 50%;
+  margin: 0 0.55rem 0.18em 0;
+}
+.cinema-next {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 44px;
+  padding: 0.5rem 0.85rem;
+  border-radius: 0.65rem;
+  color: #f7f8fa;
+  background: #30353b;
+  font-size: 0.88rem;
+  font-weight: 620;
+}
+.cinema-next span {
+  color: #cad0d7;
+}
+.cinema-next:hover {
+  background: #414850;
+}
+.watch-page .cinema-stage .media-block {
+  margin: 0;
+}
+.watch-page .cinema-stage video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16/9;
+  max-height: clamp(12rem, calc(100svh - 21rem), 46rem);
+  background: #050607;
+  border-radius: 0;
+}
+.cinema-stage video:focus-visible {
+  outline: 3px solid #9ecbff;
+  outline-offset: -3px;
+}
+.cinema-stage .notice {
+  padding-inline: 1rem;
+  color: #ffbcb8;
+}
+.cinema-stage .notice button {
+  color: inherit;
+}
+.cinema-toolbar {
+  position: relative;
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 1rem 1rem;
+  background: var(--panel);
+}
+.cinema-toolbar .player-tools {
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  margin: 0;
+}
+.cinema-toolbar .pt-bar {
+  min-height: 3.6rem;
+  align-items: center;
+  padding: 0.35rem 12rem 0.35rem 0.65rem;
+}
+.cinema-speed {
+  position: absolute;
+  top: 0.35rem;
+  inset-inline-end: 0.8rem;
+  min-height: 2.9rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.cinema-speed select {
+  min-width: 4.25rem;
+  color: var(--text);
+  background: var(--panel);
+  font-weight: 580;
+  height: 40px;
+  padding-inline: 0.35rem;
+}
+.cinema-episodes,
+.cinema-about {
+  margin-top: clamp(1.5rem, 3vw, 2.5rem);
+}
+.cinema-section-head {
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.85rem;
+}
+.cinema-section-head h2,
+.cinema-about h2 {
+  font-size: 1.3rem;
+}
+.cinema-section-head small {
+  font-weight: 500;
+  font-size: 0.85rem;
+  margin-inline-start: 0.25rem;
+  color: var(--muted);
+}
+.cinema-episode-controls {
+  flex-wrap: wrap;
+  gap: 0.35rem 0.9rem;
+}
+.cinema-auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 44px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.cinema-auto input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.cinema-episode-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.cinema-episode-grid button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 3.6rem;
+  min-height: 44px;
+  padding: 0.45rem 0.8rem;
+  color: var(--text);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 0.6rem;
+  font-size: 0.9rem;
+}
+.cinema-episode-grid button:hover {
+  border-color: var(--accent);
+}
+.cinema-episode-grid [aria-current="true"] {
+  background: var(--text);
+  color: var(--bg);
+  border-color: transparent;
+  font-weight: 650;
+}
+.cinema-episode-grid.cinema-named {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 11.5rem), 1fr));
+}
+.cinema-named button {
+  justify-content: start;
+  text-align: start;
+}
+.cinema-episode-name {
+  overflow-wrap: anywhere;
+}
+.cinema-about {
+  border-top: 1px solid var(--line);
+  padding-top: 1.25rem;
+}
+.cinema-about p {
+  line-height: 1.75;
+  margin-top: 0.6rem;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 55rem) {
+  .cinema-speed > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .cinema-toolbar .pt-bar {
+    padding-inline-end: 7rem;
+  }
+}
+@media (max-width: 43rem) {
+  .workspace.watch-page {
+    padding-top: 0.5rem;
+  }
+  .cinema-nav,
+  .cinema-actions {
+    gap: 0.55rem;
+  }
+  .cinema .cinema-nav :is(.back, .text-action, .cinema-favorite) {
+    font-size: 0.8rem;
+    padding-inline: 0.15rem;
+  }
+  .cinema-heading {
+    gap: 0.5rem;
+  }
+  .cinema-next {
+    gap: 0.35rem;
+    font-size: 0.8rem;
+    padding-inline: 0.65rem;
+  }
+  .cinema-context {
+    display: grid;
+    font-size: 0.77rem;
+  }
+  .cinema-context > * + *::before {
+    display: none;
+  }
+  .cinema-toolbar .pt-bar {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.15rem;
+    padding: 0.3rem 4.65rem 0.3rem 0.3rem;
+  }
+  .cinema-toolbar .pt-bar button {
+    flex-direction: column;
+    justify-content: center;
+    min-height: 3.1rem;
+    padding: 0.3rem 0.1rem;
+    gap: 0.15rem;
+    line-height: 1.2;
+    font-size: 0.72rem;
+  }
+  .cinema-toolbar .pt-short {
+    display: inline;
+  }
+  .cinema-toolbar .pt-label,
+  .cinema-toolbar .pt-chevron,
+  .cinema-speed > svg {
+    display: none;
+  }
+  .cinema-speed {
+    top: 0.35rem;
+    inset-inline-end: 0.45rem;
+  }
+  .cinema-speed select {
+    background: transparent;
+    min-width: 3.7rem;
+    height: 44px;
+  }
+  .cinema-episode-grid.cinema-named {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr));
+  }
+}
+@media (max-width: 25rem) {
+  .cinema-nav,
+  .cinema-actions {
+    gap: 0.25rem;
+  }
+  .cinema-actions .text-action svg {
+    display: none;
+  }
+  .cinema-nav {
+    flex-wrap: wrap;
+  }
+  .cinema-episode-controls {
+    gap: 0.3rem;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cinema-next,
+  .cinema-episode-grid button {
+    transition:
+      background-color 0.14s ease-out,
+      border-color 0.14s ease-out;
+  }
+}

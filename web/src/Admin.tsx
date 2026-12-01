@@ -1,0 +1,909 @@
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Tab, TabList, TabPanel, Tabs } from "react-aria-components";
+import Backup from "./Backup";
+import { Check, Plus, Save, Trash2 } from "lucide-react";
+import {
+  ApiError,
+  api,
+  client,
+  message,
+  post,
+  query,
+  useApi,
+  type Session,
+} from "./api";
+import { Button, Problem, TextInput, Waiting } from "./ui";
+import { useLang, useText, type Lang } from "./preferences";
+import { localizedSiteName } from "./messages";
+import IdentityDialog from "./IdentityDialog";
+const Permissions = lazy(() => import("./Permissions"));
+const SourceDiagnostics = lazy(() => import("./SourceDiagnostics"));
+type Config = Record<string, unknown>;
+type User = { username: string; role: string; banned: boolean };
+type Invite = {
+  code: string;
+  disabled?: boolean;
+  status: string;
+  currentUses: number;
+  maxUses: number;
+};
+type SubscriptionSettings = {
+  URL?: string;
+  AutoUpdate?: boolean;
+  LastCheck?: string;
+};
+function readDraft(draft: string): Config | undefined {
+  try {
+    const value = JSON.parse(draft);
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? value
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function Subscription({
+  draft,
+  edit,
+}: {
+  draft: string;
+  edit: (value: Config) => void;
+}) {
+  const t = useText(),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [review, setReview] = useState(false);
+  const current = readDraft(draft);
+  const settings = current?.ConfigSubscribtion as
+    SubscriptionSettings | undefined;
+  const previousDraft = useRef(draft);
+  previousDraft.current = draft;
+  function updateSettings(patch: SubscriptionSettings) {
+    if (current)
+      edit({ ...current, ConfigSubscribtion: { ...settings, ...patch } });
+    setReview(false);
+  }
+  async function fetchSources(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const url = settings?.URL?.trim();
+    if (!url || !current) return;
+    setBusy(true);
+    setError("");
+    setReview(false);
+    try {
+      const mediaKeys = [
+        "api_site",
+        "lives",
+        "live_sources",
+        "SourceConfig",
+        "LiveConfig",
+        "custom_category",
+        "CustomCategories",
+        "cache_time",
+      ];
+      const draftMedia = Object.fromEntries(
+        mediaKeys.filter((k) => k in current).map((k) => [k, current[k]]),
+      );
+      const { mergedMedia } = await post<{ mergedMedia: Config }>(
+        "/api/admin/config_subscription/fetch",
+        { url, draft_media: draftMedia },
+      );
+      if (previousDraft.current !== draft)
+        throw Error(
+          t(
+            "配置已更改，请重新读取订阅。",
+            "The configuration changed. Fetch the subscription again.",
+          ),
+        );
+      const next = { ...current };
+      for (const k of mediaKeys) delete next[k];
+      Object.assign(next, mergedMedia);
+      next.ConfigSubscribtion = {
+        ...(next.ConfigSubscribtion as SubscriptionSettings),
+        LastCheck: new Date().toISOString(),
+      };
+      edit(next);
+      setReview(true);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <details>
+      <summary>
+        {t("从订阅导入影视源", "Import sources from a subscription")}
+      </summary>
+      <form className="inline-form" onSubmit={fetchSources}>
+        <label>
+          {t("JSON 或 Base58 订阅地址", "JSON or Base58 subscription URL")}
+          <TextInput
+            type="url"
+            name="url"
+            required
+            autoComplete="off"
+            value={settings?.URL ?? ""}
+            disabled={!current || busy}
+            onChange={(e) =>
+              updateSettings({ URL: e.target.value, LastCheck: "" })
+            }
+          />
+        </label>
+        <Button
+          className="secondary"
+          type="submit"
+          disabled={!current || busy || !settings?.URL}
+        >
+          {busy
+            ? t("读取中…", "Fetching…")
+            : t("读取订阅", "Fetch subscription")}
+        </Button>
+      </form>
+      <label className="check-label">
+        <input
+          type="checkbox"
+          checked={settings?.AutoUpdate === true}
+          disabled={!current || busy}
+          onChange={(e) => updateSettings({ AutoUpdate: e.target.checked })}
+        />
+        {t("保存后每天自动更新", "Refresh daily after saving")}
+      </label>
+      {!current && (
+        <p>
+          {t(
+            "请先修正配置文件中的 JSON。",
+            "Fix the JSON in the configuration file first.",
+          )}
+        </p>
+      )}
+      {error && <Problem>{error}</Problem>}
+      {review && (
+        <p role="status">
+          {t(
+            "已合并到编辑器，请检查后保存。",
+            "Sources merged into the editor. Review the changes before saving.",
+          )}
+        </p>
+      )}
+    </details>
+  );
+}
+function SiteSettings({
+  draft,
+  edit,
+}: {
+  draft: string;
+  edit: (value: Config) => void;
+}) {
+  const t = useText(),
+    current = readDraft(draft),
+    site = current?.SiteConfig as Config | undefined;
+  const lang = useLang(),
+    [typingIn, setTypingIn] = useState<Lang | null>(null);
+  const name = typeof site?.SiteName === "string" ? site.SiteName : "";
+  function change(k: string, v: unknown) {
+    if (current) edit({ ...current, SiteConfig: { ...site, [k]: v } });
+  }
+  return (
+    <section className="identity-block">
+      <h2>{t("站点设置", "Site settings")}</h2>
+      <fieldset className="site-fields" disabled={!current}>
+        <label>
+          {t("站点名称", "Site name")}
+          <TextInput
+            value={typingIn === lang ? name : localizedSiteName(name, lang)}
+            onBlur={() => setTypingIn(null)}
+            onChange={(e) => {
+              setTypingIn(lang);
+              change("SiteName", e.target.value);
+            }}
+          />
+        </label>
+        <label>
+          {t("站点公告", "Announcement")}
+          <textarea
+            rows={2}
+            value={String(site?.Announcement ?? "")}
+            onChange={(e) => change("Announcement", e.target.value)}
+          />
+        </label>
+        <label>
+          {t("每个片源最多搜索页数", "Search pages per source")}
+          <TextInput
+            type="number"
+            min="1"
+            max="50"
+            value={String(site?.SearchDownstreamMaxPage ?? 5)}
+            onChange={(e) => {
+              const n = Number(e.target.value);
+              if (Number.isInteger(n) && n >= 1 && n <= 50)
+                change("SearchDownstreamMaxPage", n);
+            }}
+          />
+        </label>
+        <label className="check-label">
+          <input
+            type="checkbox"
+            checked={site?.FluidSearch !== false}
+            onChange={(e) => change("FluidSearch", e.target.checked)}
+          />
+          {t("逐源显示搜索结果", "Show search results as each source responds")}
+        </label>
+      </fieldset>
+    </section>
+  );
+}
+function AddSource({
+  add,
+}: {
+  add: (key: string, field: string, values: Config) => void;
+}) {
+  const t = useText(),
+    [mode, setMode] = useState("api_site"),
+    [feedback, setFeedback] = useState(""),
+    [error, setError] = useState("");
+  return (
+    <details>
+      <summary>
+        {t("添加单个影视源或直播源", "Add a video or live TV source")}
+      </summary>
+      <form
+        className="source-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const form = e.currentTarget,
+            values = new FormData(form);
+          setFeedback("");
+          setError("");
+          try {
+            const key = String(values.get("key")).trim(),
+              name = String(values.get("name")).trim(),
+              url = String(values.get("url")).trim();
+            if (!key || !name || !/^https?:\/\//i.test(url))
+              throw Error(
+                t(
+                  "请输入名称、标识和 HTTP(S) 地址",
+                  "Enter a name, key, and an HTTP(S) URL",
+                ),
+              );
+            add(key, mode, {
+              name,
+              [mode === "api_site" ? "api" : "url"]: url,
+            });
+            setFeedback(
+              t(
+                "已加入配置草稿，保存后生效。",
+                "Added to the draft. Save the configuration to apply it.",
+              ),
+            );
+            form.reset();
+          } catch (err) {
+            setError(message(err));
+          }
+        }}
+      >
+        <label>
+          {t("类型", "Type")}
+          <select value={mode} onChange={(e) => setMode(e.target.value)}>
+            <option value="api_site">{t("影视源", "Video source")}</option>
+            <option value="lives">{t("直播源", "Live TV source")}</option>
+          </select>
+        </label>
+        <label>
+          {t("标识", "Source key")}
+          <TextInput name="key" required maxLength={128} pattern="[^+]+" />
+        </label>
+        <label>
+          {t("显示名称", "Display name")}
+          <TextInput name="name" required />
+        </label>
+        <label>
+          {mode === "api_site"
+            ? t("苹果 CMS 接口", "Apple CMS URL")
+            : t("M3U 订阅地址", "M3U playlist URL")}
+          <TextInput type="url" name="url" required />
+        </label>
+        <Button className="secondary" type="submit">
+          <Plus size={16} />
+          {t("添加到草稿", "Add to draft")}
+        </Button>
+      </form>
+      {error && <Problem>{error}</Problem>}
+      {feedback && <p role="status">{feedback}</p>}
+    </details>
+  );
+}
+type AccountDialog =
+  | { kind: "add" }
+  | { kind: "role"; user: User }
+  | { kind: "invite"; code: string };
+
+function Accounts() {
+  const t = useText(),
+    users = useApi<{ users: User[] }>("/api/admin/user"),
+    invites = useApi<{ codes: Invite[] }>("/api/admin/invites");
+  const me = client.getQueryData<Session>(["/api/session"]);
+  const [dialog, setDialog] = useState<AccountDialog | null>(null),
+    [busy, setBusy] = useState(false),
+    lock = useRef(false);
+  const [error, setError] = useState(""),
+    [notice, setNotice] = useState("");
+  function open(next: AccountDialog | null) {
+    setError("");
+    setNotice("");
+    setDialog(next);
+  }
+  async function mutate(
+    url: string,
+    write: () => Promise<unknown>,
+    success: string,
+  ) {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await write();
+      setDialog(null);
+      setNotice(success);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      try {
+        await client.invalidateQueries({ queryKey: [url] });
+      } finally {
+        lock.current = false;
+        setBusy(false);
+      }
+    }
+  }
+  const roleName = (u: User) =>
+    u.role === "owner"
+      ? t("站长", "Owner")
+      : u.role === "admin"
+        ? t("管理员", "Administrator")
+        : t("普通用户", "Member");
+  const roleAction = (u: User) =>
+    u.role === "admin"
+      ? t("撤销管理权限", "Remove admin access")
+      : t("授予管理权限", "Grant admin access");
+  return (
+    <div className="identity-accounts admin-section">
+      <section className="identity-block">
+        <header className="identity-row">
+          <h2>{t("用户账号", "Members")}</h2>
+          <Button
+            className="secondary"
+            disabled={busy}
+            onPress={() => open({ kind: "add" })}
+          >
+            <Plus size={16} aria-hidden />
+            {t("添加用户", "Add member")}
+          </Button>
+        </header>
+        {users.isError ? (
+          <Problem retry={() => void users.refetch()}>
+            {message(users.error)}
+          </Problem>
+        ) : !users.data ? (
+          <Waiting />
+        ) : (
+          <ul className="identity-records">
+            {users.data.users.map((u) => (
+              <li key={u.username}>
+                <div>
+                  <strong>{u.username}</strong>
+                  <small>
+                    {roleName(u)}
+                    {u.banned && t(" · 已封禁", " · Suspended")}
+                  </small>
+                </div>
+                {me?.role === "owner" &&
+                  u.username !== me.username &&
+                  u.role !== "owner" && (
+                    <Button
+                      className="text-action"
+                      disabled={busy}
+                      onPress={() => open({ kind: "role", user: u })}
+                    >
+                      {roleAction(u)}
+                    </Button>
+                  )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <section className="identity-block">
+        <header className="identity-row">
+          <h2>{t("邀请码", "Invitation codes")}</h2>
+          <Button
+            className="secondary"
+            disabled={busy}
+            onPress={() =>
+              mutate(
+                "/api/admin/invites",
+                () => post("/api/admin/invites", { maxUses: 1 }),
+                t("已生成一次性邀请码", "Single-use invitation created"),
+              )
+            }
+          >
+            <Plus size={16} aria-hidden />
+            {t("生成一次性邀请码", "Create single-use code")}
+          </Button>
+        </header>
+        {invites.isError ? (
+          <Problem retry={() => void invites.refetch()}>
+            {message(invites.error)}
+          </Problem>
+        ) : !invites.data ? (
+          <Waiting />
+        ) : invites.data.codes.length ? (
+          <ul className="identity-records">
+            {invites.data.codes.map((v) => (
+              <li key={v.code}>
+                <div>
+                  <strong>{v.code}</strong>
+                  <small>
+                    {v.disabled
+                      ? t("已停用", "Disabled")
+                      : v.status === "expired"
+                        ? t("已过期", "Expired")
+                        : v.status === "used_up"
+                          ? t("已用尽", "Used up")
+                          : t(
+                              `已用 ${v.currentUses} / ${v.maxUses} 次`,
+                              `${v.currentUses} of ${v.maxUses} uses`,
+                            )}
+                  </small>
+                </div>
+                <Button
+                  className="icon-btn"
+                  aria-label={t(
+                    `删除邀请码 ${v.code}`,
+                    `Delete invitation ${v.code}`,
+                  )}
+                  disabled={busy}
+                  onPress={() => open({ kind: "invite", code: v.code })}
+                >
+                  <Trash2 size={17} aria-hidden />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>{t("暂无邀请码。", "No invitation codes yet.")}</p>
+        )}
+      </section>
+      {!dialog && error && <Problem>{error}</Problem>}
+      {notice && <p role="status">{notice}</p>}
+      {dialog && (
+        <IdentityDialog
+          busy={busy}
+          onDismiss={() => open(null)}
+          title={
+            dialog.kind === "add"
+              ? t("添加用户", "Add member")
+              : dialog.kind === "invite"
+                ? t(
+                    `删除邀请码 ${dialog.code}？`,
+                    `Delete invitation ${dialog.code}?`,
+                  )
+                : `${roleAction(dialog.user)} · ${dialog.user.username}`
+          }
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (dialog.kind === "add") {
+                const fields = Object.fromEntries(
+                  new FormData(e.currentTarget),
+                );
+                void mutate(
+                  "/api/admin/user",
+                  () => post("/api/admin/user", { action: "add", ...fields }),
+                  t("已添加用户", "Member added"),
+                );
+              } else if (dialog.kind === "invite") {
+                void mutate(
+                  "/api/admin/invites",
+                  () =>
+                    api(query("/api/admin/invites", { code: dialog.code }), {
+                      method: "DELETE",
+                    }),
+                  t("已删除邀请码", "Invitation deleted"),
+                );
+              } else {
+                const target = dialog.user;
+                void mutate(
+                  "/api/admin/user",
+                  async () => {
+                    const fresh = await api<{ users: User[] }>(
+                      "/api/admin/user",
+                    );
+                    if (
+                      !fresh.users.some(
+                        (u) =>
+                          u.username === target.username &&
+                          u.role === target.role,
+                      )
+                    )
+                      throw Error(
+                        t(
+                          "用户角色已更改，请重新查看。",
+                          "The member’s role changed. Review the member again.",
+                        ),
+                      );
+                    return post("/api/admin/user", {
+                      action:
+                        target.role === "admin" ? "cancelAdmin" : "setAdmin",
+                      targetUsername: target.username,
+                    });
+                  },
+                  t("已更新管理权限", "Admin access updated"),
+                );
+              }
+            }}
+          >
+            {dialog.kind === "add" ? (
+              <>
+                <label>
+                  {t("用户名", "Username")}
+                  <TextInput
+                    name="targetUsername"
+                    required
+                    autoComplete="off"
+                    pattern="[A-Za-z0-9_]{3,20}"
+                    title={t(
+                      "3 至 20 个字母、数字或下划线",
+                      "3–20 letters, numbers or underscores",
+                    )}
+                  />
+                </label>
+                <label>
+                  {t("初始密码", "Initial password")}
+                  <TextInput
+                    name="targetPassword"
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                  />
+                </label>
+              </>
+            ) : (
+              <p>
+                {dialog.kind === "invite"
+                  ? t(
+                      "删除后，该邀请码将无法用于注册。",
+                      "People will no longer be able to register with this code.",
+                    )
+                  : dialog.user.role === "admin"
+                    ? t(
+                        "该用户将退出登录，再次登录后只能以普通用户身份访问。",
+                        "This member will be signed out and will lose access to administration.",
+                      )
+                    : t(
+                        "该用户将退出登录，再次登录后可以管理普通用户及邀请码。",
+                        "This member will be signed out. When they sign in again, they can manage members and invitations.",
+                      )}
+              </p>
+            )}
+            {error && <Problem>{error}</Problem>}
+            <footer>
+              <Button
+                className="secondary"
+                disabled={busy}
+                onPress={() => open(null)}
+              >
+                {t("取消", "Cancel")}
+              </Button>
+              <Button
+                type="submit"
+                className={
+                  dialog.kind === "invite" ? "identity-danger" : "primary"
+                }
+                disabled={busy}
+              >
+                {busy
+                  ? t("保存中…", "Saving…")
+                  : dialog.kind === "add"
+                    ? t("创建账号", "Create account")
+                    : dialog.kind === "invite"
+                      ? t("删除邀请码", "Delete invitation")
+                      : roleAction(dialog.user)}
+              </Button>
+            </footer>
+          </form>
+        </IdentityDialog>
+      )}
+    </div>
+  );
+}
+export default function Admin() {
+  const t = useText(),
+    owner = client.getQueryData<Session>(["/api/session"])?.role === "owner",
+    config = useQuery({
+      queryKey: ["/api/admin/config_file", "editor"],
+      enabled: owner,
+      queryFn: async ({ signal }) => {
+        const response = await fetch("/api/admin/config_file", {
+          signal,
+          credentials: "same-origin",
+        });
+        if (!response.ok)
+          throw Error(`${response.status} ${response.statusText}`);
+        return {
+          value: (await response.json()) as Config,
+          version: response.headers.get("etag"),
+        };
+      },
+    }),
+    baseVersion = useRef<string | null>(null),
+    [conflict, setConflict] = useState(false),
+    [draft, setDraft] = useState(""),
+    [changed, setChanged] = useState(false),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (config.data && !changed) {
+      setDraft(JSON.stringify(config.data.value, null, 2));
+      baseVersion.current = config.data.version;
+    }
+  }, [config.data, changed]);
+  function editDraft(value: Config) {
+    setDraft(JSON.stringify(value, null, 2));
+    setChanged(true);
+    setSaved(false);
+  }
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    setSaved(false);
+    setBusy(true);
+    try {
+      let obj;
+      try {
+        obj = JSON.parse(draft);
+      } catch {
+        throw Error(t("请输入有效的 JSON。", "Enter valid JSON."));
+      }
+      if (!obj || Array.isArray(obj) || typeof obj !== "object")
+        throw Error(
+          t(
+            "配置内容必须是 JSON 对象。",
+            "Configuration must be a JSON object.",
+          ),
+        );
+      for (const key of ["SiteConfig", "UserConfig"])
+        if (!(key in obj) && config.data?.value[key])
+          obj[key] = config.data.value[key];
+      await api("/api/admin/config_file", {
+        method: "PUT",
+        headers: baseVersion.current ? { "If-Match": baseVersion.current } : {},
+        body: JSON.stringify(obj),
+      });
+      await config.refetch();
+      setConflict(false);
+      setChanged(false);
+      setSaved(true);
+      await client.invalidateQueries({
+        predicate: (q) =>
+          typeof q.queryKey[0] === "string" &&
+          /^\/api\/(server-config|sources|source-browser|live|detail)/.test(
+            q.queryKey[0],
+          ),
+      });
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 412) {
+        setConflict(true);
+        setError(
+          t(
+            "站点配置已被更新。可先复制草稿，再载入最新版本。",
+            "The site configuration has changed. Copy your draft before loading the latest version.",
+          ),
+        );
+      } else setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="identity-admin">
+      <header className="page-intro">
+        <h1>{t("站点管理", "Administration")}</h1>
+      </header>
+      <Tabs defaultSelectedKey={owner ? "config" : "users"}>
+        <TabList
+          className="admin-tabs"
+          aria-label={t("管理类别", "Administration sections")}
+        >
+          {owner && <Tab id="config">{t("站点配置", "Configuration")}</Tab>}
+          <Tab id="users">{t("用户", "Accounts")}</Tab>
+          <Tab id="access">{t("权限", "Permissions")}</Tab>
+          <Tab id="diagnostics">{t("源检测", "Diagnostics")}</Tab>
+          {owner && <Tab id="backup">{t("备份与恢复", "Backups")}</Tab>}
+        </TabList>
+        <TabPanel id="diagnostics">
+          <Suspense fallback={<Waiting />}>
+            <SourceDiagnostics />
+          </Suspense>
+        </TabPanel>
+        <TabPanel id="users">
+          <Accounts />
+        </TabPanel>
+        <TabPanel id="access">
+          <Suspense fallback={<Waiting />}>
+            <Permissions />
+          </Suspense>
+        </TabPanel>
+        {owner && (
+          <TabPanel id="backup">
+            <Backup />
+          </TabPanel>
+        )}
+        {owner && (
+          <TabPanel id="config">
+            {config.isPending ? (
+              <Waiting />
+            ) : config.isError ? (
+              <Problem retry={() => config.refetch()}>
+                {message(config.error)}
+              </Problem>
+            ) : (
+              <section className="admin-section identity-config">
+                <SiteSettings draft={draft} edit={editDraft} />
+                <section className="identity-block">
+                  <h2>{t("媒体来源", "Media sources")}</h2>
+                  <AddSource
+                    add={(key, group, entry) => {
+                      let current: Config;
+                      try {
+                        current = JSON.parse(draft);
+                      } catch {
+                        throw Error(
+                          t(
+                            "请先修正编辑器中的 JSON",
+                            "Fix the JSON in the editor first",
+                          ),
+                        );
+                      }
+                      const legacy =
+                        group === "lives" ? "LiveConfig" : "SourceConfig";
+                      const stored = current[legacy];
+                      const sources: Config = Array.isArray(stored)
+                        ? Object.fromEntries(
+                            stored.map((item) => [item.key, item]),
+                          )
+                        : (((group === "lives"
+                            ? (current.live_sources ?? current[group])
+                            : current[group]) as Config) ?? {});
+                      if (Object.hasOwn(sources, key))
+                        throw Error(
+                          t(
+                            "标识已存在，请使用新的标识或在配置文件中编辑。",
+                            "That key already exists. Use a new key or edit its configuration.",
+                          ),
+                        );
+                      current[group] = { ...sources, [key]: entry };
+                      delete current[legacy];
+                      if (group === "lives") delete current.live_sources;
+                      editDraft(current);
+                    }}
+                  />
+                  <Subscription draft={draft} edit={editDraft} />
+                </section>
+                <form onSubmit={save}>
+                  <details className="identity-advanced">
+                    <summary>
+                      {t("高级配置文件", "Advanced configuration")}
+                    </summary>
+                    <label htmlFor="config-file">
+                      {t("配置文件", "Configuration file")}
+                    </label>
+                    <p>
+                      {t(
+                        "在 api_site 中添加苹果 CMS 影视源，在 lives 中添加 M3U 直播订阅。保存后立即生效。",
+                        "Add Apple CMS sources in api_site and M3U subscriptions in lives. Changes take effect after saving.",
+                      )}
+                    </p>
+                    <details>
+                      <summary>
+                        {t("查看配置格式", "View configuration format")}
+                      </summary>
+                      <pre>
+                        {JSON.stringify(
+                          {
+                            cache_time: 7200,
+                            api_site: {
+                              cinema: {
+                                name: t("家庭片库", "Family library"),
+                                api: "https://media.example/api.php/provide/vod",
+                              },
+                            },
+                            lives: {
+                              tv: {
+                                name: t("家庭电视", "Family TV"),
+                                url: "https://media.example/live.m3u",
+                              },
+                            },
+                          },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </details>
+                    <textarea
+                      id="config-file"
+                      rows={17}
+                      spellCheck={false}
+                      value={draft}
+                      onChange={(e) => {
+                        setChanged(true);
+                        setSaved(false);
+                        setDraft(e.target.value);
+                      }}
+                    />
+                  </details>
+                  {error && <Problem>{error}</Problem>}
+                  {conflict && (
+                    <Button
+                      className="secondary"
+                      type="button"
+                      onClick={async () => {
+                        const next = await config.refetch();
+                        if (next.isError || !next.data) {
+                          setError(message(next.error));
+                          return;
+                        }
+                        setDraft(JSON.stringify(next.data.value, null, 2));
+                        baseVersion.current = next.data.version;
+                        setChanged(false);
+                        setConflict(false);
+                        setError("");
+                      }}
+                    >
+                      {t(
+                        "舍弃草稿并载入最新版本",
+                        "Discard draft and load latest version",
+                      )}
+                    </Button>
+                  )}
+                  <div className="inline-actions">
+                    <Button
+                      type="submit"
+                      className="primary"
+                      disabled={busy || !changed}
+                    >
+                      <Save size={16} aria-hidden />
+                      {busy
+                        ? t("保存中…", "Saving…")
+                        : t("保存配置", "Save configuration")}
+                    </Button>
+                    {saved && (
+                      <span role="status">
+                        <Check size={16} />
+                        {t("已保存", "Saved")}
+                      </span>
+                    )}
+                  </div>
+                </form>
+              </section>
+            )}
+          </TabPanel>
+        )}
+      </Tabs>
+    </div>
+  );
+}

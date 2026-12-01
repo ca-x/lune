@@ -1,0 +1,288 @@
+use axum::{
+    Extension, Json, Router,
+    extract::{Query, State},
+    routing::get,
+};
+use rand::{Rng, rngs::OsRng};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseTransaction,
+    DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{Reply, User, create, hash_secret, now, revoke, validate_name, validate_secret};
+use crate::{
+    AppState, Error,
+    storage::{
+        self,
+        entities::{invite, viewer},
+    },
+};
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/admin/user", get(users).post(manage))
+        .route(
+            "/api/admin/invites",
+            get(invites).post(new_invite).patch(toggle).delete(remove),
+        )
+}
+pub(super) fn admin(user: &User) -> Result<(), Error> {
+    if user.admin {
+        Ok(())
+    } else {
+        Err(Error::forbidden())
+    }
+}
+async fn users(State(s): State<AppState>, Extension(user): Extension<User>) -> Reply {
+    admin(&user)?;
+    let config = s.config().await?;
+    let permissions = config
+        .pointer("/UserConfig/Users")
+        .and_then(Value::as_array);
+    let users: Vec<_> = viewer::Entity::find()
+        .order_by_asc(viewer::Column::Username)
+        .all(&s.db)
+        .await?
+        .into_iter()
+        .map(|v| {
+            let role = if v.username == s.owner {
+                "owner"
+            } else if v.admin {
+                "admin"
+            } else {
+                "user"
+            };
+            let mut row =
+                json!({"username":v.username,"role":role,"banned":v.banned,"createdAt":v.created});
+            if let Some(p) =
+                permissions.and_then(|list| list.iter().find(|p| p["username"] == v.username))
+            {
+                for field in ["tags", "enabledApis", "showAdultContent"] {
+                    if let Some(value) = p.get(field) {
+                        row[field] = value.clone();
+                    }
+                }
+            }
+            row
+        })
+        .collect();
+    Ok(Json(
+        json!({"users":users,"tags":config.pointer("/UserConfig/Tags").cloned().unwrap_or_else(||json!([]))}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Action {
+    action: String,
+    #[serde(default)]
+    target_username: String,
+    #[serde(flatten)]
+    options: serde_json::Map<String, Value>,
+    target_password: Option<String>,
+}
+async fn manage(
+    State(s): State<AppState>,
+    Extension(operator): Extension<User>,
+    Json(body): Json<Action>,
+) -> Reply {
+    admin(&operator)?;
+    let action = body.action.as_str();
+    if matches!(
+        action,
+        "userGroup" | "updateUserApis" | "updateUserGroups" | "batchUpdateUserGroups"
+    ) {
+        return super::permissions::update(
+            &s,
+            &operator,
+            action,
+            &body.target_username,
+            Value::Object(body.options),
+        )
+        .await;
+    }
+    let name = body.target_username;
+    if name == s.owner || name == operator.username {
+        return Err(Error::bad("不能通过此接口操作站长或自己"));
+    }
+    let owner = operator.username == s.owner;
+    if matches!(action, "setAdmin" | "cancelAdmin" | "changePassword") && !owner {
+        return Err(Error::forbidden());
+    }
+    let new_hash = if matches!(action, "add" | "changePassword") {
+        let secret = body.target_password.ok_or_else(|| Error::bad("缺少密码"))?;
+        validate_secret(&secret)?;
+        Some(hash_secret(secret).await.map_err(super::kdf_error)?)
+    } else {
+        None
+    };
+    let tx = s.db.begin().await?;
+    storage::lock_viewer(&tx, &name).await?;
+    let target = viewer::Entity::find_by_id(&name).one(&tx).await?;
+    if target.as_ref().is_some_and(|v| v.admin) && !owner {
+        return Err(Error::forbidden());
+    }
+    if action == "add" {
+        validate_name(&name)?;
+        if target.is_some() {
+            return Err(Error::bad("用户名已存在"));
+        }
+        create(&tx, &name, new_hash.ok_or_else(|| Error::bad("缺少密码"))?).await?;
+        super::permissions::new_viewer(
+            &tx,
+            &name,
+            body.options.get("userGroup").and_then(Value::as_str),
+        )
+        .await?;
+    } else {
+        let target = target.ok_or_else(|| Error::bad("用户不存在"))?;
+        if action == "deleteUser" {
+            storage::remove_viewer(&tx, target).await?;
+            super::permissions::delete_viewer(&tx, &name).await?;
+        } else {
+            let mut row: viewer::ActiveModel = target.into();
+            match action {
+                "setAdmin" | "cancelAdmin" => row.admin = Set(action == "setAdmin"),
+                "ban" | "unban" => row.banned = Set(action == "ban"),
+                "changePassword" => {
+                    row.hash = Set(new_hash.ok_or_else(|| Error::bad("缺少新密码"))?)
+                }
+                _ => return Err(Error::bad("未知操作")),
+            }
+            row.update(&tx).await?;
+            revoke(&tx, &name).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true,"success":true})))
+}
+
+fn iso(time: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp_millis(time)
+        .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+fn status(row: &invite::Model) -> &'static str {
+    if row.disabled {
+        "disabled"
+    } else if row.expires <= now() {
+        "expired"
+    } else if row.uses >= row.max_uses {
+        "used_up"
+    } else {
+        "active"
+    }
+}
+fn active(row: Option<invite::Model>) -> Result<invite::Model, Error> {
+    row.filter(|r| status(r) == "active")
+        .ok_or_else(|| Error::bad("邀请码不存在、已用尽或已失效"))
+}
+pub(super) async fn redeem(tx: &DatabaseTransaction, code: &str, user: &str) -> Result<(), Error> {
+    let query = invite::Entity::find_by_id(code.trim().to_ascii_uppercase());
+    let query = if tx.get_database_backend() == DbBackend::Postgres {
+        query.lock_exclusive()
+    } else {
+        query
+    };
+    let row = active(query.one(tx).await?)?;
+    let uses = row.uses + 1;
+    let mut users = row.users.as_array().cloned().unwrap_or_default();
+    users.push(json!(user));
+    let mut updated: invite::ActiveModel = row.into();
+    updated.uses = Set(uses);
+    updated.users = Set(Value::Array(users));
+    updated.update(tx).await?;
+    Ok(())
+}
+#[derive(Deserialize)]
+pub(super) struct Code {
+    code: String,
+}
+pub(super) async fn validate_invite(State(s): State<AppState>, Json(code): Json<Code>) -> Reply {
+    let row = active(
+        invite::Entity::find_by_id(code.code.trim().to_ascii_uppercase())
+            .one(&s.db)
+            .await?,
+    )?;
+    Ok(Json(
+        json!({"valid":true,"remainingUses":row.max_uses-row.uses}),
+    ))
+}
+async fn invites(State(s): State<AppState>, Extension(user): Extension<User>) -> Reply {
+    admin(&user)?;
+    let codes:Vec<_>=invite::Entity::find().order_by_desc(invite::Column::Created).all(&s.db).await?.into_iter().map(|r|{
+        json!({"code":r.code,"createdBy":r.creator,"createdAt":iso(r.created),"expiresAt":iso(r.expires),"currentUses":r.uses,"maxUses":r.max_uses,"remainingUses":r.max_uses-r.uses,"disabled":r.disabled,"expired":r.expires<=now(),"status":status(&r),"users":r.users})
+    }).collect();
+    Ok(Json(json!({"ok":true,"total":codes.len(),"codes":codes})))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InviteOptions {
+    max_uses: Option<i32>,
+    expires_in: Option<i64>,
+}
+async fn new_invite(
+    State(s): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(body): Json<InviteOptions>,
+) -> Reply {
+    admin(&user)?;
+    let max_uses = body.max_uses.unwrap_or(10);
+    let expires_in = body.expires_in.unwrap_or(604800);
+    if !(1..=1000).contains(&max_uses) || !(3600..=31536000).contains(&expires_in) {
+        return Err(Error::bad("使用次数范围 1–1000，有效期 1 小时至 1 年"));
+    }
+    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    let code: String = (0..8)
+        .map(|_| char::from(ALPHABET[OsRng.gen_range(0..ALPHABET.len())]))
+        .collect();
+    let created = now();
+    invite::ActiveModel {
+        code: Set(code.clone()),
+        creator: Set(user.username),
+        created: Set(created),
+        expires: Set(created + expires_in * 1000),
+        uses: Set(0),
+        max_uses: Set(max_uses),
+        disabled: Set(false),
+        users: Set(json!([])),
+    }
+    .insert(&s.db)
+    .await?;
+    Ok(Json(json!({"ok":true,"code":code})))
+}
+async fn toggle(
+    State(s): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(code): Query<Code>,
+    Json(body): Json<Value>,
+) -> Reply {
+    admin(&user)?;
+    let disable = body["disabled"]
+        .as_bool()
+        .ok_or_else(|| Error::bad("缺少 disabled"))?;
+    let result = invite::Entity::update_many()
+        .col_expr(
+            invite::Column::Disabled,
+            sea_orm::sea_query::Expr::value(disable),
+        )
+        .filter(invite::Column::Code.eq(code.code))
+        .exec(&s.db)
+        .await?;
+    if result.rows_affected == 0 {
+        return Err(Error::bad("邀请码不存在"));
+    }
+    Ok(Json(json!({"ok":true})))
+}
+async fn remove(
+    State(s): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(code): Query<Code>,
+) -> Reply {
+    admin(&user)?;
+    let result = invite::Entity::delete_by_id(code.code).exec(&s.db).await?;
+    if result.rows_affected == 0 {
+        return Err(Error::bad("邀请码不存在"));
+    }
+    Ok(Json(json!({"ok":true})))
+}

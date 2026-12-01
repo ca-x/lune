@@ -1,0 +1,52 @@
+[package]
+name = "lune"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Self-hosted video library with an embedded React client"
+license = "Apache-2.0"
+
+[dependencies]
+aes = "0.8"
+anyhow = "1"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc"] }
+chacha20poly1305 = "0.10"
+flate2 = "1"
+hmac = "0.12"
+md-5 = "0.10"
+scrypt = "0.11"
+subtle = "2"
+argon2 = { version = "0.5", features = ["std"] }
+async-stream = "0.3"
+axum = { version = "0.8", features = ["ws", "multipart"] }
+bs58 = "0.5"
+chrono = "0.4"
+dotenvy = "0.15"
+fast2s = "0.3"
+futures-util = "0.3"
+html-escape = "0.2"
+http-body = "1"
+openidconnect = "4"
+mime_guess = "2"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip", "brotli"] }
+roxmltree = "0.21"
+rust-embed = { version = "8", features = ["debug-embed", "interpolate-folder-path"] }
+sea-orm = { version = "1.1", default-features = false, features = ["macros", "sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "with-json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "signal", "sync", "time"] }
+tower-http = { version = "0.6", features = ["compression-gzip", "compression-br", "trace", "set-header"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+strip = true

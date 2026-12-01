@@ -1,0 +1,285 @@
+.lune-profile {
+  max-width: 66rem;
+  margin-inline: auto;
+  display: grid;
+  gap: clamp(18px, 3vw, 30px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.lune-profile .page-intro {
+  margin: 0;
+}
+.profile-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--muted);
+  font-size: 0.94rem;
+}
+.profile-nav {
+  display: flex;
+  flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--soft);
+}
+.profile-nav a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.55rem 0.95rem;
+  min-height: 44px;
+  border-radius: 9px;
+  color: var(--muted);
+  font-weight: 550;
+}
+.profile-nav a[aria-current] {
+  color: var(--text);
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.profile-nav a span {
+  padding-inline: 0.4rem;
+  min-width: 1.25rem;
+  border-radius: 100px;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: 0.76rem;
+  text-align: center;
+}
+.track-stack,
+.track-panel {
+  display: grid;
+  align-content: start;
+  gap: 1rem;
+  min-width: 0;
+}
+.track-panel {
+  padding-block: 0.9rem 0.35rem;
+  border-top: 1px solid var(--line);
+}
+.track-panel h2,
+.track-actions,
+.track-filters,
+.track-head {
+  display: flex;
+  align-items: center;
+  gap: 0.62rem;
+  flex-wrap: wrap;
+}
+.track-panel h2 svg {
+  color: var(--accent);
+}
+.track-head {
+  justify-content: space-between;
+}
+.track-filters label {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.86rem;
+}
+.track-filters :is(input, select) {
+  min-width: 0;
+  font-size: 1rem;
+}
+#release-picker {
+  background: var(--soft);
+  border-radius: 14px;
+  padding: clamp(12px, 2.4vw, 22px);
+}
+.track-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.track-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  flex-wrap: wrap;
+  padding: 0.9rem 0;
+}
+.track-list li + li {
+  border-top: 1px solid var(--line);
+}
+.track-info {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+.track-info :is(small, time) {
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--muted);
+}
+.track-info time {
+  font-size: 0.78rem;
+}
+.track-title,
+.track-info strong {
+  font-size: 1.04rem;
+  font-weight: 640;
+}
+.track-title:hover {
+  text-decoration: underline;
+}
+.track-unread {
+  position: relative;
+  padding-inline-start: 1rem !important;
+}
+.track-unread::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0.06rem;
+  top: 1.35rem;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.track-cover {
+  display: grid;
+  place-items: center;
+  flex: none;
+  aspect-ratio: 2/3;
+  width: 52px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--soft);
+  color: var(--accent);
+}
+.track-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.track-calendar .track-cover {
+  width: 42px;
+  background: var(--panel);
+}
+.profile-continue {
+  display: flex;
+  align-items: center;
+  gap: clamp(16px, 3.5vw, 42px);
+  padding: clamp(16px, 3.5vw, 34px);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: linear-gradient(115deg, var(--soft), var(--panel) 80%);
+}
+.profile-continue .track-cover {
+  width: clamp(72px, 16vw, 138px);
+  border-radius: 9px;
+  background: var(--panel);
+}
+.profile-continue .track-cover svg {
+  width: 40%;
+  height: auto;
+}
+.profile-continue-body {
+  display: grid;
+  justify-items: start;
+  gap: 0.45rem;
+  min-width: 0;
+}
+.profile-continue h2 {
+  color: var(--accent);
+  font-size: 0.9rem;
+  letter-spacing: 0;
+}
+.profile-continue h3 {
+  font-size: clamp(1.4rem, 4vw, 2.75rem);
+  line-height: 1.12;
+  letter-spacing: -0.035em;
+  text-wrap: pretty;
+}
+.profile-continue .primary {
+  margin-top: 0.35rem;
+}
+.lune-profile progress {
+  display: block;
+  appearance: none;
+  width: min(8rem, 100%);
+  height: 4px;
+  margin-top: 0.5rem;
+  border: none;
+  border-radius: 8px;
+  background: var(--line);
+  color: var(--accent);
+  overflow: hidden;
+}
+.lune-profile progress::-webkit-progress-bar {
+  background: var(--line);
+}
+.lune-profile progress::-webkit-progress-value {
+  background: var(--accent);
+}
+.lune-profile progress::-moz-progress-bar {
+  background: var(--accent);
+}
+.profile-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin: 0;
+}
+.profile-stats > div {
+  padding: clamp(10px, 2.2vw, 22px);
+  border-radius: 12px;
+  background: var(--soft);
+}
+.profile-stats dt {
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+.profile-stats dd {
+  margin: 0.28rem 0 0;
+  font-size: clamp(1.1rem, 3vw, 2rem);
+  font-weight: 620;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+}
+.profile-account .inline-form {
+  align-items: end;
+  flex-wrap: wrap;
+}
+.profile-account input {
+  font-size: 1rem;
+}
+@media (max-width: 640px) {
+  .track-history .track-actions {
+    flex-basis: 100%;
+  }
+  .profile-nav a {
+    font-size: 0.92rem;
+    padding-inline: 0.65rem;
+  }
+  .track-actions {
+    gap: 0.45rem;
+  }
+  .track-actions :is(.primary, .secondary) {
+    padding-inline: 0.75rem;
+  }
+  .track-history .text-action {
+    margin-inline-start: auto;
+  }
+  .profile-stats {
+    gap: 0.35rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lune-profile *,
+  .lune-profile *::before,
+  .lune-profile *::after,
+  .track-action * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

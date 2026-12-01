@@ -1,0 +1,269 @@
+//! Deployment defaults and owner-managed settings shared by all adapters.
+mod collections;
+mod subscription;
+use std::env;
+pub(crate) use subscription::refresh_subscriptions;
+
+use anyhow::Context;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::{
+    Extension, Json, Router,
+    extract::State,
+    routing::{get, post},
+};
+use sea_orm::{ConnectionTrait, TransactionTrait};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use url::Url;
+
+use crate::{AppState, Error, account::User, storage};
+
+type Reply = Result<Json<Value>, Error>;
+
+fn env_text(key: &str, fallback: &str) -> String {
+    env::var(key).unwrap_or_else(|_| fallback.to_string())
+}
+fn defaults() -> Value {
+    json!({"api_site":{},"lives":{},"custom_category":[],"cache_time":7200,
+        "SiteConfig":{
+            "SiteName":env_text("NEXT_PUBLIC_SITE_NAME","月白"),"Announcement":env_text("ANNOUNCEMENT",""),
+            "SearchDownstreamMaxPage":env_text("NEXT_PUBLIC_SEARCH_MAX_PAGE","5").parse::<u16>().unwrap_or(5).clamp(1,50),
+            "FluidSearch":env_text("NEXT_PUBLIC_FLUID_SEARCH","true")!="false",
+            "DisableYellowFilter":env_text("NEXT_PUBLIC_DISABLE_YELLOW_FILTER","false")=="true",
+            "DoubanProxyType":env_text("NEXT_PUBLIC_DOUBAN_PROXY_TYPE","direct"),"DoubanProxy":env_text("NEXT_PUBLIC_DOUBAN_PROXY",""),
+            "DoubanImageProxyType":env_text("NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE","direct"),"DoubanImageProxy":env_text("NEXT_PUBLIC_DOUBAN_IMAGE_PROXY",""),
+            "TMDBApiKey":env_text("TMDB_API_KEY","")},
+        "UserConfig":{"AllowRegister":true,"RequireInviteCode":false}})
+}
+impl AppState {
+    pub(crate) async fn config(&self) -> Result<Value, Error> {
+        Ok(storage::config(&self.db).await?.unwrap_or_else(defaults))
+    }
+}
+
+fn http_url(value: &str) -> bool {
+    Url::parse(value).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
+}
+
+pub(crate) fn validate(config: &Value) -> Result<(), Error> {
+    if !config.is_object() {
+        return Err(Error::bad("Configuration must be a JSON object"));
+    }
+    for (group, field) in [
+        ("api_site", "api"),
+        ("lives", "url"),
+        ("live_sources", "url"),
+    ] {
+        let Some(entries) = config.get(group) else {
+            continue;
+        };
+        let map = entries
+            .as_object()
+            .ok_or_else(|| Error::bad(format!("{group} must be an object")))?;
+        if map.len() > 1024 {
+            return Err(Error::bad(format!("too many {group} entries")));
+        }
+        for (key, entry) in map {
+            if key.trim().is_empty()
+                || key.contains('+')
+                || key.chars().count() > 128
+                || !entry[field].as_str().is_some_and(http_url)
+            {
+                return Err(Error::bad(format!(
+                    "{group}.{key} needs a source key and an HTTP(S) {field}"
+                )));
+            }
+        }
+    }
+    for key in ["SiteConfig", "UserConfig"] {
+        if config.get(key).is_some_and(|v| !v.is_object()) {
+            return Err(Error::bad(format!("{key} must be an object")));
+        }
+    }
+    if let Some(sub) = config.get("ConfigSubscribtion")
+        && (!sub.is_object()
+            || sub["AutoUpdate"] == true && !sub["URL"].as_str().is_some_and(http_url))
+    {
+        return Err(Error::bad(
+            "automatic updates require an HTTP(S) subscription URL",
+        ));
+    }
+    if config
+        .get("cache_time")
+        .is_some_and(|n| n.as_u64().is_none())
+    {
+        return Err(Error::bad("cache_time must be a non-negative integer"));
+    }
+    Ok(())
+}
+
+pub(super) async fn initialize(state: &AppState) -> anyhow::Result<()> {
+    if storage::config(&state.db).await?.is_some() {
+        return Ok(());
+    }
+    let mut value = defaults();
+    if let Some(file) = env::var_os("CONFIG_FILE") {
+        let bytes = tokio::fs::read(file).await.context("read CONFIG_FILE")?;
+        let imported: Value = serde_json::from_slice(&bytes).context("parse CONFIG_FILE")?;
+        validate(&imported).map_err(|e| anyhow::anyhow!("invalid CONFIG_FILE: {}", e.1))?;
+        let target = value
+            .as_object_mut()
+            .context("build configuration defaults")?;
+        if let Value::Object(fields) = imported {
+            target.extend(fields);
+        }
+    }
+    storage::seed_config(&state.db, value).await?;
+    Ok(())
+}
+
+fn category_rows(config: &Value) -> &[Value] {
+    config["CustomCategories"]
+        .as_array()
+        .or_else(|| config["custom_category"].as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+pub(super) async fn public(State(state): State<AppState>) -> Reply {
+    let value = state.config().await?;
+    let site = &value["SiteConfig"];
+    let users = &value["UserConfig"];
+    let require = users["RequireInviteCode"].as_bool().unwrap_or(false);
+    Ok(Json(
+        json!({"SiteName":site["SiteName"].as_str().unwrap_or("月白"),"Announcement":site["Announcement"].as_str().unwrap_or_default(),
+        "StorageType":match state.db.get_database_backend() {sea_orm::DbBackend::Sqlite => "sqlite", sea_orm::DbBackend::Postgres => "postgres", sea_orm::DbBackend::MySql => "mysql"},"Version":env!("CARGO_PKG_VERSION"),"AllowRegister":users["AllowRegister"].as_bool().unwrap_or(true),"RequireInviteCode":require,"requireInviteCode":require,
+        "FluidSearch":site["FluidSearch"].as_bool().unwrap_or(true),"custom_category":category_rows(&value).iter().filter(|c| c["disabled"] != true).map(|c|json!({"name":c["name"].as_str().filter(|s| !s.is_empty()).or_else(|| c["query"].as_str()),"type":c["type"].as_str(),"query":c["query"].as_str()})).collect::<Vec<_>>() }),
+    ))
+}
+fn owner(user: &User, state: &AppState) -> Result<(), Error> {
+    if user.username == state.owner {
+        Ok(())
+    } else {
+        Err(Error::forbidden())
+    }
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    collections::routes()
+        .route(
+            "/api/admin/config_file",
+            get(raw).put(save).post(legacy_save),
+        )
+        .route("/api/admin/config", get(full).post(save))
+        .route("/api/admin/site", post(site))
+        .route(
+            "/api/admin/config_subscription/fetch",
+            post(subscription::fetch),
+        )
+}
+fn version(value: &Value) -> String {
+    format!("\"{:x}\"", Sha256::digest(value.to_string().as_bytes()))
+}
+async fn raw(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<([(axum::http::HeaderName, String); 1], Json<Value>), Error> {
+    owner(&user, &state)?;
+    let value = state.config().await?;
+    Ok(([(header::ETAG, version(&value))], Json(value)))
+}
+async fn full(State(state): State<AppState>, Extension(user): Extension<User>) -> Reply {
+    owner(&user, &state)?;
+    let mut value = state.config().await?;
+    value["ConfigFile"] = Value::String(value.to_string());
+    Ok(Json(json!({"Role":"owner","Config":value})))
+}
+async fn save(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    headers: HeaderMap,
+    Json(value): Json<Value>,
+) -> Reply {
+    owner(&user, &state)?;
+    validate(&value)?;
+    let tx = state.db.begin().await?;
+    let current = storage::locked_config(&tx).await?;
+    if let Some(tag) = headers.get(header::IF_MATCH)
+        && tag.as_bytes() != b"*"
+        && tag.as_bytes() != version(&current).as_bytes()
+    {
+        return Err(Error(
+            StatusCode::PRECONDITION_FAILED,
+            "Configuration changed since it was opened".into(),
+        ));
+    }
+    storage::save_config(&tx, &value).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"success":true})))
+}
+async fn site(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(site): Json<Value>,
+) -> Reply {
+    owner(&user, &state)?;
+    if !site.is_object() {
+        return Err(Error::bad("expected site settings"));
+    }
+    edit(&state, |value| {
+        value["SiteConfig"] = site;
+        Ok(())
+    })
+    .await
+}
+
+async fn edit(state: &AppState, apply: impl FnOnce(&mut Value) -> Result<(), Error>) -> Reply {
+    let tx = state.db.begin().await?;
+    let mut value = storage::locked_config(&tx).await?;
+    apply(&mut value)?;
+    validate(&value)?;
+    storage::save_config(&tx, &value).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"success":true})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileUpdate {
+    config_file: String,
+    subscription_url: Option<String>,
+    auto_update: Option<bool>,
+    last_check_time: Option<String>,
+}
+async fn legacy_save(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(input): Json<FileUpdate>,
+) -> Reply {
+    owner(&user, &state)?;
+    let imported: Value = serde_json::from_str(&input.config_file)
+        .map_err(|_| Error::bad("invalid configFile JSON"))?;
+    validate(&imported)?;
+    edit(&state, |value| {
+        for key in [
+            "api_site",
+            "custom_category",
+            "CustomCategories",
+            "lives",
+            "cache_time",
+        ] {
+            value.as_object_mut().map(|o| o.remove(key));
+        }
+        for (key, field) in imported.as_object().into_iter().flatten() {
+            value[key] = field.clone();
+        }
+        if let Some(url) = input.subscription_url {
+            value["ConfigSubscribtion"]["URL"] = url.into();
+        }
+        if let Some(stamp) = input.last_check_time {
+            value["ConfigSubscribtion"]["LastCheck"] = stamp.into();
+        }
+        if let Some(auto) = input.auto_update {
+            value["ConfigSubscribtion"]["AutoUpdate"] = auto.into();
+        }
+        Ok(())
+    })
+    .await
+}

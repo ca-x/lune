@@ -1,0 +1,162 @@
+name: Build Lune
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: lune_test
+        ports:
+          - 5432/tcp
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - working-directory: web
+        run: |
+          npm ci
+          npm run build
+          node --test src/*.test.mjs src/player-tools/*.test.mjs
+      - name: Check server and embedded client
+        env:
+          LUNE_WEB_DIST: web/dist
+          LUNE_TEST_POSTGRES_URL: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/lune_test
+        run: |
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked
+          cargo test --locked postgres_access_retries_and_restore -- --ignored
+          cargo build --locked
+          python3 scripts/smoke.py target/debug/lune
+          python3 scripts/data-review.py target/debug/lune
+          python3 scripts/metrics-smoke.py target/debug/lune
+      - name: Verify desktop and mobile playback in Chromium
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+          python3 -m venv "$RUNNER_TEMP/lune-browser"
+          "$RUNNER_TEMP/lune-browser/bin/pip" install playwright==1.65.2
+          "$RUNNER_TEMP/lune-browser/bin/python" -m playwright install --with-deps chromium
+          "$RUNNER_TEMP/lune-browser/bin/python" scripts/browser-smoke.py target/debug/lune
+          "$RUNNER_TEMP/lune-browser/bin/python" scripts/source-switch-smoke.py target/debug/lune
+          "$RUNNER_TEMP/lune-browser/bin/python" scripts/pwa-smoke.py target/debug/lune
+  package:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: lune:verified
+          provenance: false
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+      - name: Start the image and extract its executable
+        run: |
+          export PASSWORD
+          PASSWORD=$(openssl rand -hex 24)
+          docker run -d --name lune-check -e PASSWORD -v /app/data -p 127.0.0.1::3000 lune:verified
+          trap 'docker rm -fv lune-check' EXIT
+          endpoint=$(docker port lune-check 3000/tcp)
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 "http://$endpoint/healthz"
+          curl -fsS "http://$endpoint/" -o index.html
+          grep -q '<html' index.html
+          docker cp lune-check:/usr/local/bin/lune ./lune
+          tar -czf "lune-linux-$ARCH.tar.gz" lune
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lune-linux-${{ matrix.arch }}
+          path: lune-linux-${{ matrix.arch }}.tar.gz
+      - uses: docker/login-action@v3
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the verified architecture image
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          docker tag lune:verified "$IMAGE:$GITHUB_SHA-$ARCH"
+          docker push "$IMAGE:$GITHUB_SHA-$ARCH"
+          docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$GITHUB_SHA-$ARCH" > "$ARCH.digest"
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ matrix.arch }}.digest
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          merge-multiple: true
+      - name: Publish the multi-architecture image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          tags=(--tag "$IMAGE:$TAG" --tag "$IMAGE:${TAG#v}")
+          if [[ "$TAG" != *-* ]]; then tags+=(--tag "$IMAGE:latest"); fi
+          docker buildx imagetools create "${tags[@]}" "$(cat amd64.digest)" "$(cat arm64.digest)"
+          docker buildx imagetools inspect "$IMAGE:$TAG"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lune-linux-*
+          merge-multiple: true
+      - run: sha256sum lune-linux-*.tar.gz > SHA256SUMS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$RELEASE_TAG" --verify-tag --generate-notes lune-linux-*.tar.gz SHA256SUMS
