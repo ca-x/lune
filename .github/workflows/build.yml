@@ -133,9 +133,10 @@ jobs:
       - name: Push the verified architecture image
         if: needs.check.outputs.publish == 'true'
         run: |
-          docker tag lune:verified "$IMAGE:$GITHUB_SHA-$ARCH"
-          docker push "$IMAGE:$GITHUB_SHA-$ARCH"
-          digest=$(docker manifest inspect --verbose "$IMAGE:$GITHUB_SHA-$ARCH" | jq -er '.Descriptor.digest')
+          candidate="$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH"
+          docker tag lune:verified "$candidate"
+          docker push "$candidate"
+          digest=$(docker manifest inspect --verbose "$candidate" | jq -er '.Descriptor.digest')
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "$IMAGE@$digest" > "$ARCH.digest"
       - uses: actions/upload-artifact@v4
@@ -146,7 +147,9 @@ jobs:
   release:
     if: needs.check.outputs.publish == 'true'
     needs: [check, package]
-    concurrency: release-${{ github.repository }}
+    concurrency:
+      group: release-${{ github.repository }}
+      queue: max
     runs-on: ubuntu-latest
     permissions:
       contents: write

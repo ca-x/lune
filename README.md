@@ -27,6 +27,8 @@ docker compose up -d --build
 
 也可直接使用已构建镜像。在 `.env` 中加入 `LUNE_IMAGE=ghcr.io/ca-x/lune:0.1.0`，运行 `docker compose pull` 和 `docker compose up -d --no-build`。镜像支持 Linux amd64 和 arm64。
 
+懒猫微服适配包、安装说明和版本记录见[月白懒猫适配仓库](https://github.com/lazycat-contrib/lune-lzcapp)。
+
 ### 单文件运行
 
 源码构建使用稳定版 Rust 和 Node.js 24。Cargo 会安装锁定的 Web 依赖、构建 React，再将前端嵌入程序。发布包解压后可直接运行 `./lune`，使用同目录的 `.env` 或进程环境变量。

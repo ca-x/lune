@@ -27,6 +27,8 @@ Open `http://localhost:3000` and sign in with the owner credentials. Compose per
 
 To use the published image, add `LUNE_IMAGE=ghcr.io/ca-x/lune:0.1.0` to `.env`, then run `docker compose pull` and `docker compose up -d --no-build`. Images are available for Linux amd64 and arm64.
 
+The LazyCat MicroServer package, installation guide and release history are available in the [LazyCat packaging repository](https://github.com/lazycat-contrib/lune-lzcapp).
+
 ### Run the binary
 
 Building from source requires stable Rust and Node.js 24. Cargo installs the locked web dependencies, builds the React application and embeds it in the executable. To run a release archive, extract it and start `./lune` with a `.env` in the working directory or the equivalent process environment.
