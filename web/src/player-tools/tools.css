@@ -97,6 +97,28 @@
   font-size: 0.88rem;
   max-width: 100%;
 }
+.pt-body .pt-option {
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
+}
+.pt-option > span {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: center;
+  color: var(--text);
+}
+.pt-option small {
+  margin-inline-start: 1.5rem;
+  font-weight: 400;
+}
+.player-tools .pt-option input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
 .pt-body .pt-check {
   display: inline-flex;
   align-items: center;

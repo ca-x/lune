@@ -6,28 +6,18 @@ import {
   Modal,
   ModalOverlay,
 } from "react-aria-components";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, Check, ChevronRight, ListVideo, X } from "lucide-react";
-import { client, message, query, useApi, type Film, type Site } from "./api";
+import { client, message, query, useApi, type Film, type Site, type Session } from "./api";
+import { candidateHints, candidateKey, matchingCandidates, type SourceCandidate } from "./sourceCandidates";
+import { useEnabledSourceKeys, usePluginEnabled } from "./plugins";
+import { rememberSource, sampleLabel, type Probe } from "./smartSources";
 import { matchingEpisode } from "./sourceEpisodes";
 import { useSourceSearch } from "./useSourceSearch";
 import { useText } from "./preferences";
 import { Button, Problem, Waiting } from "./ui";
 import "./source-choice.css";
 
-function normalized(title: string) {
-  return title
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/[\s\p{P}]+/gu, "");
-}
-function matches(item: Film, title: string, year?: string) {
-  const known = (value?: string) => /^\d{4}$/.test(value || "");
-  return (
-    normalized(item.title) === normalized(title) &&
-    (!known(year) || !known(item.year) || item.year === year)
-  );
-}
 function useMatches(term: string) {
   const site = client.getQueryData<Site>(["/api/server-config"]);
   return useSourceSearch(term, site?.FluidSearch !== false);
@@ -36,27 +26,40 @@ type SwitchProps = {
   film: Film;
   episode: number;
   video: HTMLVideoElement | null;
+  matches?: ReturnType<typeof useSourceSearch> & { candidates: SourceCandidate[]; samples?: Map<string, Probe> };
 };
+function SearchedList(props: SwitchProps & { close: () => void }) {
+  const search = useMatches(props.film.title);
+  const loc = useLocation();
+  const { title, year } = props.film;
+  const candidates = matchingCandidates([...candidateHints(loc.state?.candidates), ...search.progress.results], title, title, year);
+  return <SourceList {...props} matches={{ ...search, candidates }} />;
+}
 function SourceList({
   film,
   episode,
   video,
   close,
-}: SwitchProps & { close: () => void }) {
+  matches,
+}: SwitchProps & { close: () => void; matches: NonNullable<SwitchProps["matches"]> }) {
   const t = useText();
   const nav = useNavigate();
   const location = useLocation();
-  const { progress, retry } = useMatches(film.title);
-  const [selected, select] = useState<Film>();
+  const { progress, retry } = matches;
+  const permitted = useEnabledSourceKeys("playback");
+  const [selected, select] = useState<SourceCandidate>();
   const detail = useApi<Film>(
     query("/api/detail", { source: selected?.source, id: selected?.id }),
-    !!selected,
+    !!selected && !!permitted?.has(selected.source),
   );
+  useEffect(() => { if (selected && !permitted?.has(selected.source)) select(undefined); }, [selected, permitted]);
   const episodeToPlay =
-    detail.data && matchingEpisode(film, episode, detail.data);
+    selected && permitted?.has(selected.source) && detail.data && matchingEpisode(film, episode, detail.data);
   const committed = useRef(false);
   function play(index: number) {
-    if (!selected || committed.current) return;
+    if (!selected || committed.current || !permitted?.has(selected.source)) return;
+    const user = client.getQueryData<Session>(["/api/session"])?.username;
+    if (user) rememberSource(user, selected);
     committed.current = true;
     const time =
       episodeToPlay && video && Number.isFinite(video.currentTime)
@@ -73,6 +76,7 @@ function SourceList({
       {
         replace: true,
         state: {
+          candidates: location.state?.candidates,
           searchFrom: location.state?.searchFrom,
           autoplay: !!video && !video.paused,
         },
@@ -82,9 +86,7 @@ function SourceList({
   useEffect(() => {
     if (episodeToPlay) play(episodeToPlay);
   }, [episodeToPlay, selected, video]);
-  const options = progress.results.filter(
-    (f) => f.source !== film.source && matches(f, film.title, film.year),
-  );
+  const options = matches.candidates.filter((f) => permitted?.has(f.source) && candidateKey(f) !== candidateKey(film));
   return (
     <>
       <header className="picker-head">
@@ -152,37 +154,38 @@ function SourceList({
         </section>
       ) : (
         <section className="picker-body">
-          <div className="picker-current">
-            <Check size={18} aria-hidden />
-            <strong>{film.source_name}</strong>
-            <small>{t("当前片源", "Current source")}</small>
-          </div>
-          {options.map((f) => (
-            <Button
-              className="picker-row"
-              key={`${f.source}+${f.id}`}
-              onPress={() => select(f)}
-            >
-              <span>
-                <strong>{f.source_name}</strong>
-                <small>
-                  {[
-                    f.year?.match(/^\d{4}$/)?.[0],
-                    f.remarks ||
-                      (f.episodes?.length && f.episodes.length > 1
-                        ? t(
-                            `${f.episodes.length} 集`,
-                            `${f.episodes.length} episodes`,
-                          )
-                        : undefined),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </small>
-              </span>
-              <ChevronRight size={17} />
-            </Button>
-          ))}
+          <dl className="source-current">
+            <dt>{t("当前片源", "Current source")}</dt>
+            <dd><strong>{film.source_name}</strong><Check size={18} aria-hidden /></dd>
+          </dl>
+          {options.length > 0 && <>
+            <h3 className="source-alternatives">{t("其他片源", "Other sources")}</h3>
+            <ul className="source-options">
+              {options.map((f) => (
+                <li key={`${f.source}+${f.id}`}>
+                  <Button
+                    className="picker-row"
+                    onPress={() => select(f)}
+                  >
+                    <span>
+                      <strong>{f.source_name}</strong>
+                      <small>
+                        {f.year?.match(/^\d{4}$/)?.[0]}
+                      </small>
+                    </span>
+                    <ChevronRight size={17} />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </>}
+          {matches.samples && options.some(item => matches.samples!.has(candidateKey(item))) && <details className="aggregate-measurements"><summary>{t("本次实测", "Measured this session")}</summary>
+            <dl>{options.map(item => {
+              const sample = matches.samples?.get(candidateKey(item))?.sample;
+              if (!sample) return null;
+              return <div key={candidateKey(item)}><dt>{item.source_name}</dt><dd>{sampleLabel(sample,t)}</dd></div>;
+            })}</dl>
+          </details>}
           {!progress.finished && (
             <Waiting>
               {t("正在查找其他片源…", "Looking for other sources…")}
@@ -211,6 +214,7 @@ function SourceList({
   );
 }
 export function SwitchSource(props: SwitchProps) {
+  const smart = usePluginEnabled("smart-source") === true;
   const t = useText();
   return (
     <DialogTrigger>
@@ -221,48 +225,12 @@ export function SwitchSource(props: SwitchProps) {
       <ModalOverlay className="source-scrim" isDismissable>
         <Modal className="source-sheet">
           <Dialog className="source-picker">
-            {({ close }) => <SourceList {...props} close={close} />}
+            {({ close }) => smart && props.matches
+              ? <SourceList {...props} matches={props.matches} close={close} />
+              : <SearchedList {...props} close={close} />}
           </Dialog>
         </Modal>
       </ModalOverlay>
     </DialogTrigger>
-  );
-}
-export function ResolveTitle({ params }: { params: URLSearchParams }) {
-  const t = useText(),
-    title = params.get("title") || params.get("stitle") || "",
-    term = params.get("stitle") || title,
-    year = params.get("year") || undefined,
-    { progress, retry } = useMatches(term),
-    match = progress.results.find(
-      (f) => matches(f, title, year) || matches(f, term, year),
-    );
-  if (match) {
-    const next = new URLSearchParams(params);
-    next.set("source", match.source);
-    next.set("id", match.id);
-    return <Navigate replace to={`/play?${next}`} />;
-  }
-  return (
-    <>
-      <header className="page-intro">
-        <h1>{title}</h1>
-      </header>
-      {!progress.finished && (
-        <Waiting>{t("正在匹配播放源…", "Finding a playback source…")}</Waiting>
-      )}
-      {(progress.error || progress.failures > 0) && (
-        <Problem retry={retry}>
-          {progress.error ||
-            t("部分片源暂时无法连接", "Some sources are unavailable")}
-        </Problem>
-      )}
-      {progress.finished && !progress.error && (
-        <p>{t("找不到匹配的播放源", "No matching playback source found")}</p>
-      )}
-      <Link className="text-action" to={query("/search", { q: term })}>
-        {t("查看全部搜索结果", "See all search results")}
-      </Link>
-    </>
   );
 }

@@ -1,17 +1,18 @@
+use super::provider_routes::{
+    self,
+    Channel::{BangumiData, DoubanData},
+    Route,
+};
 use crate::account::User;
 use axum::{
     Extension, Json,
     extract::{Query, State},
 };
 use futures_util::{StreamExt, stream};
-use reqwest::{
-    RequestBuilder,
-    header::{COOKIE, REFERER},
-};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
-use url::form_urlencoded;
+use url::{Url, form_urlencoded};
 
 use super::{
     AppState, Browse, Error, Item, Listing, Listings, PAGE_SIZE, Provider, Result, Search, input,
@@ -24,13 +25,26 @@ use super::{
 #[serde(deny_unknown_fields)]
 pub(super) struct Week {
     weekday: Option<u64>,
+    route: Option<Route>,
 }
-pub(super) async fn bangumi(State(state): State<AppState>, Query(params): Query<Week>) -> Listings {
-    Provider::Bangumi.config(&state).await?;
+pub(super) async fn bangumi(
+    State(state): State<AppState>,
+    Query(params): Query<Week>,
+    Extension(user): Extension<User>,
+) -> Listings {
+    let config = Provider::Bangumi.config(&state).await?;
     if params.weekday.is_some_and(|n| !(1..=7).contains(&n)) {
         return Err(Error::bad("Invalid weekday"));
     }
-    let data = json(state.http.get("https://api.bgm.tv/calendar")).await?;
+    let data = provider_routes::data(
+        &state,
+        &user.username,
+        BangumiData,
+        &config,
+        params.route,
+        Url::parse("https://api.bgm.tv/calendar").expect("official calendar URL"),
+    )
+    .await?;
     Ok(Json(bangumi_calendar(&data, params.weekday)?))
 }
 pub(super) fn bangumi_calendar(data: &Value, selected: Option<u64>) -> Result<Listing> {
@@ -45,13 +59,7 @@ pub(super) fn bangumi_calendar(data: &Value, selected: Option<u64>) -> Result<Li
             if id.parse::<u64>().is_err() {
                 continue;
             }
-            let local = text(&v["name_cn"]);
-            let original = text(&v["name"]);
-            let (title, subtitle) = if local.is_empty() || local == original {
-                (original, String::new())
-            } else {
-                (local, original)
-            };
+            let (title, subtitle) = bangumi_names(v);
             items.push(Item {
                 url: format!("https://bgm.tv/subject/{id}"),
                 id,
@@ -90,6 +98,7 @@ pub(super) struct TagQuery {
     kind: Media,
     tag: String,
     page: Option<u32>,
+    route: Option<Route>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,28 +109,34 @@ pub(super) struct CategoryQuery {
     #[serde(rename = "type")]
     filter: String,
     page: Option<u32>,
+    route: Option<Route>,
 }
 pub(super) async fn douban_list(
     State(state): State<AppState>,
     Query(params): Query<TagQuery>,
+    Extension(user): Extension<User>,
 ) -> Listings {
     let config = Provider::Douban.config(&state).await?;
     let page = page(params.page)?;
-    let request = state
-        .http
-        .get("https://movie.douban.com/j/search_subjects")
-        .header(REFERER, "https://movie.douban.com/")
-        .query(&[
-            ("type", params.kind.as_str()),
-            ("tag", input(&params.tag, 40)?),
-            ("sort", "recommend"),
-        ])
-        .query(&[
-            ("page_limit", PAGE_SIZE),
-            ("page_start", (page - 1) * PAGE_SIZE),
-        ]);
+    let mut url =
+        Url::parse("https://movie.douban.com/j/search_subjects").expect("official list URL");
+    url.query_pairs_mut().extend_pairs([
+        ("type", params.kind.as_str()),
+        ("tag", input(&params.tag, 40)?),
+        ("sort", "recommend"),
+        ("page_limit", &PAGE_SIZE.to_string()),
+        ("page_start", &((page - 1) * PAGE_SIZE).to_string()),
+    ]);
     Ok(Json(douban_page(
-        &douban_json(request, &config).await?,
+        &provider_routes::data(
+            &state,
+            &user.username,
+            DoubanData,
+            &config,
+            params.route,
+            url,
+        )
+        .await?,
         page,
         false,
     )?))
@@ -129,35 +144,34 @@ pub(super) async fn douban_list(
 pub(super) async fn douban_categories(
     State(state): State<AppState>,
     Query(params): Query<CategoryQuery>,
+    Extension(user): Extension<User>,
 ) -> Listings {
     let config = Provider::Douban.config(&state).await?;
     let page = page(params.page)?;
-    let request = state
-        .http
-        .get(format!(
-            "https://m.douban.com/rexxar/api/v2/subject/recent_hot/{}",
-            params.kind.as_str()
-        ))
-        .header(REFERER, "https://m.douban.com/")
-        .query(&[
-            ("category", input(&params.category, 40)?),
-            ("type", input(&params.filter, 40)?),
-        ])
-        .query(&[("limit", PAGE_SIZE), ("start", (page - 1) * PAGE_SIZE)]);
+    let mut url = Url::parse(&format!(
+        "https://m.douban.com/rexxar/api/v2/subject/recent_hot/{}",
+        params.kind.as_str()
+    ))
+    .expect("official category URL");
+    url.query_pairs_mut().extend_pairs([
+        ("category", input(&params.category, 40)?),
+        ("type", input(&params.filter, 40)?),
+        ("limit", &PAGE_SIZE.to_string()),
+        ("start", &((page - 1) * PAGE_SIZE).to_string()),
+    ]);
     Ok(Json(douban_page(
-        &douban_json(request, &config).await?,
+        &provider_routes::data(
+            &state,
+            &user.username,
+            DoubanData,
+            &config,
+            params.route,
+            url,
+        )
+        .await?,
         page,
         true,
     )?))
-}
-async fn douban_json(request: RequestBuilder, config: &Value) -> Result<Value> {
-    let cookie = super::settings::string(&config["DoubanConfig"], "cookies");
-    json(if cookie.is_empty() {
-        request
-    } else {
-        request.header(COOKIE, cookie)
-    })
-    .await
 }
 pub(super) fn douban_page(data: &Value, page: u32, category: bool) -> Result<Listing> {
     let values = rows(data, if category { "/items" } else { "/subjects" })?;
@@ -204,6 +218,115 @@ pub(super) fn douban_page(data: &Value, page: u32, category: bool) -> Result<Lis
     })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DoubanDetailQuery {
+    id: u64,
+    #[serde(default, rename = "type")]
+    kind: Media,
+    route: Option<Route>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BangumiDetailQuery {
+    id: u64,
+    route: Option<Route>,
+}
+#[derive(Serialize)]
+pub(super) struct Detail {
+    #[serde(flatten)]
+    item: Item,
+    summary: String,
+}
+pub(super) async fn douban_detail(
+    State(state): State<AppState>,
+    Query(q): Query<DoubanDetailQuery>,
+    Extension(user): Extension<User>,
+) -> Result<Json<Detail>> {
+    let config = Provider::Douban.config(&state).await?;
+    let url = Url::parse(&format!(
+        "https://m.douban.com/rexxar/api/v2/{}/{}",
+        q.kind.as_str(),
+        q.id
+    ))
+    .expect("official subject URL");
+    let value =
+        provider_routes::data(&state, &user.username, DoubanData, &config, q.route, url).await?;
+    let title = text(&value["title"]);
+    if title.is_empty() {
+        return Err(super::invalid_response());
+    }
+    let image = [
+        &value["pic"]["large"],
+        &value["pic"]["normal"],
+        &value["cover_url"],
+    ]
+    .into_iter()
+    .map(link)
+    .find(|s| !s.is_empty())
+    .unwrap_or_default();
+    let summary = ["intro", "summary"]
+        .into_iter()
+        .map(|k| text(&value[k]))
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+    Ok(Json(Detail {
+        item: Item {
+            id: q.id.to_string(),
+            title,
+            image,
+            subtitle: text(&value["original_title"]),
+            url: format!("https://movie.douban.com/subject/{}/", q.id),
+            date: text(&value["year"]),
+            rating: text(&value["rating"]["value"]),
+            ..Default::default()
+        },
+        summary,
+    }))
+}
+pub(super) async fn bangumi_detail(
+    State(state): State<AppState>,
+    Query(q): Query<BangumiDetailQuery>,
+    Extension(user): Extension<User>,
+) -> Result<Json<Detail>> {
+    let config = Provider::Bangumi.config(&state).await?;
+    let url = Url::parse(&format!("https://api.bgm.tv/v0/subjects/{}", q.id))
+        .expect("official subject URL");
+    let value =
+        provider_routes::data(&state, &user.username, BangumiData, &config, q.route, url).await?;
+    let (title, subtitle) = bangumi_names(&value);
+    if title.is_empty() {
+        return Err(super::invalid_response());
+    }
+    let image = ["large", "common", "medium"]
+        .into_iter()
+        .map(|k| link(&value["images"][k]))
+        .find(|v| !v.is_empty())
+        .unwrap_or_default();
+    Ok(Json(Detail {
+        item: Item {
+            id: q.id.to_string(),
+            title,
+            subtitle,
+            image,
+            url: format!("https://bgm.tv/subject/{}", q.id),
+            date: text(&value["date"]),
+            rating: text(&value["rating"]["score"]),
+            ..Default::default()
+        },
+        summary: text(&value["summary"]),
+    }))
+}
+fn bangumi_names(value: &Value) -> (String, String) {
+    let local = text(&value["name_cn"]);
+    let original = text(&value["name"]);
+    if local.is_empty() || local == original {
+        (original, String::new())
+    } else {
+        (local, original)
+    }
+}
+
 pub(super) async fn drama_list(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -226,7 +349,7 @@ pub(super) async fn drama_search(
 }
 async fn dramas(state: &AppState, username: &str, q: Option<&str>, page: u32) -> Listings {
     let config = Provider::Shortdrama.config(state).await?;
-    let sources = drama_sources(&config, username);
+    let sources = drama_sources(state, &config, username).await?;
     if sources.is_empty() {
         return Err(Error::forbidden());
     }
@@ -256,7 +379,7 @@ async fn dramas(state: &AppState, username: &str, q: Option<&str>, page: u32) ->
 }
 async fn drama_source(
     state: &AppState,
-    source: DramaSource<'_>,
+    source: DramaSource,
     q: Option<&str>,
     page: u32,
 ) -> Result<Listing> {
@@ -304,7 +427,7 @@ async fn drama_source(
                 continue;
             }
             let query = form_urlencoded::Serializer::new(String::new())
-                .append_pair("source", source.key)
+                .append_pair("source", &source.key)
                 .append_pair("id", &id)
                 .finish();
             result.items.push(Item {
@@ -312,7 +435,7 @@ async fn drama_source(
                 title,
                 image: link(&v["vod_pic"]),
                 url: format!("/play?{query}"),
-                subtitle: source.name.into(),
+                subtitle: source.name.clone(),
                 date: text(&v["vod_time"]),
                 rating: text(&v["vod_score"]),
                 ..Item::default()

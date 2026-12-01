@@ -1,5 +1,5 @@
 use super::{
-    AppState, CacheKind, Duration, Failure, Json, Params, Query, Result, Source, Sources, State,
+    AppState, CacheKind, Duration, Failure, Json, Params, Query, Result, Sources, State,
     StatusCode, Value, cms, field, json, live,
 };
 use crate::account::User;
@@ -21,47 +21,29 @@ fn owner(user: &User, state: &AppState) -> Result<()> {
         Err(Failure(StatusCode::FORBIDDEN, "需要站长权限"))
     }
 }
-async fn configured(state: &AppState) -> Result<Vec<Source>> {
-    let value = state
-        .config()
-        .await
-        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "读取配置失败"))?;
-    Ok(Source::load(&value, &["SourceConfig", "api_site"], "api"))
-}
 pub(super) async fn weights(cfg: Sources) -> Json<Value> {
-    let weights = cfg
-        .sites
-        .iter()
-        .map(|s| (s.key.clone(), json!(s.weight)))
-        .collect::<serde_json::Map<_, _>>();
-    Json(json!({"weights":weights}))
+    Json(json!({"weights":super::plugins::weights(&cfg.sites)}))
 }
-pub(super) async fn sources(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-) -> Result<Json<Value>> {
+pub(super) async fn sources(cfg: Sources, Extension(user): Extension<User>) -> Result<Json<Value>> {
     admin(&user)?;
     Ok(Json(
-        json!({"sources":configured(&state).await?.into_iter().map(|s|json!({"key":s.key,"name":s.name,"disabled":s.disabled})).collect::<Vec<_>>()}),
+        json!({"sources":cfg.sites.iter().map(|s|json!({"key":s.key,"name":s.name,"disabled":s.disabled})).collect::<Vec<_>>()}),
     ))
 }
 pub(super) async fn probe(
     State(state): State<AppState>,
+    cfg: Sources,
     Extension(user): Extension<User>,
     Query(params): Query<Params>,
 ) -> Result<Json<Value>> {
     admin(&user)?;
     let q = field(&params, "q")?;
     let key = field(&params, "source")?;
-    let source = configured(&state)
-        .await?
-        .into_iter()
-        .find(|s| s.key == key)
-        .ok_or(Failure(StatusCode::NOT_FOUND, "未找到源"))?;
+    let source = cfg.site(key)?;
     let start = Instant::now();
     let data = cms::payload(
         &state,
-        &source,
+        source,
         Duration::ZERO,
         &[("ac", "videolist"), ("wd", q)],
     )
@@ -97,10 +79,9 @@ pub(super) async fn refresh(
     admin(&user)?;
     state
         .catalog
-        .cache
-        .lock()
+        .clear_kind(&state.db, Some(CacheKind::Live))
         .await
-        .clear(Some(CacheKind::Live));
+        .map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE, "清理缓存失败"))?;
     let tasks = cfg
         .lives
         .iter()
@@ -126,7 +107,7 @@ pub(super) async fn stats(
     Extension(user): Extension<User>,
 ) -> Result<Json<Value>> {
     owner(&user, &state)?;
-    let data = state.catalog.cache.lock().await.stats();
+    let data = state.catalog.stats().await;
     Ok(Json(json!({"success":true,"data":data})))
 }
 pub(super) async fn clear(
@@ -136,14 +117,21 @@ pub(super) async fn clear(
 ) -> Result<Json<Value>> {
     owner(&user, &state)?;
     let kind = field(&params, "type")?;
-    let mut cache = state.catalog.cache.lock().await;
-    let count = match kind {
-        "all" => cache.clear(None),
-        "search" => cache.clear(Some(CacheKind::Search)),
-        "live" => cache.clear(Some(CacheKind::Live)),
-        "vod" => cache.clear(Some(CacheKind::Vod)),
-        "expired" => cache.remove_expired(),
+    let group = match kind {
+        "all" | "expired" => None,
+        "search" => Some(CacheKind::Search),
+        "live" => Some(CacheKind::Live),
+        "vod" => Some(CacheKind::Vod),
         _ => return Err(Failure(StatusCode::BAD_REQUEST, "无效的缓存类型")),
+    };
+    let count = if kind == "expired" {
+        state.catalog.cache.lock().await.remove_expired()
+    } else {
+        state
+            .catalog
+            .clear_kind(&state.db, group)
+            .await
+            .map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE, "清理缓存失败"))?
     };
     Ok(Json(
         json!({"success":true,"data":{"clearedCount":count,"message":format!("已清理 {count} 个缓存项")}}),

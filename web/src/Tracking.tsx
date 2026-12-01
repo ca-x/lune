@@ -1,3 +1,5 @@
+import { useEnabledSourceKeys } from "./plugins";
+import { useProviderPoster } from "./useProviderPoster";
 import { useState } from "react";
 import { Bell, BellRing, CalendarDays, Clapperboard, Play } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -120,7 +122,7 @@ function Loading({ paused }: { paused: boolean }) {
   );
 }
 function Cover({ src }: { src?: string }) {
-  const url = safeMedia(src);
+  const url = useProviderPoster(safeMedia(src));
   const [failed, setFailed] = useState("");
   return (
     <span className="track-cover" aria-hidden="true">
@@ -139,6 +141,11 @@ function Cover({ src }: { src?: string }) {
     </span>
   );
 }
+function savedCover(key: string, record: Saved, allowed?: ReadonlySet<string>) {
+  const source = key.split("+", 1)[0];
+  if (allowed?.has(source) && allowed.has(record.cover_source || source))
+    return record.cover || record.poster;
+}
 function percentWatched(r: Saved) {
   return r.total_time && r.total_time > 0
     ? Math.max(
@@ -153,6 +160,7 @@ function newest(records: Collection) {
   );
 }
 export function ContinueWatching() {
+  const allowed = useEnabledSourceKeys("playback");
   const t = useText(),
     records = useApi<Collection>("/api/playrecords");
   if (records.isPending) return <Loading paused={records.isPaused} />;
@@ -163,7 +171,7 @@ export function ContinueWatching() {
       </Problem>
     );
   const recent = newest(records.data).find(
-    ([, r]) => percentWatched(r) !== 100,
+    ([key, r]) => allowed?.has(key.split("+")[0]) && percentWatched(r) !== 100,
   );
   if (!recent) return null;
   const [key, r] = recent,
@@ -173,7 +181,7 @@ export function ContinueWatching() {
       className="profile-continue"
       aria-labelledby="profile-continue-label"
     >
-      <Cover src={r.cover} />
+      <Cover src={savedCover(key, r, allowed)} />
       <div className="profile-continue-body">
         <h2 id="profile-continue-label">
           {t("继续观看", "Continue watching")}
@@ -406,6 +414,7 @@ function ReleasePicker() {
 }
 
 export function WatchHistory() {
+  const allowed = useEnabledSourceKeys("playback");
   const t = useText(),
     lang = useLang(),
     records = useApi<Collection>("/api/playrecords"),
@@ -450,17 +459,16 @@ export function WatchHistory() {
         <ul className="track-list track-history">
           {all.slice(current * size, (current + 1) * size).map(([key, r]) => {
             const followed = !!saved.data?.series[key];
+            const playable = allowed?.has(key.split("+")[0]);
             const percent = percentWatched(r);
             const label = followed
               ? t("停止追更", "Unfollow updates")
               : t("追踪新集", "Follow episodes");
             return (
               <li key={key}>
-                <Cover src={r.cover} />
+                <Cover src={savedCover(key, r, allowed)} />
                 <div className="track-info">
-                  <Link className="track-title" to={play(key)}>
-                    {r.title}
-                  </Link>
+                  {playable ? <Link className="track-title" to={play(key)}>{r.title}</Link> : <strong>{r.title}</strong>}
                   <small>
                     {[
                       r.source_name,
@@ -486,17 +494,17 @@ export function WatchHistory() {
                   )}
                 </div>
                 <div className="track-actions">
-                  <Link
+                  {playable && <Link
                     className="primary"
                     to={play(key)}
                     aria-label={`${t("继续观看", "Resume")} · ${r.title}`}
                   >
                     <Play size={15} fill="currentColor" aria-hidden />
                     {t("继续观看", "Resume")}
-                  </Link>
+                  </Link>}
                   <button
                     className="secondary"
-                    disabled={action.isPending || !saved.data}
+                    disabled={action.isPending || !saved.data || (!playable && !followed)}
                     aria-label={`${label} · ${r.title}`}
                     onClick={() =>
                       action.mutate({
@@ -558,6 +566,7 @@ export function WatchHistory() {
 }
 
 export default function Tracking() {
+  const allowed = useEnabledSourceKeys("playback");
   const t = useText(),
     lang = useLang(),
     saved = useTracking(),
@@ -615,7 +624,7 @@ export default function Tracking() {
               return (
                 <li key={key} className={n.read ? undefined : "track-unread"}>
                   <div className="track-info">
-                    {n.type === "episodes" ? (
+                    {n.type === "episodes" && allowed?.has(n.titleKey.split("+")[0]) ? (
                       <Link className="track-title" to={play(n.titleKey)}>
                         {n.title}
                       </Link>

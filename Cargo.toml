@@ -1,6 +1,6 @@
 [package]
 name = "lune"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Self-hosted video library with an embedded React client"
@@ -27,22 +27,30 @@ fast2s = "0.3"
 futures-util = "0.3"
 html-escape = "0.2"
 http-body = "1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
+tempfile = "3"
+tokio-util = "0.7"
 openidconnect = "4"
 mime_guess = "2"
 rand = "0.8"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip", "brotli"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "rustls-tls-native-roots", "gzip", "brotli"] }
 roxmltree = "0.21"
 rust-embed = { version = "8", features = ["debug-embed", "interpolate-folder-path"] }
 sea-orm = { version = "1.1", default-features = false, features = ["macros", "sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "with-json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "io-util", "process", "signal", "sync", "time"] }
 tower-http = { version = "0.6", features = ["compression-gzip", "compression-br", "trace", "set-header"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
+redis = { version = "1.7.0", default-features = false, features = ["connection-manager", "tokio-rustls-comp"] }
+rutis = "=0.25.2"
+percent-encoding = "2"
+smb = { version = "=0.12.1", default-features = false, features = ["async", "sign", "encrypt"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
@@ -50,3 +58,6 @@ tower = { version = "0.5", features = ["util"] }
 [profile.release]
 lto = "thin"
 strip = true
+
+[target."cfg(unix)".dependencies]
+rustix = { version = "1", features = ["fs"] }

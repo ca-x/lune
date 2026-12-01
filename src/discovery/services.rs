@@ -137,8 +137,7 @@ pub(super) async fn recommend(
             body["temperature"] = t.clamp(0., 2.).into();
         }
     }
-    let request = state
-        .http
+    let request = crate::integrations::client()?
         .post(endpoint(string(ai, "apiUrl"), "/chat/completions")?)
         .bearer_auth(string(ai, "apiKey"))
         .json(&body);

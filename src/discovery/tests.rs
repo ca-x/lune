@@ -9,7 +9,7 @@ use tower::ServiceExt;
 #[test]
 fn status_applies_flags_and_redacts_private_config() {
     let config = json!({"YouTubeConfig":{"enabled":true,"apiKey":"server-secret","enableDemo":true},"BilibiliConfig":{"enabled":false},"SiteConfig":{"TMDBApiKey":"server-secret","EnableTMDBActorSearch":false},"AIRecommendConfig":{"enabled":true,"apiKey":"server-secret","model":"m","apiUrl":"file:///private"},"NetDiskConfig":{"enabled":true,"pansouUrl":"http://private-host"},"api_site":{"drama":{"type":"shortdrama","disabled":true,"api":"https://private-host/api"}}});
-    let status = serde_json::to_value(settings::Providers::from_config(&config, "owner")).unwrap();
+    let status = serde_json::to_value(settings::Providers::from_config(&config, false)).unwrap();
     let entry = |id: &str| {
         status["providers"]
             .as_array()
@@ -119,6 +119,7 @@ async fn routes_gate_disabled_providers_and_reject_unknown_arguments() {
         owner: "owner".into(),
         catalog: Default::default(),
         rooms: Default::default(),
+        plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let app = routes().with_state(state.clone());
     for (path, status) in [
@@ -215,6 +216,7 @@ async fn configured_services_call_only_the_configured_operations() {
         owner: "owner".into(),
         catalog: Default::default(),
         rooms: Default::default(),
+        plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let app = routes()
         .with_state(state.clone())
@@ -268,18 +270,30 @@ async fn configured_services_call_only_the_configured_operations() {
     task.abort();
 }
 
-#[test]
-fn drama_sources_follow_the_viewers_catalog_permissions() {
+#[tokio::test]
+async fn drama_sources_follow_the_viewers_catalog_permissions() {
     let cfg = json!({"UserConfig":{"Users":[{"username":"tagged","tags":["family"]},{"username":"override","tags":["family"],"enabledApis":["other"]}],"Tags":[{"name":"family","enabledApis":["family"]}]},"api_site":{"family":{"type":"shortdrama","api":"https://a.test/"},"other":{"type":"shortdrama","api":"https://b.test/"},"hidden":{"type":"shortdrama","disabled":true,"api":"https://c.test/"}}});
-    let keys = |username| {
-        settings::drama_sources(&cfg, username)
+    let state = AppState {
+        db: crate::storage::connect("sqlite::memory:").await.unwrap(),
+        plugins: crate::plugins::Runtime::start().await.unwrap(),
+        http: reqwest::Client::new(),
+        owner: "owner".into(),
+        catalog: Default::default(),
+        rooms: Default::default(),
+    };
+    for (user, expected) in [
+        ("tagged", vec!["family"]),
+        ("override", vec!["other"]),
+        ("new user", vec!["family", "other"]),
+    ] {
+        let keys: Vec<_> = settings::drama_sources(&state, &cfg, user)
+            .await
+            .unwrap()
             .into_iter()
             .map(|s| s.key)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(keys("tagged"), ["family"]);
-    assert_eq!(keys("override"), ["other"]);
-    assert_eq!(keys("new user"), ["family", "other"]);
+            .collect();
+        assert_eq!(keys, expected);
+    }
 }
 
 #[test]

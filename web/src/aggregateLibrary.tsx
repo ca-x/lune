@@ -1,0 +1,217 @@
+import { useState } from "react";
+import { useQueries } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import {
+  api,
+  client,
+  query,
+  type Film,
+  type Listing,
+  type Session,
+  type Source,
+} from "./api";
+import { Button, Poster } from "./ui";
+import { useText } from "./preferences";
+
+// Keep browsing a long subscription from filling the browser's request queue.
+function requestPool() {
+  const waiting: Array<() => void> = [];
+  let available = 6;
+  return async function run<T>(
+    signal: AbortSignal,
+    fetchPage: () => Promise<T>,
+  ) {
+    if (available) available--;
+    else await new Promise<void>((resume) => waiting.push(resume));
+    try {
+      signal.throwIfAborted();
+      return await fetchPage();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else available++;
+    }
+  };
+}
+
+export function useCatalogPages(
+  sources: Source[],
+  page: number,
+  category: string,
+  term: string,
+  search = false,
+) {
+  const [run] = useState(requestPool);
+  const user = client.getQueryData<Session>(["/api/session"])?.username;
+  const pages = useQueries({
+    queries: sources.map((s) => {
+      const url = search
+        ? query("/api/search", { q: term, source: s.key })
+        : query(
+            term ? "/api/source-browser/search" : "/api/source-browser/list",
+            {
+              source: s.key,
+              page,
+              ...(term ? { q: term } : { type_id: category }),
+            },
+          );
+      return {
+        queryKey: ["catalog-page", user, url],
+        retry: false,
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          run(signal, async () => {
+            if (search) {
+              const body = await api<{ results: Film[] }>(url, { signal });
+              return { films: body.results, pageCount: 1 };
+            }
+            const { items, meta } = await api<Listing>(url, { signal });
+            return {
+              films:
+                page > meta.pagecount && page > 1
+                  ? []
+                  : items.map((film) => ({
+                      ...film,
+                      source: s.key,
+                      source_name: s.name,
+                    })),
+              pageCount: meta.pagecount,
+            };
+          }),
+      };
+    }),
+  });
+  const completed = pages
+    .filter((p) => p.data)
+    .sort((a, b) => a.dataUpdatedAt - b.dataUpdatedAt);
+  const failures = pages.filter((p) => p.isError);
+  return {
+    films: completed.flatMap((p) => p.data!.films),
+    pageCount: completed.reduce(
+      (max, p) => Math.max(max, p.data!.pageCount),
+      1,
+    ),
+    done: pages.filter((p) => !p.isFetching && !p.isPending).length,
+    total: pages.length,
+    pending: pages.some((p) => p.isFetching || p.isPending),
+    failures: failures.length,
+    retry: () => {
+      for (const item of failures) void item.refetch();
+    },
+  };
+}
+
+type Candidate = Pick<Film, "id" | "title" | "source" | "source_name" | "year">;
+export type TitleGroup = Film & { candidates: Candidate[] };
+const releaseYear = (film: Film) => film.year?.match(/\d{4}/u)?.[0];
+export function titleLink(film: Film) {
+  return query("/play", { title: film.title.trim(), year: releaseYear(film) });
+}
+export function groupTitles(films: Film[]): TitleGroup[] {
+  const groups = new Map<string, TitleGroup>();
+  for (const f of films) {
+    const year = releaseYear(f);
+    const title = f.title
+      .normalize("NFKC")
+      .trim()
+      .replace(/\s+/gu, " ")
+      .toLowerCase();
+    const key = JSON.stringify([title, year]);
+    const candidate = {
+      source: f.source,
+      id: f.id,
+      source_name: f.source_name,
+      title: f.title,
+      year,
+    };
+    const group = groups.get(key);
+    if (group) {
+      if (!group.candidates.some((c) => c.source === f.source && c.id === f.id))
+        group.candidates.push(candidate);
+      if (!group.poster && f.poster) {
+        group.poster = f.poster;
+        group.poster_source = f.poster_source || f.source;
+      }
+    } else groups.set(key, { ...f, year, candidates: [candidate] });
+  }
+  return Array.from(groups.values());
+}
+export function AggregateGrid({
+  films,
+  searchFrom,
+  initialLimit = 48,
+}: {
+  films: TitleGroup[];
+  searchFrom?: string;
+  initialLimit?: number;
+}) {
+  const [limit, setLimit] = useState(48),
+    t = useText();
+  const visible = Math.max(initialLimit, limit);
+  return (
+    <>
+      <div className="poster-grid">
+        {films.slice(0, visible).map((film) => {
+          const count = new Set(film.candidates.map((c) => c.source)).size;
+          return (
+            <Link
+              className="film-card"
+              key={titleLink(film)}
+              to={titleLink(film)}
+              state={{
+                candidates: film.candidates,
+                searchFrom,
+                autoplay: true,
+              }}
+            >
+              <Poster film={film} />
+              <strong>{film.title}</strong>
+              <small>
+                {[
+                  film.year,
+                  film.remarks || film.type_name,
+                  count === 1
+                    ? film.source_name
+                    : t(`${count} 个片源`, `${count} sources`),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </small>
+            </Link>
+          );
+        })}
+      </div>
+      {films.length > visible && (
+        <div className="pagination">
+          <Button className="secondary" onPress={() => setLimit(visible + 48)}>
+            {t("显示更多", "Show more")} ({Math.min(48, films.length - visible)}
+            )
+          </Button>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function SourceNotice({
+  failures,
+  retry,
+}: {
+  failures: number;
+  retry: () => void;
+}) {
+  const t = useText();
+  if (!failures) return null;
+  return (
+    <div className="search-status aggregate-notice">
+      <span role="status">
+        {t(
+          `${failures} 个片源暂时不可用`,
+          `${failures} ${failures === 1 ? "source" : "sources"} unavailable`,
+        )}
+      </span>
+      <button className="text-action" onClick={retry}>
+        {t("重试", "Retry")}
+      </button>
+    </div>
+  );
+}

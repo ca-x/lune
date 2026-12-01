@@ -1,0 +1,286 @@
+//! Native Rutis services are shared. Their configured sources and opt-outs are resolved per viewer.
+pub(crate) mod preferences;
+mod smart;
+
+use std::{collections::HashSet, sync::Arc};
+
+use axum::{
+    Extension, Json, Router,
+    extract::{Query, State},
+    http::{HeaderMap, StatusCode},
+    routing::get,
+};
+use rutis::{Ctx, Plugin, host::CtxHost};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    AppState, Error, account::User, catalog, discovery::Acceleration, integrations::EmbyProviders,
+};
+use smart::SmartSource;
+
+struct Builtin<T>(&'static str, T);
+
+impl<T: Clone + Send + Sync + 'static> Plugin for Builtin<T> {
+    type Deps = ();
+
+    fn name(&self) -> &str {
+        self.0
+    }
+
+    async fn apply(&self, ctx: &Ctx, (): ()) -> rutis::Result {
+        ctx.provide(self.1.clone())?;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Runtime {
+    ctx: Ctx,
+    fixed: Arc<[Entry]>,
+}
+
+impl Runtime {
+    pub(crate) async fn start() -> anyhow::Result<Self> {
+        let ctx = Ctx::root_with(tokio::runtime::Handle::current());
+        let mut fixed = Vec::new();
+        async fn mount<T: Clone + Send + Sync + 'static>(
+            ctx: &Ctx,
+            id: &'static str,
+            provider: T,
+        ) -> anyhow::Result<()> {
+            ctx.plugin(Builtin(id, provider)).await?;
+            Ok(())
+        }
+        // Assemble the catalog and resolve every required fiber before serving traffic.
+        let assembled = async {
+            mount(&ctx, "cms", catalog::CmsProviders).await?;
+            mount(&ctx, "iptv", catalog::IptvProviders).await?;
+            mount(&ctx, "emby", EmbyProviders).await?;
+            mount(&ctx, "downloads", crate::downloads::Downloads::default()).await?;
+            ctx.plugin(crate::qbittorrent::QBittorrent).await?;
+            macro_rules! fixed_service {
+                ($id:literal, $kind:ident, $service:expr) => {{
+                    mount(&ctx, $id, $service).await?;
+                    fixed.push(Entry::new($id.to_owned(), Kind::$kind, None));
+                }};
+            }
+            fixed_service!("nas-library", Playback, crate::nas::NasLibrary::default());
+            fixed_service!(
+                "magnet-player",
+                Playback,
+                crate::magnet::MagnetPlayer::default()
+            );
+            fixed_service!(
+                "resource-search",
+                Tool,
+                crate::resource_search::ResourceSearch::default()
+            );
+            fixed_service!(
+                "remote-backup",
+                Tool,
+                crate::account::remote_backup::RemoteBackup::default()
+            );
+            fixed_service!("douban-catalog", Metadata, crate::discovery::DoubanCatalog);
+            fixed_service!("douban-data", Metadata, Acceleration::<0>);
+            fixed_service!("douban-image", Metadata, Acceleration::<1>);
+            fixed_service!("bangumi-data", Metadata, Acceleration::<2>);
+            fixed_service!("bangumi-image", Metadata, Acceleration::<3>);
+            fixed_service!("smart-source", Tool, SmartSource::default());
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(err) = assembled {
+            ctx.shutdown().await?;
+            return Err(err);
+        }
+        Ok(Self {
+            ctx,
+            fixed: fixed.into(),
+        })
+    }
+
+    pub(crate) fn service<T: Send + Sync + 'static>(&self) -> Result<Arc<T>, Error> {
+        self.ctx
+            .get::<T>()
+            .ok_or_else(|| Error(StatusCode::SERVICE_UNAVAILABLE, "Plugin unavailable".into()))
+    }
+
+    pub(crate) async fn shutdown(&self) -> anyhow::Result<()> {
+        if let Some(player) = self.ctx.get::<crate::magnet::MagnetPlayer>() {
+            player.shutdown().await;
+        }
+        self.ctx.shutdown().await?;
+        Ok(())
+    }
+
+    fn entries(&self, config: &Value, user: &User) -> Result<Vec<Entry>, Error> {
+        let mut entries = catalog::plugin_entries(self, config, &user.username)?;
+        entries.extend(self.service::<EmbyProviders>()?.entries(config));
+        entries.extend(self.service::<crate::downloads::Downloads>()?.plugins());
+        let douban = self.service::<crate::discovery::DoubanCatalog>()?;
+        entries.extend(
+            self.fixed
+                .iter()
+                .filter(|e| e.id != "douban-catalog" || douban.configured(config))
+                .filter(|e| e.id != "remote-backup" || user.role == "owner")
+                .cloned(),
+        );
+        let mut seen = HashSet::new();
+        entries.retain(|entry| seen.insert(entry.id.clone()));
+        Ok(entries)
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Kind {
+    Playback,
+    Metadata,
+    Iptv,
+    Tool,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct Entry {
+    id: String,
+    kind: Kind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    enabled: bool,
+}
+
+impl Entry {
+    pub(crate) fn tool(id: &str, name: &str) -> Self {
+        Self::new(id.to_owned(), Kind::Tool, Some(name.to_owned()))
+    }
+
+    fn new(id: String, kind: Kind, name: Option<String>) -> Self {
+        Self {
+            id,
+            kind,
+            name,
+            enabled: true,
+        }
+    }
+
+    pub(crate) fn cms(key: &str, name: &str) -> Self {
+        Self::new(format!("cms:{key}"), Kind::Playback, Some(name.to_owned()))
+    }
+
+    pub(crate) fn iptv(key: &str, name: &str) -> Self {
+        Self::new(format!("iptv:{key}"), Kind::Iptv, Some(name.to_owned()))
+    }
+
+    pub(crate) fn emby(key: &str, name: &str) -> Self {
+        Self::new(format!("emby:{key}"), Kind::Playback, Some(name.to_owned()))
+    }
+}
+
+pub(crate) async fn disabled(state: &AppState, username: &str) -> Result<HashSet<String>, Error> {
+    Ok(preferences::disabled(&state.db, username).await?)
+}
+
+pub(crate) async fn enabled(state: &AppState, username: &str, id: &str) -> Result<bool, Error> {
+    Ok(preferences::enabled(&state.db, username, id).await?)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewerCheck {
+    expected_user: Option<String>,
+}
+impl ViewerCheck {
+    fn verify(&self, viewer: &User) -> Result<(), Error> {
+        if self
+            .expected_user
+            .as_ref()
+            .is_some_and(|name| name != &viewer.username)
+        {
+            Err(Error(StatusCode::CONFLICT, "Active account changed".into()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+async fn list(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(check): Query<ViewerCheck>,
+) -> Result<Json<Value>, Error> {
+    check.verify(&user)?;
+    let (config, exceptions) = tokio::try_join!(state.config(), async {
+        Ok(preferences::exceptions(&state.db, &user.username).await?)
+    })?;
+    let mut entries = state.plugins.entries(&config, &user)?;
+    for entry in &mut entries {
+        entry.enabled = preferences::default_enabled(&entry.id) != exceptions.contains(&entry.id);
+    }
+    Ok(Json(json!({"plugins": entries})))
+}
+
+#[derive(Deserialize, Serialize)]
+struct Choice {
+    id: String,
+    enabled: bool,
+}
+
+async fn update(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(check): Query<ViewerCheck>,
+    headers: HeaderMap,
+    Json(choice): Json<Choice>,
+) -> Result<Json<Choice>, Error> {
+    check.verify(&user)?;
+    let config = state.config().await?;
+    if !state
+        .plugins
+        .entries(&config, &user)?
+        .iter()
+        .any(|e| e.id == choice.id)
+    {
+        return Err(Error(StatusCode::NOT_FOUND, "Plugin unavailable".into()));
+    }
+    let db = state.db.clone();
+    let username = user.username;
+    let owner = username.clone();
+    let id = choice.id.clone();
+    let enabled = choice.enabled;
+    let persist =
+        async move { preferences::set_enabled(&db, &owner, &id, enabled, &headers).await };
+    if choice.id == "magnet-player" {
+        state
+            .plugins
+            .service::<crate::magnet::MagnetPlayer>()?
+            .change_preference(username, enabled, persist)
+            .await?;
+    } else {
+        persist.await?;
+    }
+    Ok(Json(choice))
+}
+
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/plugins", get(list).put(update))
+        .merge(smart::routes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn server_shutdown_releases_the_native_services() {
+        let runtime = Runtime::start().await.unwrap();
+        assert!(runtime.service::<catalog::CmsProviders>().is_ok());
+        assert!(runtime.service::<Acceleration<3>>().is_ok());
+        assert!(runtime.service::<SmartSource>().is_ok());
+        runtime.shutdown().await.unwrap();
+        assert!(runtime.service::<catalog::CmsProviders>().is_err());
+        assert!(runtime.service::<Acceleration<3>>().is_err());
+        assert!(runtime.service::<SmartSource>().is_err());
+    }
+}

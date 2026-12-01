@@ -4,8 +4,11 @@ import { Button, TextInput, Problem } from "./ui";
 import { useText } from "./preferences";
 import { client, message } from "./api";
 import IdentityDialog from "./IdentityDialog";
+import RemoteBackups from "./RemoteBackups";
+import { usePluginEnabled } from "./plugins";
 
 export default function Backup() {
+  const remote = usePluginEnabled("remote-backup");
   const t = useText();
   const [restore, setRestore] = useState(false),
     [busy, setBusy] = useState(false);
@@ -117,6 +120,7 @@ export default function Backup() {
           {t("选择备份文件", "Choose a backup")}
         </Button>
       </section>
+      {remote === true && <RemoteBackups />}
       {restore && (
         <IdentityDialog
           title={t("恢复备份", "Restore a backup")}

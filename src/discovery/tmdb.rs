@@ -38,15 +38,14 @@ pub(super) struct CalendarQuery {
     date_from: String,
     date_to: String,
 }
-fn request(state: &AppState, site: &Value, path: &str) -> RequestBuilder {
+fn request(site: &Value, path: &str) -> Result<RequestBuilder> {
     let lang = site["TMDBLanguage"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("zh-CN");
-    state
-        .http
+    Ok(crate::integrations::client()?
         .get(format!("https://api.themoviedb.org/3/{path}"))
-        .query(&[("api_key", string(site, "TMDBApiKey")), ("language", lang)])
+        .query(&[("api_key", string(site, "TMDBApiKey")), ("language", lang)]))
 }
 fn item(v: &Value, media: Media) -> Option<Item> {
     let id = v["id"].as_u64()?.to_string();
@@ -85,11 +84,9 @@ pub(super) async fn actor(
     }
     let page = page(params.page)?;
     let name = input(&params.actor, 120)?;
-    let data = json(
-        request(&state, site, "search/person")
-            .query(&[("query", name), ("include_adult", "false")]),
-    )
-    .await?;
+    let data =
+        json(request(site, "search/person")?.query(&[("query", name), ("include_adult", "false")]))
+            .await?;
     let people = rows(&data, "/results")?;
     let person = people
         .iter()
@@ -100,7 +97,7 @@ pub(super) async fn actor(
     };
     let id = person["id"].as_u64().ok_or_else(invalid_response)?;
     let path = format!("person/{id}/{}_credits", params.kind.as_str());
-    let data = json(request(&state, site, &path)).await?;
+    let data = json(request(site, &path)?).await?;
     let mut seen = HashSet::new();
     let mut items: Vec<_> = rows(&data, "/cast")?
         .iter()
@@ -136,7 +133,7 @@ pub(super) async fn releases(
         Media::Movie => "movie/upcoming",
         Media::Tv => "tv/on_the_air",
     };
-    release_page(request(&state, &cfg["SiteConfig"], path), params.kind, page).await
+    release_page(request(&cfg["SiteConfig"], path)?, params.kind, page).await
 }
 pub(super) async fn calendar(
     State(state): State<AppState>,
@@ -152,10 +149,9 @@ pub(super) async fn calendar(
         Media::Tv => "first_air_date",
     };
     let request = request(
-        &state,
         &cfg["SiteConfig"],
         &format!("discover/{}", params.kind.as_str()),
-    )
+    )?
     .query(&[
         (format!("{field}.gte"), params.date_from),
         (format!("{field}.lte"), params.date_to),

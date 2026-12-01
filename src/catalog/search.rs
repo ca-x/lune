@@ -104,6 +104,21 @@ pub(super) async fn search(
         return Ok(Json(json!({"results":[]})));
     };
     let terms = cms::variants(q);
+    if let Some(key) = query.get("source").filter(|key| !key.is_empty()) {
+        let site = cfg.site(key)?;
+        let rows = from_site(
+            &state,
+            site,
+            &terms,
+            cfg.ttl,
+            cfg.pages,
+            cfg.include_filtered,
+        )
+        .await?;
+        return Ok(Json(
+            json!({"results": rows, "failures": 0, "failedSources": []}),
+        ));
+    }
     let requests = cfg
         .sites
         .iter()

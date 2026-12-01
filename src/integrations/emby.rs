@@ -1,5 +1,7 @@
+use std::collections::HashSet;
+
 use axum::{
-    Json,
+    Extension, Json,
     body::Body,
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
@@ -11,7 +13,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::{Result, client, fetch_json, http_url, identifier, upstream_error};
-use crate::{AppState, Error};
+use crate::{AppState, Error, account::User, plugins};
 
 struct Server<'a> {
     id: &'a str,
@@ -48,14 +50,17 @@ impl<'a> Server<'a> {
             key,
         })
     }
-    fn request(&self, method: Method, path: &[&str]) -> Result<RequestBuilder> {
+    fn endpoint(&self, path: &[&str]) -> Result<Url> {
         let mut url = self.url.clone();
         url.path_segments_mut()
             .map_err(|_| upstream_error())?
             .pop_if_empty()
             .extend(path);
+        Ok(url)
+    }
+    fn request(&self, method: Method, path: &[&str]) -> Result<RequestBuilder> {
         Ok(client()?
-            .request(method, url)
+            .request(method, self.endpoint(path)?)
             .header("X-Emby-Token", &self.key))
     }
     fn user_get(&self, tail: &[&str]) -> Result<RequestBuilder> {
@@ -77,15 +82,135 @@ impl<'a> Server<'a> {
     }
 }
 
-fn servers(config: &Value) -> impl Iterator<Item = Server<'_>> {
-    config["emby"]["sources"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Server::from_config)
+// Normal settings reads use a marker inside the token field. An explicit string is
+// a new token. Restore the marker only for the saved server, base path and user.
+fn sources_array(config: &Value) -> &[Value] {
+    config
+        .pointer("/emby/sources")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
 }
-fn server<'a>(config: &'a Value, source: &str) -> Result<Server<'a>> {
-    servers(config)
+pub(crate) fn mask_emby_keys(config: &mut Value) {
+    if let Some(rows) = config
+        .pointer_mut("/emby/sources")
+        .and_then(Value::as_array_mut)
+    {
+        for (slot, row) in rows.iter_mut().enumerate() {
+            if row["api_key"].as_str().is_some_and(|s| !s.is_empty()) {
+                row["api_key"] = json!({"stored":true, "slot":slot});
+            }
+        }
+    }
+}
+fn restore_key(row: &mut Value, saved: &Value) -> Result<()> {
+    if row["api_key"]["stored"] == true {
+        let rows = sources_array(saved);
+        let same = |s: &Value| {
+            s["id"] == row["id"] && s["url"] == row["url"] && s["user_id"] == row["user_id"]
+        };
+        let key = row["api_key"]["slot"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .and_then(|slot| rows.get(slot))
+            .filter(|s| same(s))
+            .or_else(|| rows.iter().find(|s| same(s)))
+            .and_then(|s| s["api_key"].as_str())
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| Error::bad("Enter an API token for this Emby server and user"))?;
+        row["api_key"] = Value::String(key.to_owned());
+    }
+    Ok(())
+}
+pub(crate) fn restore_emby_keys(config: &mut Value, saved: &Value) -> Result<()> {
+    if let Some(rows) = config
+        .pointer_mut("/emby/sources")
+        .and_then(Value::as_array_mut)
+    {
+        for row in rows {
+            restore_key(row, saved)?;
+        }
+    }
+    Ok(())
+}
+pub(super) async fn test_draft(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(mut draft): Json<Value>,
+) -> Result<Json<Value>> {
+    if user.username != state.owner {
+        return Err(Error::forbidden());
+    }
+    if !draft.is_object() {
+        return Err(Error::bad("Invalid Emby connection"));
+    }
+    restore_key(&mut draft, &state.config().await?)?;
+    draft["disabled"] = false.into();
+    let server = Server::from_config(&draft).ok_or_else(|| {
+        Error::bad("Enter the Emby server address, source ID, user ID and API token")
+    })?;
+    let response = server
+        .user_get(&["Views"])?
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|_| {
+            Error(
+                StatusCode::BAD_GATEWAY,
+                "Cannot reach the Emby server".into(),
+            )
+        })?;
+    if matches!(
+        response.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ) {
+        return Err(Error(
+            StatusCode::BAD_GATEWAY,
+            "Emby rejected the API token or user ID".into(),
+        ));
+    }
+    let views = super::read_json_response(response).await?;
+    if !views["Items"].is_array() {
+        return Err(upstream_error());
+    }
+    let anonymous = client()?.get(server.endpoint(&["Users", server.user, "Views"])?);
+    let authenticated = super::checks::requires_credentials(anonymous).await;
+    Ok(Json(json!({"ok":true,"authenticated":authenticated})))
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct EmbyProviders;
+
+impl EmbyProviders {
+    fn servers<'a>(&self, config: &'a Value) -> impl Iterator<Item = Server<'a>> + use<'a> {
+        let mut seen = HashSet::new();
+        config["emby"]["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Server::from_config)
+            .filter(move |server| seen.insert(server.id))
+    }
+
+    pub(crate) fn entries(&self, config: &Value) -> Vec<plugins::Entry> {
+        self.servers(config)
+            .map(|server| plugins::Entry::emby(server.id, server.name))
+            .collect()
+    }
+}
+
+async fn server<'a>(
+    state: &AppState,
+    user: &User,
+    config: &'a Value,
+    source: &str,
+) -> Result<Server<'a>> {
+    let providers = state.plugins.service::<EmbyProviders>()?;
+    if !plugins::enabled(state, &user.username, &format!("emby:{source}")).await? {
+        return Err(Error::forbidden());
+    }
+    providers
+        .servers(config)
         .find(|s| s.id == source)
         .ok_or_else(Error::forbidden)
 }
@@ -97,10 +222,17 @@ fn check_id(id: &str) -> Result<()> {
     }
 }
 
-pub(super) async fn sources(State(state): State<AppState>) -> Result<Json<Value>> {
+pub(super) async fn sources(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<Json<Value>> {
     let config = state.config().await?;
+    let disabled = plugins::disabled(&state, &user.username).await?;
+    let providers = state.plugins.service::<EmbyProviders>()?;
     Ok(Json(json!(
-        servers(&config)
+        providers
+            .servers(&config)
+            .filter(|s| !disabled.contains(&format!("emby:{}", s.id)))
             .map(|s| json!({"id":s.id,"name":s.name}))
             .collect::<Vec<_>>()
     )))
@@ -144,10 +276,12 @@ fn page(value: &Value) -> Result<Json<Value>> {
 
 pub(super) async fn views(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path(source): Path<String>,
 ) -> Result<Json<Value>> {
     let config = state.config().await?;
-    page(&fetch_json(server(&config, &source)?.user_get(&["Views"])?).await?)
+    let srv = server(&state, &user, &config, &source).await?;
+    page(&fetch_json(srv.user_get(&["Views"])?).await?)
 }
 
 #[derive(Default, Deserialize)]
@@ -160,12 +294,13 @@ pub(super) struct Browse {
 
 async fn browse(
     state: &AppState,
+    user: &User,
     source: &str,
     query: Browse,
     search: Option<&str>,
 ) -> Result<Json<Value>> {
     let config = state.config().await?;
-    let srv = server(&config, source)?;
+    let srv = server(state, user, &config, source).await?;
     let mut request = srv.user_get(&["Items"])?.query(&[
         ("StartIndex", query.start.unwrap_or(0)),
         ("Limit", query.limit.unwrap_or(30).clamp(1, 100)),
@@ -190,13 +325,15 @@ async fn browse(
 }
 pub(super) async fn list(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path(source): Path<String>,
     Query(query): Query<Browse>,
 ) -> Result<Json<Value>> {
-    browse(&state, &source, query, None).await
+    browse(&state, &user, &source, query, None).await
 }
 pub(super) async fn search(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path(source): Path<String>,
     Query(mut query): Query<Browse>,
 ) -> Result<Json<Value>> {
@@ -205,15 +342,19 @@ pub(super) async fn search(
     if term.is_empty() || term.chars().count() > 200 {
         return Err(Error::bad("Enter a search term of up to 200 characters"));
     }
-    browse(&state, &source, query, Some(term)).await
+    browse(&state, &user, &source, query, Some(term)).await
 }
 
 pub(super) async fn detail(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path((source, id)): Path<(String, String)>,
 ) -> Result<Json<Value>> {
     let config = state.config().await?;
-    let item = server(&config, &source)?.item(&id).await?;
+    let item = server(&state, &user, &config, &source)
+        .await?
+        .item(&id)
+        .await?;
     let mut info = summary(&item).ok_or_else(upstream_error)?;
     info["overview"] = json!(item["Overview"].as_str());
     info["genres"] = json!(
@@ -250,11 +391,15 @@ fn audio_tracks(item: &Value) -> Vec<Value> {
 }
 pub(super) async fn audio(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path((source, id)): Path<(String, String)>,
 ) -> Result<Json<Value>> {
     let config = state.config().await?;
     Ok(Json(json!(audio_tracks(
-        &server(&config, &source)?.item(&id).await?
+        &server(&state, &user, &config, &source)
+            .await?
+            .item(&id)
+            .await?
     ))))
 }
 
@@ -265,13 +410,14 @@ pub(super) struct Playback {
 
 pub(super) async fn stream(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path((source, id)): Path<(String, String)>,
     Query(query): Query<Playback>,
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response> {
     let config = state.config().await?;
-    let srv = server(&config, &source)?;
+    let srv = server(&state, &user, &config, &source).await?;
     let item = srv.item(&id).await?;
     let family = match item["MediaType"].as_str().or(item["Type"].as_str()) {
         Some("Audio") => "Audio",

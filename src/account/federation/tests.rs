@@ -31,6 +31,7 @@ async fn state(cfg: &Value) -> AppState {
         http: Default::default(),
         catalog: Default::default(),
         rooms: Default::default(),
+        plugins: crate::plugins::Runtime::start().await.unwrap(),
     }
 }
 fn no_oidc() -> oidc::Transport {
@@ -549,4 +550,277 @@ fn expired_state_cannot_be_consumed() {
         .unwrap()
         .insert("old".into(), (Instant::now() - Duration::from_secs(1), ()));
     assert!(store.take("old").is_err());
+}
+
+#[tokio::test]
+async fn provider_session_can_set_a_local_secret_once_and_keep_its_binding() {
+    let state = state(&json!({})).await;
+    let id = ["oidc", ISSUER, "profile-fixture"];
+    let first = identity::sign_in(&state, id, |_| Ok(true)).await.unwrap();
+    let app = crate::app(state.clone());
+    let auth = [("cookie", cookie(&first))];
+    let path = "/api/user/profile";
+    let change = "/api/change-password";
+    let profile = json_body(call(&app, path, &auth, None).await).await;
+    assert_eq!(profile["canSetPassword"], true);
+    let name = profile["username"].as_str().unwrap();
+    // Previously issued cookies still work, but do not carry proof of provider authentication.
+    let old = format!(
+        "user_auth={}",
+        account::issue(&state.db, name).await.unwrap()
+    );
+    let legacy = [("cookie", old.as_str())];
+    assert_eq!(
+        json_body(call(&app, path, &legacy, None).await).await["reconnectProvider"],
+        true
+    );
+    let local_secret = random();
+    let first_change = json!({"newPassword":local_secret});
+    assert_eq!(
+        call(&app, change, &legacy, Some(first_change.clone()))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    // Two concurrent first-set requests cannot both receive a successful acknowledgement.
+    let (left, right) = tokio::join!(
+        call(&app, change, &auth, Some(first_change.clone())),
+        call(&app, change, &auth, Some(first_change.clone()))
+    );
+    assert_eq!(
+        usize::from(left.status().is_success()) + usize::from(right.status().is_success()),
+        1
+    );
+    assert_eq!(
+        call(&app, path, &auth, None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let login = call(
+        &app,
+        "/api/login",
+        &[],
+        Some(json!({"username":name,"password":local_secret})),
+    )
+    .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let again = identity::sign_in(&state, id, |_| Ok(false)).await.unwrap();
+    let fresh = [("cookie", cookie(&again))];
+    let profile = json_body(call(&app, path, &fresh, None).await).await;
+    assert_eq!(profile["canSetPassword"], false);
+    assert_eq!(profile["username"], name);
+    assert_eq!(
+        call(&app, change, &fresh, Some(first_change))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(
+            &app,
+            change,
+            &fresh,
+            Some(json!({"currentPassword":local_secret,"newPassword":random()}))
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, path, &[("cookie", cookie(&login))], None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn fresh_default_owner_bootstrap_is_single_use_and_never_reopens_on_upgrade() {
+    let cfg = json!({"OIDCAuthConfig":{"issuer":ISSUER,"enabled":true,"clientId":"lune","enableRegistration":true}});
+    let mut fresh = state(&cfg).await;
+    fresh.owner = "admin".into();
+    let recovery = random();
+    account::initialize(&fresh, &recovery).await.unwrap();
+    account::initialize(&fresh, &recovery).await.unwrap();
+    let (a, b) = tokio::join!(
+        identity::sign_in(&fresh, ["oidc", ISSUER, "alpha"], |_| Ok(true)),
+        identity::sign_in(&fresh, ["oidc", ISSUER, "beta"], |_| Ok(true))
+    );
+    let mut roles = Vec::new();
+    for response in [a.unwrap(), b.unwrap()] {
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, cookie(&response).parse().unwrap());
+        let u = account::authenticate(&fresh, &h).await.unwrap();
+        assert_ne!(u.username, "admin");
+        roles.push(u.role);
+    }
+    roles.sort();
+    assert_eq!(roles, ["admin", "user"]);
+    let mut upgraded = state(&cfg).await;
+    upgraded.owner = "admin".into();
+    account::create(
+        &upgraded.db,
+        "admin",
+        account::hash_secret(recovery.clone()).await.unwrap(),
+    )
+    .await
+    .unwrap();
+    account::initialize(&upgraded, &recovery).await.unwrap();
+    let r = identity::sign_in(&upgraded, ["oidc", ISSUER, "admin"], |_| Ok(true))
+        .await
+        .unwrap();
+    let mut h = HeaderMap::new();
+    h.insert(header::COOKIE, cookie(&r).parse().unwrap());
+    assert_eq!(
+        account::authenticate(&upgraded, &h).await.unwrap().role,
+        "user"
+    );
+}
+
+#[test]
+fn backup_rejects_ambiguous_or_owner_bindings_and_keeps_local_recovery() {
+    use storage::entities::entry;
+    let value = json!(["oidc", ISSUER, "1234"]);
+    let id = identity::identifier(&value);
+    let legacy = entry::Model {
+        username: id.clone(),
+        kind: identity::KIND.into(),
+        key: "subject".into(),
+        value: value.clone(),
+    };
+    let explicit = entry::Model {
+        username: "local".into(),
+        key: id.clone(),
+        ..legacy.clone()
+    };
+    let local = entry::Model {
+        key: account::credentials::LOCAL.into(),
+        value: true.into(),
+        ..legacy.clone()
+    };
+    assert!(validate_backup(&[legacy.clone(), local], "old_owner", "new_owner").is_ok());
+    assert!(validate_backup(std::slice::from_ref(&explicit), "old_owner", "new_owner").is_ok());
+    assert!(validate_backup(&[legacy, explicit.clone()], "old_owner", "new_owner").is_err());
+    for name in ["new_owner", "old_owner"] {
+        assert!(
+            validate_backup(
+                &[entry::Model {
+                    username: name.into(),
+                    ..explicit.clone()
+                }],
+                "old_owner",
+                "new_owner"
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        validate_backup(
+            &[entry::Model {
+                key: "subject".into(),
+                ..explicit
+            }],
+            "old_owner",
+            "new_owner"
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn binding_requires_original_local_session_and_survives_a_closed_registration_policy() {
+    let cfg = json!({"OIDCAuthConfig":{"enabled":true,"issuer":ISSUER,"clientId":"lune","clientSecret":"fixture"}});
+    let state = state(&cfg).await;
+    let auth = Arc::new(Mutex::new(HashMap::new()));
+    let app = router(Some(SITE.into()), provider_transport(auth.clone())).with_state(state.clone());
+    let mut sessions = Vec::new();
+    for name in ["alice", "bob", "owner"] {
+        account::create(&state.db, name, "local fixture".into())
+            .await
+            .unwrap();
+        sessions.push(format!(
+            "user_auth={}",
+            account::issue(&state.db, name).await.unwrap()
+        ));
+    }
+    let begin = "/api/auth/oidc/bind";
+    let body = || Some(json!({"provider":"oidc"}));
+    for (i, name, origin) in [
+        (0, "alice", "https://other.example"),
+        (0, "bob", SITE),
+        (2, "owner", SITE),
+    ] {
+        let resp = call(
+            &app,
+            begin,
+            &[
+                ("cookie", &sessions[i]),
+                ("origin", origin),
+                ("x-lune-account", &account::digest(name)),
+            ],
+            body(),
+        )
+        .await;
+        assert!(!resp.status().is_success());
+    }
+    for (who, callback_as, expected) in [(0, 1, false), (0, 0, true), (1, 1, false), (0, 0, true)] {
+        let name = ["alice", "bob"][who];
+        let headers = [
+            ("cookie", sessions[who].as_str()),
+            ("origin", SITE),
+            ("x-lune-account", &account::digest(name)),
+        ];
+        let start = call(&app, begin, &headers, body()).await;
+        assert_eq!(start.status(), 200);
+        let browser = cookie(&start).to_owned();
+        let url = Url::parse(json_body(start).await["url"].as_str().unwrap()).unwrap();
+        let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(params["prompt"], "select_account");
+        let path = format!("/api/auth/oidc/callback?code=ok&state={}", params["state"]);
+        *auth.lock().unwrap() = params;
+        let cookies = format!("{browser}; {}", sessions[callback_as]);
+        let resp = call(&app, &path, &[("cookie", &cookies)], None).await;
+        assert!(location(&resp).ends_with(if expected {
+            "oidc=linked"
+        } else {
+            "oidc=failed"
+        }));
+        assert!(!resp.headers().contains_key(header::SET_COOKIE));
+        let replay = call(&app, &path, &[("cookie", &cookies)], None).await;
+        assert!(location(&replay).contains("failed"));
+    }
+    let resp = identity::sign_in(&state, ["oidc", ISSUER, "owner"], |_| Ok(false))
+        .await
+        .unwrap();
+    let mut h = HeaderMap::new();
+    h.insert(header::COOKIE, cookie(&resp).parse().unwrap());
+    let user = account::authenticate(&state, &h).await.unwrap();
+    assert_eq!(user.username, "alice");
+    assert!(
+        !account::credentials::can_initialize(&state.db, &user, &h)
+            .await
+            .unwrap()
+    );
+    let id = identity::identifier(&json!(["oidc", ISSUER, "owner"]));
+    let headers = [
+        ("cookie", sessions[0].as_str()),
+        ("origin", SITE),
+        ("x-lune-account", &account::digest("alice")),
+    ];
+    assert_eq!(
+        call(
+            &app,
+            "/api/auth/oidc/unbind",
+            &headers,
+            Some(json!({"id":id}))
+        )
+        .await
+        .status(),
+        200
+    );
+    assert!(account::authenticate(&state, &h).await.is_err());
+    assert!(
+        identity::sign_in(&state, ["oidc", ISSUER, "owner"], |_| Ok(false))
+            .await
+            .is_err()
+    );
 }

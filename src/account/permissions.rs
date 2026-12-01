@@ -52,6 +52,7 @@ pub(super) async fn new_viewer(
     group: Option<&str>,
 ) -> Result<(), Error> {
     let mut cfg = storage::locked_config(tx).await?;
+    super::federation::bootstrap::close(tx).await?;
     let groups = if let Some(group) = group.filter(|g| !g.is_empty()) {
         vec![group.into()]
     } else {

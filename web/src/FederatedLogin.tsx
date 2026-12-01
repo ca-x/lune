@@ -5,12 +5,22 @@ import { ArrowUpRight, KeyRound, Send } from "lucide-react";
 import { Button, Problem } from "./ui";
 import IdentityDialog from "./IdentityDialog";
 
-type Providers = { oidc: { id: string; name: string }[]; telegram: boolean };
+type Providers = {
+  oidc: { id: string; name: string }[];
+  telegram: boolean;
+  autoLogin?: string;
+};
 type Failure = "denied" | "failed" | "magic" | null;
 
 export default function FederatedLogin() {
   const t = useText(),
     lock = useRef(false);
+  const manual = useRef(
+    Boolean(window.location.hash) ||
+      ["method", "federation"].some((k) =>
+        new URLSearchParams(window.location.search).has(k),
+      ),
+  );
   const providers = useApi<Providers>("/api/auth/providers");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,6 +33,7 @@ export default function FederatedLogin() {
       if (error === "denied" || error === "failed") {
         setFailure(error);
         url.searchParams.delete("federation");
+        url.searchParams.set("method", "local");
       }
       if (url.pathname === "/login" && url.hash.startsWith("#telegram=")) {
         const value = url.hash.slice("#telegram=".length);
@@ -42,6 +53,16 @@ export default function FederatedLogin() {
     window.addEventListener("hashchange", readReturn);
     return () => window.removeEventListener("hashchange", readReturn);
   }, []);
+
+  useEffect(() => {
+    const id = providers.data?.autoLogin;
+    if (manual.current || !id || !providers.data?.oidc.some((p) => p.id === id))
+      return;
+    manual.current = true;
+    window.location.replace(
+      `/api/auth/oidc/login?provider=${encodeURIComponent(id)}`,
+    );
+  }, [providers.data]);
 
   async function confirm() {
     if (!token || lock.current) return;

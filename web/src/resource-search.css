@@ -1,0 +1,201 @@
+.resource-page {
+  max-width: 64rem;
+  margin-inline: auto;
+}
+.resource-page .page-intro {
+  margin-bottom: clamp(1.25rem, 3vw, 2rem);
+}
+.resource-form {
+  border-block: 1px solid var(--line);
+  padding-block: 1rem 1.5rem;
+}
+.resource-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  margin: 0 0 1.2rem;
+  border: 0;
+  border-radius: 0.8rem;
+  background: var(--soft);
+}
+.resource-kinds label {
+  cursor: pointer;
+}
+.resource-kinds span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.75rem;
+  padding: 0.45rem clamp(0.6rem, 2vw, 1.25rem);
+  border-radius: 0.55rem;
+  color: var(--muted);
+  font-weight: 580;
+}
+.resource-kinds input:checked + span {
+  color: var(--on-accent);
+  background: var(--accent-fill);
+}
+.resource-kinds input:focus-visible + span {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.resource-fields {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+}
+.resource-fields label,
+.resource-copy-field {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.875rem;
+  font-weight: 580;
+  min-width: 0;
+}
+.resource-fields .resource-query {
+  flex: 1 1 16rem;
+}
+.resource-limit {
+  width: 6.25rem;
+}
+.resource-fields :is(input, select),
+.resource-copy-field input {
+  font-size: 1rem;
+  font-weight: 400;
+  min-height: 3rem;
+  width: 100%;
+  min-width: 0;
+}
+.resource-fields .primary {
+  min-height: 3rem;
+}
+.resource-results {
+  margin-block: 2rem 1rem;
+}
+.resource-results > header,
+.resource-list > li > header,
+.resource-variant {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+.resource-results > header {
+  margin-block-end: 1rem;
+}
+.resource-results > header h2,
+.resource-list h3 {
+  overflow-wrap: anywhere;
+}
+.resource-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.resource-list > li {
+  padding-block: 1.2rem;
+  border-bottom: 1px solid var(--line);
+}
+.resource-list > li > header > div {
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+.resource-meta,
+.resource-version small {
+  font-size: 0.875rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.resource-meta {
+  margin-block-start: 0.25rem;
+}
+.resource-variant {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  padding: 0.4rem 0.8rem;
+  margin-block-start: 0.5rem;
+}
+.resource-version,
+.resource-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.85rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.resource-actions {
+  margin-inline-start: auto;
+}
+.resource-actions .secondary {
+  max-width: 100%;
+}
+.resource-copy-field {
+  flex-basis: 100%;
+}
+.resource-page > .download-feedback {
+  position: sticky;
+  bottom: 0.75rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  padding: 0.75rem 1rem;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 690px) {
+  .resource-page > .download-feedback {
+    bottom: calc(4.25rem + env(safe-area-inset-bottom));
+  }
+}
+@media (max-width: 640px) {
+  .resource-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .resource-query,
+  .resource-fields:has(select) .primary {
+    grid-column: 1 / -1;
+  }
+  .resource-limit {
+    width: auto;
+  }
+  .resource-kinds {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+  }
+  .resource-kinds span {
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    padding-inline: 0.2rem;
+    min-height: 3rem;
+  }
+  .resource-variant {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.2rem;
+  }
+  .resource-version:empty {
+    display: none;
+  }
+  .resource-actions {
+    margin-inline-start: 0;
+  }
+  .resource-actions button,
+  .resource-list a {
+    min-height: 3rem;
+  }
+}
+@media (forced-colors: active) {
+  .resource-kinds input:checked + span {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+}

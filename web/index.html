@@ -34,17 +34,27 @@
         align-content: center;
         gap: 1rem;
         min-height: 85vh;
-        max-width: 36rem;
-        margin: auto;
-        padding: 2rem;
+        width: min(68rem, calc(100% - 2rem));
+        margin: 1rem auto;
+        padding: clamp(1.5rem, 6vw, 5rem);
+        border-radius: 1rem;
+        overflow: hidden;
         font-family: system-ui, sans-serif;
-        color: var(--text, CanvasText);
+        background:
+          linear-gradient(90deg, #08090bef 2%, #08090bcc 46%, #08090b3d),
+          url("/earthrise.webp") 62% 58% / cover,
+          #101114;
+        color: white;
+      }
+      #lune-offline small { color:#e6e6e4; }
+      #lune-offline p {
+        color: #e6e6e4;
       }
       #lune-offline h1 {
         font-size: clamp(1.8rem, 6vw, 3rem);
       }
       #lune-offline a {
-        color: var(--accent, LinkText);
+        color: #fff;
         text-decoration: underline;
         padding-block: 0.65rem;
         width: fit-content;
@@ -72,6 +82,7 @@
       <a href=""
         ><span lang="zh">重新连接</span><span lang="en">Try again</span></a
       >
+      <small><span lang="zh">地出 · 阿波罗八号 · 美国国家航空航天局 · 1968</span><span lang="en">Earthrise · Apollo 8 · NASA · 1968</span></small>
     </main>
     <noscript>请启用 JavaScript 以使用月白。</noscript>
     <script type="module" src="/pwa.js"></script>

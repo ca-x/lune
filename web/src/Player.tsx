@@ -27,10 +27,18 @@ import {
   type Session,
 } from "./api";
 import { remember, unsent } from "./progress";
+import { usePlaybackPoster } from "./catalogPosters";
 import { Button, Empty, Problem, Waiting } from "./ui";
+import { useEnabledSourceKeys, usePlugins } from "./plugins";
 import { useText } from "./preferences";
 import Media from "./media";
-import { ResolveTitle, SwitchSource } from "./SourceChoice";
+import { canReadMirrors, signedRelayUrl } from "./smartSources";
+import { savedValue, storeValue } from "./player-tools/playback";
+import AggregatePlayer, {
+  type AggregateMatches,
+  type AggregatePlayback,
+} from "./AggregatePlayer";
+import { SwitchSource } from "./SourceChoice";
 import { EpisodePicker, episodeName } from "./player-tools/EpisodePicker";
 import "./player-tools/cinema.css";
 
@@ -47,6 +55,35 @@ function searchReturnPath(value: unknown) {
     url.search
     ? value
     : undefined;
+}
+
+function PlayerBackLink() {
+  const t = useText(),
+    navigate = useNavigate();
+  const searchFrom = searchReturnPath(useLocation().state?.searchFrom);
+  return (
+    <Link
+      to={searchFrom || "/"}
+      className="back"
+      onClick={(event) => {
+        if (
+          searchFrom &&
+          window.history.state?.idx > 0 &&
+          event.button === 0 &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.shiftKey &&
+          !event.altKey
+        ) {
+          event.preventDefault();
+          navigate(-1);
+        }
+      }}
+    >
+      <ChevronLeft size={17} aria-hidden="true" />
+      {searchFrom ? t("返回搜索", "Back to search") : t("片库", "Library")}
+    </Link>
+  );
 }
 
 function numberParam(value: string | null) {
@@ -71,15 +108,18 @@ function Watch({
   initial,
   user,
   revision,
+  startup,
+  matches,
 }: {
   film: Film;
   record?: Saved;
   initial: number;
   user: string;
   revision?: string;
+  startup?: AggregatePlayback;
+  matches?: AggregateMatches;
 }) {
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
-  const navigate = useNavigate();
   const startedRevision = useRef(revision);
   if (!startedRevision.current && revision) startedRevision.current = revision;
   const canSave = revision && startedRevision.current === revision;
@@ -97,10 +137,19 @@ function Watch({
   const explicit = explicitEpisode(params),
     seek = explicitTime(params),
     loc = useLocation(),
-    searchFrom = searchReturnPath(loc.state?.searchFrom),
     episode = Math.max(1, Math.min(episodes.length, explicit ?? initial));
+  const canonical = signedRelayUrl(film.playback_urls?.[episode - 1]);
+  const mirrorUrl = canonical && signedRelayUrl(film.verified_mirror_urls?.[episode - 1]);
+  const canMirror = !!mirrorUrl && canReadMirrors();
+  const mirrorKey = `lune.segmentMirrors:${JSON.stringify([user, film.source, film.id, episode])}`;
+  const [choice, setChoice] = useState<{ key: string; enabled: boolean }>();
+  const mirrorEnabled = choice?.key === mirrorKey ? choice.enabled : savedValue(mirrorKey) === "true";
+  function setMirrorEnabled(enabled: boolean) {
+    setChoice({ key: mirrorKey, enabled });
+    storeValue(mirrorKey, String(enabled));
+  }
   const [autoplayEpisode, setAutoplayEpisode] = useState(
-    loc.state?.autoplay ? episode : 0,
+    (startup?.autoplay ?? loc.state?.autoplay) ? episode : 0,
   );
   const [speed, setSpeed] = useState(() => {
       try {
@@ -113,10 +162,12 @@ function Watch({
     [error, setError] = useState("");
   const favs = useApi<MediaVersion>(versionPath("/api/favorites", key)),
     saved = !!favs.data?.record;
+  const artwork = usePlaybackPoster(film, record, favs.data?.record ?? undefined);
   const base = {
     title: film.title,
     source_name: film.source_name,
-    cover: film.poster,
+    cover: artwork?.url || "",
+    cover_source: artwork?.source,
     year: film.year || "",
     search_title: film.title,
     total_episodes: episodes.length,
@@ -172,29 +223,14 @@ function Watch({
   return (
     <article className="cinema">
       <nav className="cinema-nav" aria-label={t("影片操作", "Title actions")}>
-        <Link
-          to={searchFrom || "/"}
-          className="back"
-          onClick={(event) => {
-            if (
-              searchFrom &&
-              window.history.state?.idx > 0 &&
-              event.button === 0 &&
-              !event.ctrlKey &&
-              !event.metaKey &&
-              !event.shiftKey &&
-              !event.altKey
-            ) {
-              event.preventDefault();
-              navigate(-1);
-            }
-          }}
-        >
-          <ChevronLeft size={17} aria-hidden="true" />
-          {searchFrom ? t("返回搜索", "Back to search") : t("片库", "Library")}
-        </Link>
+        <PlayerBackLink />
         <div className="cinema-actions">
-          <SwitchSource film={film} episode={episode} video={video} />
+          <SwitchSource
+            film={film}
+            episode={episode}
+            video={video}
+            matches={matches}
+          />
           <Link
             className="text-action"
             to={query("/watch-room", {
@@ -261,19 +297,27 @@ function Watch({
             title={[film.title, currentLabel].filter(Boolean).join(" · ")}
             onElement={setVideo}
             autoplay={autoplayEpisode === episode}
+            startup={
+              startup && {
+                onReady: () => startup.onReady(episode),
+                onFailure: startup.onFailure,
+              }
+            }
             onEnd={() => {
               if (autoNext && episode < episodes.length) {
                 setAutoplayEpisode(episode + 1);
                 choose(episode + 1);
               }
             }}
-            url={episodes[episode - 1]}
-            relay={film.playback_urls?.[episode - 1]}
-            poster={film.poster}
+            url={(mirrorUrl && (canMirror && mirrorEnabled ? mirrorUrl : canonical)) || episodes[episode - 1]}
+            preferMse={canMirror}
+            relay={canonical}
+            poster={artwork?.url}
             seek={explicit && explicit !== episode ? 0 : seek}
             onSeekApplied={
-              seek !== undefined ||
-              (explicit !== undefined && explicit !== episode)
+              !startup &&
+              (seek !== undefined ||
+                (explicit !== undefined && explicit !== episode))
                 ? () => choose(episode)
                 : undefined
             }
@@ -301,6 +345,7 @@ function Watch({
             {video && episodes.length > 0 && (
               <PlayerTools
                 video={video}
+                mirror={canMirror ? { enabled: mirrorEnabled, setEnabled: setMirrorEnabled } : undefined}
                 source={film.source}
                 id={film.id}
                 title={film.title}
@@ -371,21 +416,26 @@ function Watch({
     </article>
   );
 }
-export default function Player() {
-  const [params] = useSearchParams(),
-    source = params.get("source") || "",
-    id = params.get("id") || "",
-    t = useText(),
-    user = client.getQueryData<Session>(["/api/session"])!.username;
-  const detail = useApi<Film>(
-      query("/api/detail", { source, id }),
-      !!source && !!id,
-    ),
-    key = `${source}+${id}`,
-    history = useApi<MediaVersion>(
-      versionPath("/api/playrecords", key),
-      !!source && !!id,
-    ),
+function SourcePlayer({
+  source,
+  id,
+  verified,
+  startup,
+  matches,
+}: {
+  source: string;
+  id: string;
+  verified?: Film;
+  startup?: AggregatePlayback;
+  matches?: AggregateMatches;
+}) {
+  const [params] = useSearchParams();
+  const t = useText();
+  const user = client.getQueryData<Session>(["/api/session"])!.username;
+  const detail = useApi<Film>(query("/api/detail", { source, id }), !verified);
+  const film = verified ?? detail.data;
+  const key = `${source}+${id}`,
+    history = useApi<MediaVersion>(versionPath("/api/playrecords", key)),
     stored = history.data?.record || undefined,
     queued = unsent(user, key),
     local =
@@ -405,22 +455,20 @@ export default function Player() {
     )
       setStart({ key, index: requested || record?.index || 1 });
   }, [history.isPending, key, record, start, requested, time]);
-  if ((!id || !source) && (params.get("title") || params.get("stitle")))
-    return <ResolveTitle key={params.toString()} params={params} />;
-  if (!id || !source)
-    return (
-      <Problem>
-        {t(
-          "播放链接缺少片源或影片编号",
-          "The playback URL is missing a source or title ID.",
-        )}
-      </Problem>
+  useEffect(() => {
+    if (!startup || !history.isPending || start?.key === key) return;
+    // A slow history service must not exhaust otherwise playable sources.
+    const timer = window.setTimeout(
+      () => setStart({ key, index: requested || local?.index || 1 }),
+      2500,
     );
-  if (detail.isError)
+    return () => window.clearTimeout(timer);
+  }, [!!startup, history.isPending, key, requested, local?.index, start]);
+  if (!verified && detail.isError)
     return (
       <Problem retry={() => detail.refetch()}>{message(detail.error)}</Problem>
     );
-  if (detail.isPending || !start || start.key !== key) return <Waiting />;
+  if (!film || !start || start.key !== key) return <Waiting />;
   return (
     <>
       {history.isError && !local?.revision && (
@@ -433,7 +481,9 @@ export default function Player() {
       )}
       <Watch
         key={key}
-        film={detail.data}
+        film={film}
+        startup={startup}
+        matches={matches}
         record={record}
         initial={start.index}
         user={user}
@@ -441,4 +491,78 @@ export default function Player() {
       />
     </>
   );
+}
+
+export default function Player() {
+  const allowed = useEnabledSourceKeys("playback");
+  const { list } = usePlugins();
+  const t = useText(),
+    loc = useLocation(),
+    [params] = useSearchParams();
+  const title = params.get("title") || params.get("stitle") || "";
+  const source = params.get("source"),
+    id = params.get("id");
+  // A reload of a resolved aggregate entry can recover if its last source is gone.
+  // A pasted source/id URL still opens the explicitly requested source.
+  if (!allowed && list.isError)
+    return (
+      <Problem retry={() => list.refetch()}>
+        {t("暂时无法读取片源设置。", "Source settings could not be loaded.")}
+      </Problem>
+    );
+  const resolved = loc.state?.resolvedSource;
+  if (
+    title.trim() &&
+    (!source ||
+      !id ||
+      (source === resolved?.source &&
+        id === resolved?.id &&
+        title === resolved?.title))
+  ) {
+    const term = params.get("stitle")?.trim() || title,
+      year = params.get("year") || undefined;
+    return (
+      <AggregatePlayer
+        key={JSON.stringify([title, term, year])}
+        title={title}
+        term={term}
+        year={year}
+        back={<PlayerBackLink />}
+      >
+        {(film, matches, startup) => (
+          <SourcePlayer
+            key={JSON.stringify([film.source, film.id])}
+            source={film.source}
+            id={film.id}
+            verified={film}
+            matches={matches}
+            startup={startup}
+          />
+        )}
+      </AggregatePlayer>
+    );
+  }
+  if (!source || !id)
+    return (
+      <Problem>
+        {t(
+          "播放链接缺少片源或影片编号",
+          "The playback URL is missing a source or title ID.",
+        )}
+      </Problem>
+    );
+  if (!allowed)
+    return (
+      <Waiting>{t("正在读取片源设置…", "Loading source settings…")}</Waiting>
+    );
+  if (!allowed.has(source))
+    return (
+      <Problem>
+        {t(
+          "此片源不可用，请选择其他片源。",
+          "This source is unavailable. Choose another source.",
+        )}
+      </Problem>
+    );
+  return <SourcePlayer source={source} id={id} />;
 }

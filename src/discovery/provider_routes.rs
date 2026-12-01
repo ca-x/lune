@@ -1,0 +1,505 @@
+//! Only a route ID crosses the user/server boundary. Custom locations come from owner settings.
+use std::{borrow::Cow, sync::LazyLock, time::Duration};
+
+use axum::{
+    Extension,
+    extract::{Path, Query, State},
+    http::{StatusCode, header},
+    response::IntoResponse,
+};
+use reqwest::{Client, RequestBuilder};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use url::Url;
+
+use super::{AppState, Error, Provider, Result, invalid_response, upstream_error, web_url};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Channel {
+    DoubanData,
+    DoubanImage,
+    BangumiData,
+    BangumiImage,
+}
+use Channel::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Route {
+    Direct,
+    Server,
+    CorsProxyZwei,
+    CmliussssCdnTencent,
+    CmliussssCdnAli,
+    CmliussssUnified,
+    CorsAnywhere,
+    Img3,
+    Baidu,
+    Cmliussss,
+    Corsapi,
+    Sakura,
+    Custom,
+    Site,
+}
+use Route::*;
+
+struct Keys(&'static str, &'static str, &'static str, &'static str);
+impl Channel {
+    fn plugin_id(self) -> &'static str {
+        match self {
+            DoubanData => "douban-data",
+            DoubanImage => "douban-image",
+            BangumiData => "bangumi-data",
+            BangumiImage => "bangumi-image",
+        }
+    }
+    fn official_only(self, requested: Option<Route>, official: Url) -> Result<(Route, Url)> {
+        match (self, requested) {
+            (DoubanData, None | Some(Site | Direct)) => Ok((Direct, official)),
+            (BangumiData, None | Some(Site | Direct | Server)) => Ok((Server, official)),
+            _ => Err(Error::forbidden()),
+        }
+    }
+    fn keys(self) -> Keys {
+        match self {
+            DoubanData => Keys(
+                "DoubanProxyType",
+                "DOUBAN_PROXY_TYPE",
+                "DoubanProxy",
+                "DOUBAN_PROXY",
+            ),
+            DoubanImage => Keys(
+                "DoubanImageProxyType",
+                "DOUBAN_IMAGE_PROXY_TYPE",
+                "DoubanImageProxy",
+                "DOUBAN_IMAGE_PROXY",
+            ),
+            BangumiData => Keys(
+                "BangumiApiType",
+                "BANGUMI_API_TYPE",
+                "BangumiApiProxy",
+                "BANGUMI_API_PROXY",
+            ),
+            BangumiImage => Keys(
+                "BangumiImageProxyType",
+                "BANGUMI_IMAGE_PROXY_TYPE",
+                "BangumiImageProxy",
+                "BANGUMI_IMAGE_PROXY",
+            ),
+        }
+    }
+    fn default(self) -> Route {
+        match self {
+            DoubanData => Direct,
+            BangumiData => Cmliussss,
+            DoubanImage | BangumiImage => Server,
+        }
+    }
+    fn permits(self, route: Route) -> bool {
+        match self {
+            DoubanData => matches!(
+                route,
+                Direct
+                    | CorsProxyZwei
+                    | CmliussssCdnTencent
+                    | CmliussssCdnAli
+                    | CmliussssUnified
+                    | CorsAnywhere
+                    | Custom
+            ),
+            DoubanImage => matches!(
+                route,
+                Direct | Server | Img3 | CmliussssCdnTencent | CmliussssCdnAli | Baidu | Custom
+            ),
+            BangumiData | BangumiImage => matches!(
+                route,
+                Server | Direct | Cmliussss | Corsapi | Sakura | Custom
+            ),
+        }
+    }
+    fn site(self, config: &Value) -> Route {
+        let Keys(key, env, _, _) = self.keys();
+        let raw = setting(config, key, env);
+        Route::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&raw))
+            .ok()
+            .filter(|r| self.permits(*r))
+            .unwrap_or(self.default())
+    }
+    fn select(self, config: &Value, requested: Option<Route>) -> Result<Route> {
+        match requested {
+            None | Some(Site) => Ok(self.site(config)),
+            Some(route) if route != Custom && self.permits(route) => Ok(route),
+            _ => Err(Error::bad("Invalid provider route")),
+        }
+    }
+    fn address<'a>(self, config: &'a Value) -> Cow<'a, str> {
+        let Keys(_, _, key, env) = self.keys();
+        setting(config, key, env)
+    }
+    fn provider(self) -> Provider {
+        match self {
+            DoubanImage | DoubanData => Provider::Douban,
+            BangumiData | BangumiImage => Provider::Bangumi,
+        }
+    }
+}
+fn setting<'a>(config: &'a Value, key: &str, env_key: &str) -> Cow<'a, str> {
+    config["SiteConfig"][key]
+        .as_str()
+        .map(|s| Cow::Borrowed(s.trim()))
+        .unwrap_or_else(|| {
+            Cow::Owned(
+                std::env::var(format!("NEXT_PUBLIC_{env_key}"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+            )
+        })
+}
+pub(crate) fn public_defaults(config: &Value) -> Value {
+    json!({"doubanData":DoubanData.site(config),"doubanImage":DoubanImage.site(config),"bangumiData":BangumiData.site(config),"bangumiImage":BangumiImage.site(config)})
+}
+
+const UNIFIED: &str = "img.doubanio.cmliussss.net";
+const WORKER: &str = "https://corsapi.smone.workers.dev";
+fn invalid_config() -> Error {
+    Error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Invalid site provider route configuration".into(),
+    )
+}
+fn trusted_url(raw: &str) -> Result<Url> {
+    web_url(raw)
+        .filter(|url| url.fragment().is_none())
+        .ok_or_else(invalid_config)
+}
+fn with_prefix(base: &str, original: &Url, encoded: bool) -> Result<Url> {
+    let base_url = trusted_url(base)?;
+    let suffix = if encoded {
+        url::form_urlencoded::byte_serialize(original.as_str().as_bytes()).collect::<String>()
+    } else {
+        original.to_string()
+    };
+    let url = trusted_url(&format!("{base}{suffix}"))?;
+    (url.origin() == base_url.origin())
+        .then_some(url)
+        .ok_or_else(invalid_config)
+}
+fn with_base(base: &str, original: &Url) -> Result<Url> {
+    let mut url = trusted_url(base)?;
+    if url.query().is_some() {
+        return Err(invalid_config());
+    }
+    url.set_path(&format!(
+        "{}{}",
+        url.path().trim_end_matches('/'),
+        original.path()
+    ));
+    url.set_query(original.query());
+    Ok(url)
+}
+fn destination(channel: Channel, route: Route, config: &Value, mut official: Url) -> Result<Url> {
+    let host = match route {
+        Direct | Server => return Ok(official),
+        Cmliussss | CmliussssUnified => UNIFIED,
+        CmliussssCdnTencent | CmliussssCdnAli => match (official.host_str(), route) {
+            (Some("movie.douban.com"), CmliussssCdnTencent) => "movie.douban.cmliussss.net",
+            (Some("movie.douban.com"), _) => "movie.douban.cmliussss.com",
+            (Some("m.douban.com"), CmliussssCdnTencent) => "m.douban.cmliussss.net",
+            (Some("m.douban.com"), _) => "m.douban.cmliussss.com",
+            (_, CmliussssCdnTencent) => UNIFIED,
+            _ => "img.doubanio.cmliussss.com",
+        },
+        Img3 => "img3.doubanio.com",
+        Sakura if channel == BangumiData => "api.bangumi.lol",
+        Sakura => "lain.bangumi.lol",
+        CorsAnywhere => return with_prefix("https://cors-anywhere.com/", &official, false),
+        CorsProxyZwei => return with_prefix("https://ciao-cors.is-an.org/", &official, true),
+        Baidu => return with_prefix("https://image.baidu.com/search/down?url=", &official, true),
+        Corsapi => {
+            let custom = if channel == BangumiImage {
+                channel.address(config)
+            } else {
+                config["VideoProxyConfig"]["proxyUrl"]
+                    .as_str()
+                    .map(Cow::Borrowed)
+                    .unwrap_or_else(|| {
+                        Cow::Owned(std::env::var("NEXT_PUBLIC_CORSAPI_URL").unwrap_or_default())
+                    })
+            };
+            let base = if custom.trim().is_empty() {
+                WORKER
+            } else {
+                custom.trim()
+            };
+            return with_prefix(
+                &format!("{}/?url=", base.trim_end_matches('/')),
+                &official,
+                true,
+            );
+        }
+        Custom => {
+            let base = channel.address(config);
+            return if channel == BangumiData && !base.ends_with('=') {
+                with_base(&base, &official)
+            } else {
+                with_prefix(&base, &official, true)
+            };
+        }
+        Site => return Err(invalid_config()),
+    };
+    official
+        .set_host(Some(host))
+        .map_err(|_| invalid_config())?;
+    Ok(official)
+}
+
+/// Rutis registers a distinct typed service for each independently configurable channel.
+#[derive(Default, Clone)]
+pub(crate) struct Acceleration<const N: u8>;
+impl<const N: u8> Acceleration<N> {
+    fn resolve(
+        &self,
+        config: &Value,
+        requested: Option<Route>,
+        official: Url,
+    ) -> Result<(Route, Url)> {
+        let channel = match N {
+            0 => DoubanData,
+            1 => DoubanImage,
+            2 => BangumiData,
+            3 => BangumiImage,
+            _ => return Err(Error::internal("Unregistered provider channel")),
+        };
+        let route = channel.select(config, requested)?;
+        Ok((route, destination(channel, route, config, official)?))
+    }
+}
+async fn plan(
+    state: &AppState,
+    username: &str,
+    channel: Channel,
+    config: &Value,
+    requested: Option<Route>,
+    official: Url,
+) -> Result<(Route, Url)> {
+    if matches!(channel, DoubanData | DoubanImage) {
+        state
+            .plugins
+            .service::<super::DoubanCatalog>()?
+            .require(state, username, config)
+            .await?;
+    }
+    if !crate::plugins::enabled(state, username, channel.plugin_id()).await? {
+        return channel.official_only(requested, official);
+    }
+    // Resolve the native service only after checking this account's preference, before network or cache access.
+    match channel {
+        DoubanData => state
+            .plugins
+            .service::<Acceleration<0>>()?
+            .resolve(config, requested, official),
+        DoubanImage => state
+            .plugins
+            .service::<Acceleration<1>>()?
+            .resolve(config, requested, official),
+        BangumiData => state
+            .plugins
+            .service::<Acceleration<2>>()?
+            .resolve(config, requested, official),
+        BangumiImage => state
+            .plugins
+            .service::<Acceleration<3>>()?
+            .resolve(config, requested, official),
+    }
+}
+
+static HTTP: LazyLock<std::result::Result<Client, reqwest::Error>> = LazyLock::new(|| {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(18))
+        .user_agent(concat!("Lune/", env!("CARGO_PKG_VERSION")))
+        .build()
+});
+fn request(channel: Channel, config: &Value, (route, url): (Route, Url)) -> Result<RequestBuilder> {
+    let referer = match url.host_str() {
+        Some("movie.douban.com") => Some("https://movie.douban.com/"),
+        Some("m.douban.com") => Some("https://m.douban.com/"),
+        _ => None,
+    };
+    let mut request = HTTP.as_ref().map_err(Error::internal)?.get(url);
+    // Only the fixed official Douban data requests receive the site owner's cookie.
+    if channel == DoubanData
+        && route == Direct
+        && let Some(referer) = referer
+    {
+        request = request.header(header::REFERER, referer);
+        let cookie = super::settings::string(&config["DoubanConfig"], "cookies");
+        if !cookie.is_empty() {
+            request = request.header(header::COOKIE, cookie);
+        }
+    }
+    if channel == DoubanImage && matches!(route, Direct | Server | Img3) {
+        request = request.header(header::REFERER, "https://movie.douban.com/");
+    }
+    Ok(request)
+}
+fn transport(err: reqwest::Error) -> Error {
+    if err.is_timeout() {
+        Error(StatusCode::GATEWAY_TIMEOUT, "Provider timed out".into())
+    } else {
+        upstream_error("Provider unavailable")
+    }
+}
+async fn response(request: RequestBuilder) -> Result<reqwest::Response> {
+    let response = request.send().await.map_err(transport)?;
+    let status = response.status();
+    if status.is_success() {
+        Ok(response)
+    } else if status.is_client_error() || status.is_server_error() {
+        Err(Error(
+            status,
+            format!("Provider returned HTTP {}", status.as_u16()),
+        ))
+    } else {
+        Err(upstream_error("Unexpected provider response"))
+    }
+}
+async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(invalid_response());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(transport)? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(invalid_response());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+pub(super) async fn data(
+    state: &AppState,
+    username: &str,
+    channel: Channel,
+    config: &Value,
+    requested: Option<Route>,
+    official: Url,
+) -> Result<Value> {
+    let plan = plan(state, username, channel, config, requested, official).await?;
+    let response =
+        response(request(channel, config, plan)?.header(header::ACCEPT, "application/json"))
+            .await?;
+    serde_json::from_slice(&body(response, 4 * 1024 * 1024).await?).map_err(|_| invalid_response())
+}
+
+/// Prepare the fixed search endpoint after applying the same account and transport policy as details.
+pub(crate) async fn douban_suggestions(
+    state: &AppState,
+    username: &str,
+    config: &Value,
+    route: Option<Route>,
+    title: &str,
+) -> Result<reqwest::Request> {
+    let mut url =
+        Url::parse("https://movie.douban.com/j/subject_suggest").expect("fixed Douban URL");
+    url.query_pairs_mut().append_pair("q", title);
+    let resolved = plan(state, username, DoubanData, config, route, url).await?;
+    request(DoubanData, config, resolved)?
+        .header(header::ACCEPT, "application/json")
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(Error::internal)
+}
+
+pub(crate) async fn read_suggestions(request: reqwest::Request) -> Result<Value> {
+    let client = HTTP.as_ref().map_err(Error::internal)?;
+    let builder = reqwest::RequestBuilder::from_parts(client.clone(), request);
+    serde_json::from_slice(&body(response(builder).await?, 256 * 1024).await?)
+        .map_err(|_| invalid_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ImageQuery {
+    url: String,
+    route: Option<Route>,
+}
+fn original_image(channel: Channel, input: &str) -> Result<Url> {
+    let invalid = || Error::bad("Invalid provider image URL");
+    let mut url = web_url(input)
+        .filter(|u| u.port().is_none() && u.fragment().is_none() && input.len() <= 4096)
+        .ok_or_else(invalid)?;
+    let host = url.host_str().unwrap_or_default();
+    let allowed = match channel {
+        DoubanImage => host
+            .strip_prefix("img")
+            .and_then(|s| s.strip_suffix(".doubanio.com"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        BangumiImage => matches!(host, "lain.bgm.tv" | "lain.bangumi.tv"),
+        _ => false,
+    };
+    if !allowed {
+        return Err(invalid());
+    }
+    url.set_scheme("https").map_err(|_| invalid())?;
+    Ok(url)
+}
+pub(super) async fn image(
+    State(state): State<AppState>,
+    Path(provider): Path<String>,
+    Query(q): Query<ImageQuery>,
+    Extension(user): Extension<crate::account::User>,
+) -> Result<impl IntoResponse> {
+    let channel = match provider.as_str() {
+        "douban" => DoubanImage,
+        "bangumi" => BangumiImage,
+        _ => return Err(Error::bad("Invalid image provider")),
+    };
+    let config = channel.provider().config(&state).await?;
+    let original = original_image(channel, &q.url)?;
+    let plan = plan(&state, &user.username, channel, &config, q.route, original).await?;
+    let response = response(
+        request(channel, &config, plan)?.header(header::ACCEPT, "image/avif,image/webp,image/*"),
+    )
+    .await?;
+    let bytes = body(response, 8 * 1024 * 1024).await?;
+    let mime = raster_type(&bytes).ok_or_else(invalid_response)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "sandbox; default-src 'none'",
+            ),
+        ],
+        bytes,
+    ))
+}
+
+// Some image relays send an attachment as application/octet-stream. Emit only known raster types.
+fn raster_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if bytes.get(4..8) == Some(b"ftyp")
+        && bytes
+            .get(8..12)
+            .is_some_and(|brand| brand == b"avif" || brand == b"avis")
+    {
+        Some("image/avif")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests;

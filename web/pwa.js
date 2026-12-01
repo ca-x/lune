@@ -46,18 +46,68 @@ new MutationObserver(() => {
 }).observe(appName, { attributes: true, attributeFilter: ['content'] });
 new MutationObserver(syncInstallName).observe(root, { attributes: true, attributeFilter: ['lang'] });
 
+// A network change may reach the page before the worker can navigate again.
+function reconnectOfflinePage() {
+  const delays = [250, 750, 1500, 3000, 6000];
+  let attempt = Math.min((Number(history.state?.luneOfflineRetries) || 0) * 2, delays.length - 1);
+  let timer;
+  let checking = false;
+  function schedule() {
+    clearTimeout(timer);
+    if (!checking && navigator.onLine && attempt < delays.length) {
+      timer = setTimeout(check, delays[attempt++]);
+    }
+  }
+  async function check() {
+    checking = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    try {
+      const response = await fetch('/healthz', {
+        signal: controller.signal, cache: 'no-store', credentials: 'same-origin', redirect: 'error',
+      });
+      if (response.ok && (await response.json()).status === 'ok') {
+        // Keep the automatic reload count on this history entry across offline documents.
+        const retries = Number(history.state?.luneOfflineRetries) || 0;
+        if (retries < 3) {
+          history.replaceState({ ...history.state, luneOfflineRetries: retries + 1 }, '');
+          location.reload();
+        }
+        return;
+      }
+    } catch { /* A captive portal, gateway outage or offline worker may still be recovering. */ }
+    finally {
+      clearTimeout(timeout);
+      checking = false;
+    }
+    schedule();
+  }
+  window.addEventListener('online', () => {
+    history.replaceState({ ...history.state, luneOfflineRetries: 0 }, '');
+    attempt = 0;
+    schedule();
+  });
+  window.addEventListener('pagehide', () => clearTimeout(timer), { once: true });
+  schedule();
+}
+
 // Development serves source modules. Only production output has immutable entry URLs.
 if (import.meta.env.PROD && window.isSecureContext && 'serviceWorker' in navigator) {
   if (document.documentElement.hasAttribute('data-lune-offline')) {
-    window.addEventListener('online', () => location.reload(), { once: true });
+    reconnectOfflinePage();
   } else {
+    if (history.state?.luneOfflineRetries) {
+      const state = { ...history.state };
+      delete state.luneOfflineRetries;
+      history.replaceState(state, '');
+    }
     const firstVisit = !navigator.serviceWorker.controller;
     let controlTime = Infinity;
     if (firstVisit) navigator.serviceWorker.addEventListener('controllerchange', () => {
       controlTime = performance.now();
     }, { once: true });
 
-    navigator.serviceWorker.register('/sw.js?locale=2', { scope: '/', updateViaCache: 'none' })
+    navigator.serviceWorker.register('/sw.js?build=5', { scope: '/', updateViaCache: 'none' })
       .then(() => navigator.serviceWorker.ready)
       .then((registration) => {
         const sent = new Set();

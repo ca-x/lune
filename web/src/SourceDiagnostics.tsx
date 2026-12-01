@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   api,
+  ApiError,
   client,
   message,
   post,
@@ -12,6 +13,7 @@ import {
   type Source,
 } from "./api";
 import { useLang, useText } from "./preferences";
+import { usePlugins } from "./plugins";
 import "./diagnostics.css";
 import { Problem, Waiting } from "./ui";
 
@@ -27,6 +29,12 @@ type CacheStats = {
   bytes: number;
   maxBytes: number;
   expired: number;
+  search?: number;
+  live?: number;
+  vod?: number;
+  backend?: "memory" | "redis";
+  remoteHits?: number;
+  remoteErrors?: number;
 };
 type Refreshed = {
   sources: { key: string; channelNumber?: number; error?: string }[];
@@ -34,30 +42,38 @@ type Refreshed = {
 
 function SourceTest() {
   const t = useText();
+  const { user, permissions, list: plugins } = usePlugins();
   const sources = useApi<{ sources: (Source & { disabled: boolean })[] }>(
     "/api/source-test/sources",
   );
   const [key, setKey] = useState("");
   const [term, setTerm] = useState("");
-  const probe = useMutation({
-    mutationFn: ({ source, q }: { source: string; q: string }) =>
-      api<Probe>(query("/api/source-test", { source, q })),
+  const visible = sources.data?.sources.filter(s => permissions?.playback.keys.has(s.key)) ?? [];
+  const selected = visible.find(s => s.key === key)?.key ?? visible[0]?.key ?? "";
+  const path = query("/api/source-test", { source: selected, q: term.trim() });
+  const probe = useQuery({
+    queryKey: [path, user],
+    queryFn: ({ signal }) => api<Probe>(path, { signal }),
+    enabled: false,
+    retry: false,
+    gcTime: 0,
   });
-  const selected = key || sources.data?.sources[0]?.key || "";
   return (
     <section className="admin-section">
       <h2>{t("影视源检测", "Test a video source")}</h2>
-      {sources.isPending ? (
+      {sources.isPending || plugins.isPending ? (
         <Waiting />
+      ) : plugins.isError ? (
+        <Problem retry={plugins.refetch}>{message(plugins.error)}</Problem>
       ) : sources.isError ? (
         <Problem retry={() => sources.refetch()}>
           {message(sources.error)}
         </Problem>
-      ) : sources.data.sources.length === 0 ? (
+      ) : visible.length === 0 ? (
         <p>
           {t(
-            "添加影视源后即可检测。",
-            "Add a video source to test its search.",
+            "当前账号没有可检测的影视源。",
+            "This account has no video sources available to test.",
           )}
         </p>
       ) : (
@@ -65,20 +81,17 @@ function SourceTest() {
           className="inline-form"
           onSubmit={(e) => {
             e.preventDefault();
-            probe.mutate({ source: selected, q: term.trim() });
+            if (selected && term.trim()) void probe.refetch();
           }}
         >
           <label>
             {t("影视源", "Video source")}{" "}
             <select
               value={selected}
-              onChange={(e) => {
-                setKey(e.target.value);
-                probe.reset();
-              }}
-              disabled={probe.isPending}
+              onChange={(e) => setKey(e.target.value)}
+              disabled={probe.isFetching}
             >
-              {sources.data.sources.map((s) => (
+              {visible.map((s) => (
                 <option key={s.key} value={s.key}>
                   {s.name}
                   {s.disabled ? t("（已停用）", " (disabled)") : ""}
@@ -91,18 +104,15 @@ function SourceTest() {
             <input
               required
               value={term}
-              onChange={(e) => {
-                setTerm(e.target.value);
-                probe.reset();
-              }}
-              disabled={probe.isPending}
+              onChange={(e) => setTerm(e.target.value)}
+              disabled={probe.isFetching}
             />
           </label>
           <button
             className="secondary"
-            disabled={probe.isPending || !term.trim() || !selected}
+            disabled={probe.isFetching || !term.trim() || !selected}
           >
-            {probe.isPending
+            {probe.isFetching
               ? t("正在检测…", "Testing…")
               : t("测试搜索", "Test search")}
           </button>
@@ -129,35 +139,89 @@ function SourceTest() {
 function Cache() {
   const t = useText();
   const stats = useApi<{ data: CacheStats }>("/api/admin/cache");
+  const data = stats.data?.data;
+  const number = new Intl.NumberFormat(useLang(), { maximumFractionDigits: 2 });
   const clear = useMutation({
     mutationFn: (kind: string) =>
-      api<{ data: { clearedCount: number } }>(
-        query("/api/admin/cache", { type: kind }),
-        { method: "DELETE" },
-      ),
-    onSuccess: () =>
-      client.invalidateQueries({ queryKey: ["/api/admin/cache"] }),
+      api(query("/api/admin/cache", { type: kind }), { method: "DELETE" }),
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: ["/api/admin/cache"] });
+    },
   });
   const [kind, setKind] = useState("expired");
+  const unavailable =
+    clear.error instanceof ApiError && clear.error.status === 503;
   return (
-    <section className="admin-section">
+    <section className="admin-section catalog-cache">
       <h2>{t("目录缓存", "Catalog cache")}</h2>
-      {stats.isPending ? (
-        <Waiting />
-      ) : stats.isError ? (
+      {stats.isPending && <Waiting />}
+      {stats.isError && (
         <Problem retry={() => stats.refetch()}>{message(stats.error)}</Problem>
-      ) : (
+      )}
+      {data && (
         <>
-          <p className="cache-usage">
-            {t(
-              `${stats.data.data.total} 项缓存，${stats.data.data.expired} 项已过期`,
-              `${stats.data.data.total} cache ${stats.data.data.total === 1 ? "entry" : "entries"}, ${stats.data.data.expired} expired`,
+          <h3>{t("本进程内存缓存", "In-process memory cache")}</h3>
+          <dl className="cache-metrics">
+            {[
+              [t("条目总数", "Total entries"), data.total],
+              [t("已过期", "Expired"), data.expired],
+              [t("搜索", "Search"), data.search],
+              [t("直播", "Live TV"), data.live],
+              [t("点播", "Video catalog"), data.vod],
+            ].map(
+              ([label, value]) =>
+                typeof value === "number" && (
+                  <div key={label}>
+                    <dt>{label}</dt>
+                    <dd>{number.format(value)}</dd>
+                  </div>
+                ),
             )}
-            <br />
-            {(stats.data.data.bytes / 1048576).toFixed(2)} /{" "}
-            {Math.round(stats.data.data.maxBytes / 1048576)}{" "}
-            {t("兆字节", "MiB")}
+            <div>
+              <dt>{t("已用 / 上限", "Used / limit")}</dt>
+              <dd>
+                {number.format(data.bytes / 1048576)} /{" "}
+                {number.format(data.maxBytes / 1048576)} {t("兆字节", "MiB")}
+              </dd>
+            </div>
+          </dl>
+          <h3>{t("共享缓存", "Shared cache")}</h3>
+          <p>
+            {data.backend === "redis"
+              ? t(
+                  "已配置 Redis。Redis 不可用时，目录查询回退到本进程内存缓存。",
+                  "Redis is configured. Catalog lookups fall back to this process’s memory cache when Redis is unavailable.",
+                )
+              : data.backend === "memory"
+                ? t(
+                    "仅使用本进程内存缓存。",
+                    "This server uses only the in-process memory cache.",
+                  )
+                : t(
+                    "此版本的服务端未提供共享缓存信息。",
+                    "This server version does not report shared cache details.",
+                  )}
           </p>
+          {data.backend === "redis" && (
+            <dl className="cache-metrics">
+              <div>
+                <dt>{t("Redis 累计命中", "Total Redis hits")}</dt>
+                <dd>
+                  {data.remoteHits == null
+                    ? "—"
+                    : number.format(data.remoteHits)}
+                </dd>
+              </div>
+              <div>
+                <dt>{t("Redis 累计错误", "Total Redis errors")}</dt>
+                <dd>
+                  {data.remoteErrors == null
+                    ? "—"
+                    : number.format(data.remoteErrors)}
+                </dd>
+              </div>
+            </dl>
+          )}
           <form
             className="inline-form"
             onSubmit={(e) => {
@@ -189,16 +253,34 @@ function Cache() {
             <button className="secondary" disabled={clear.isPending}>
               {clear.isPending
                 ? t("正在清理…", "Clearing…")
-                : t("清理缓存", "Clear cache")}
+                : clear.isError
+                  ? t("重试清理", "Retry clearing")
+                  : t("清理缓存", "Clear cache")}
             </button>
           </form>
         </>
       )}
-      {clear.isError && <Problem>{message(clear.error)}</Problem>}
+      {clear.isError && (
+        <Problem>
+          {unavailable
+            ? data?.backend === "redis"
+              ? t(
+                  "未能确认清理完成（503）。请检查 Redis 连接后重试。",
+                  "Could not confirm the clear operation (503). Check the Redis connection and retry.",
+                )
+              : t(
+                  "缓存清理服务暂不可用（503），请稍后重试。",
+                  "Cache clearing is temporarily unavailable (503). Try again shortly.",
+                )
+            : message(clear.error)}
+        </Problem>
+      )}
       {clear.isSuccess && (
         <p role="status">
-          {t("已清理", "Cleared")} {clear.data.data.clearedCount}{" "}
-          {t("项", clear.data.data.clearedCount === 1 ? "entry" : "entries")}
+          {t(
+            "已完成所选范围的缓存清理。",
+            "Finished clearing the selected cache scope.",
+          )}
         </p>
       )}
     </section>

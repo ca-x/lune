@@ -1,9 +1,4 @@
-import {
-  DialogTrigger,
-  Dialog,
-  Popover,
-  I18nProvider,
-} from "react-aria-components";
+import { I18nProvider } from "react-aria-components";
 import {
   Component,
   lazy,
@@ -15,6 +10,8 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { usePluginEnabled } from "./plugins";
+import { ProviderRouteSettings } from "./providerRoutes";
 import { createRoot } from "react-dom/client";
 import {
   BrowserRouter,
@@ -33,18 +30,10 @@ import {
   Bookmark,
   Compass,
   History,
+  HardDrive,
   LibraryBig,
-  LogOut,
-  UserCircle,
-  Languages,
-  Palette as PaletteIcon,
-  Users,
-  Tv,
-  Network,
-  ChartNoAxesColumnIncreasing,
   MonitorPlay,
   Search as SearchIcon,
-  Settings2,
 } from "lucide-react";
 import {
   api,
@@ -59,19 +48,19 @@ import {
 } from "./api";
 import { Brand, Button, Problem, TextInput, Waiting } from "./ui";
 import {
-  setPreference,
   useLang,
   useText,
-  usePalette,
-  useMode,
-  type Palette,
-  type ThemeMode,
 } from "./preferences";
 import { localizedSiteName } from "./messages";
 import { flush } from "./progress";
 import { CustomCollection } from "./collections";
 import { Browse, Personal, SearchView } from "./library";
+import { AccountMenu, Preferences } from "./AccountMenu";
 import "./style.css";
+import "./settings.css";
+import "./navigation.css";
+import { DailyArtwork, Startup } from "./DailyArtwork";
+const Plugins = lazy(() => import("./PluginsPage"));
 const Profile = lazy(() => import("./Profile"));
 const FederatedLogin = lazy(() => import("./FederatedLogin"));
 const Player = lazy(() => import("./Player"));
@@ -79,77 +68,11 @@ const Live = lazy(() => import("./Live"));
 const Admin = lazy(() => import("./Admin"));
 const Discovery = lazy(() => import("./Discovery"));
 const Rooms = lazy(() => import("./Rooms"));
+const NasLibrary = lazy(() => import("./NasLibrary"));
+const DownloadsPage = lazy(() => import("./DownloadsPage"));
+const ResourceSearch = lazy(() => import("./ResourceSearch"));
+const MagnetPlayer = lazy(() => import("./MagnetPlayer"));
 const Integrations = lazy(() => import("./Integrations"));
-function Preferences() {
-  const lang = useLang(),
-    mode = useMode(),
-    palette = usePalette(),
-    t = useText();
-  const modes: [ThemeMode, string][] = [
-    ["system", t("跟随系统", "System")],
-    ["light", t("浅色", "Light")],
-    ["dark", t("深色", "Dark")],
-  ];
-  const colors: [Palette, string][] = [
-    ["moon", t("月光", "Moonlight")],
-    ["tide", t("潮汐", "Tide")],
-    ["amber", t("琥珀", "Amber")],
-  ];
-  return (
-    <div className="preferences">
-      <button
-        type="button"
-        title={t("切换至英文", "Switch to Chinese")}
-        aria-label={t("切换至英文", "Switch to Chinese")}
-        onClick={() => setPreference("language", lang === "zh" ? "en" : "zh")}
-      >
-        <Languages size={19} />
-      </button>
-      <DialogTrigger>
-        <Button aria-label={t("外观", "Appearance")}>
-          <PaletteIcon size={19} />
-        </Button>
-        <Popover className="menu-popover" placement="bottom end" offset={8}>
-          <Dialog className="appearance" aria-label={t("外观", "Appearance")}>
-            <fieldset>
-              <legend>{t("显示模式", "Appearance")}</legend>
-              <div className="mode-options">
-                {modes.map(([id, label]) => (
-                  <label key={id}>
-                    <input
-                      type="radio"
-                      name="theme-mode"
-                      checked={id === mode}
-                      onChange={() => setPreference("theme", id)}
-                    />
-                    <span>{label}</span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>{t("配色", "Color palette")}</legend>
-              <div className="palette-options">
-                {colors.map(([id, label]) => (
-                  <label key={id}>
-                    <input
-                      type="radio"
-                      name="palette"
-                      checked={id === palette}
-                      onChange={() => setPreference("palette", id)}
-                    />
-                    <i aria-hidden="true" data-swatch={id} />
-                    <span>{label}</span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-          </Dialog>
-        </Popover>
-      </DialogTrigger>
-    </div>
-  );
-}
 function destination(pathname: string, search: string, hash: string) {
   if (pathname !== "/login" && pathname !== "/register")
     return pathname + search + hash;
@@ -207,30 +130,7 @@ function Auth({ site }: { site: Site }) {
         <Preferences />
       </header>
       <main className="auth-layout">
-        <figure className="moon-photo">
-          <img
-            src="/earthrise.webp"
-            alt={t(
-              "地球从月球地平线上升起",
-              "Earth rising above the lunar horizon",
-            )}
-            width="1200"
-            height="1200"
-          />
-          <figcaption>
-            <strong>{t("地出", "Earthrise")}</strong>
-            <a
-              href="https://images.nasa.gov/details/as08-14-2383"
-              target="_blank"
-              rel="noreferrer"
-            >
-              {t(
-                "阿波罗八号 · 美国国家航空航天局 · 1968",
-                "Apollo 8 · NASA · 1968",
-              )}
-            </a>
-          </figcaption>
-        </figure>
+        <DailyArtwork />
         <div className="auth-form">
           <h1>
             {signup
@@ -348,8 +248,10 @@ function Shell({
     window.addEventListener("online", sync);
     return () => window.removeEventListener("online", sync);
   }, [user.username]);
+  const nas = usePluginEnabled("nas-library");
   const tabs = [
     ["/", t("片库", "Library"), LibraryBig],
+    ...(nas ? [["/nas", "NAS", HardDrive] as const] : []),
     ["/discover", t("发现", "Discover"), Compass],
     ["/live", t("直播", "Live TV"), MonitorPlay],
     ["/favorites", t("收藏", "Favorites"), Bookmark],
@@ -360,7 +262,7 @@ function Shell({
       await post("/api/logout", {});
       client.clear();
       client.setQueryData(["/api/session"], null);
-      nav("/login", { replace: true });
+      nav("/login?method=local", { replace: true });
     } catch (e) {
       setErr(message(e));
     }
@@ -393,74 +295,20 @@ function Shell({
             ))}
           </nav>
           <div className="toolbar">
-            <Link
+            <NavLink
               className="icon-btn"
               to="/search"
               aria-label={t("搜索", "Search")}
             >
-              <SearchIcon size={20} />
-            </Link>
-            <DialogTrigger>
-              <Button
-                className="icon-btn"
-                aria-label={t("账户菜单", "Account menu")}
-              >
-                <UserCircle size={22} />
-              </Button>
-              <Popover
-                className="menu-popover"
-                placement="bottom end"
-                offset={8}
-              >
-                <Dialog
-                  className="account-menu"
-                  aria-label={t("账户菜单", "Account menu")}
-                >
-                  {({ close }) => (
-                    <>
-                      <strong>{user.username}</strong>
-                      <Preferences />
-                      {(
-                        [
-                          ["/watch-room", t("一起看", "Watch together"), Users],
-                          ["/emby", t("媒体服务器", "Media servers"), Network],
-                          ["/tvbox", t("电视订阅", "TV subscriptions"), Tv],
-                          [
-                            "/play-stats",
-                            t("观看统计", "Watch statistics"),
-                            ChartNoAxesColumnIncreasing,
-                          ],
-                          ...(user.admin
-                            ? [
-                                [
-                                  "/admin",
-                                  t("站点管理", "Administration"),
-                                  Settings2,
-                                ] as const,
-                              ]
-                            : []),
-                        ] as const
-                      ).map(([url, label, Icon]) => (
-                        <Link key={url} to={url} onClick={close}>
-                          <Icon size={16} />
-                          {label}
-                        </Link>
-                      ))}
-                      <button onClick={logout}>
-                        <LogOut size={16} />
-                        {t("退出登录", "Sign out")}
-                      </button>
-                      {err && <Problem>{err}</Problem>}
-                    </>
-                  )}
-                </Dialog>
-              </Popover>
-            </DialogTrigger>
+              <SearchIcon size={20} aria-hidden />
+            </NavLink>
+            <AccountMenu user={user} logout={logout} error={err} />
           </div>
         </div>
       </header>
       <main
         id="content"
+        tabIndex={-1}
         className={
           loc.pathname === "/play" ? "workspace watch-page" : "workspace"
         }
@@ -531,7 +379,7 @@ function App() {
       }
     },
   });
-  if (session.isPending) return <Waiting />;
+  if (session.isPending) return <Startup />;
   if (session.isError)
     return (
       <Problem retry={() => session.refetch()}>
@@ -540,93 +388,110 @@ function App() {
     );
   if (!session.data) return <Auth site={site.data || {}} />;
   return (
-    <Shell user={session.data} site={site.data || {}}>
-      <ScreenBoundary>
-        <Suspense fallback={<Waiting />}>
-          <Routes>
-            <Route
-              path="/"
-              element={
-                <Browse
-                  site={site.data || {}}
-                  admin={session.data.role === "owner"}
-                />
-              }
-            />
-            <Route
-              path="/source-browser"
-              element={
-                <Browse
-                  site={site.data || {}}
-                  admin={session.data.role === "owner"}
-                />
-              }
-            />
-            <Route
-              path="/search"
-              element={<SearchView site={site.data || {}} />}
-            />
-            <Route path="/play" element={<Player />} />
-            <Route path="/favorites" element={<Personal kind="favorites" />} />
-            <Route
-              path="/play-stats"
-              element={<Profile user={session.data} />}
-            />
-            <Route path="/history" element={<Personal kind="playrecords" />} />
-            <Route
-              path="/live"
-              element={<Live admin={session.data.role === "owner"} />}
-            />
-            <Route
-              path="/douban"
-              element={
-                <CustomCollection
-                  site={site.data || {}}
-                  loading={site.isPending}
-                />
-              }
-            />
-            <Route path="/discover" element={<Discovery />} />
-            <Route path="/watch-room" element={<Rooms />} />
-            <Route path="/emby" element={<Integrations />} />
-            <Route path="/tvbox" element={<Integrations />} />
-            <Route
-              path="/admin"
-              element={
-                session.data.admin ? (
-                  <Admin />
-                ) : (
-                  <Problem>
-                    {t("需要管理员权限", "Administrator access required")}
-                  </Problem>
-                )
-              }
-            />
-            {["/login", "/register"].map((path) => (
+    <ProviderRouteSettings
+      key={session.data.username}
+      username={session.data.username}
+      site={site.data?.providerRoutes}
+    >
+      <Shell user={session.data} site={site.data || {}}>
+        <ScreenBoundary>
+          <Suspense fallback={<Waiting />}>
+            <Routes>
               <Route
-                key={path}
-                path={path}
+                path="/"
                 element={
-                  <Navigate
-                    to={destination(loc.pathname, loc.search, loc.hash)}
-                    replace
+                  <Browse
+                    site={site.data || {}}
+                    admin={session.data.role === "owner"}
                   />
                 }
               />
-            ))}
-            <Route
-              path="*"
-              element={
-                <Problem>
-                  {t("页面不存在", "Page not found")}{" "}
-                  <Link to="/">{t("返回片库", "Back to library")}</Link>
-                </Problem>
-              }
-            />
-          </Routes>
-        </Suspense>
-      </ScreenBoundary>
-    </Shell>
+              <Route
+                path="/source-browser"
+                element={
+                  <Browse
+                    site={site.data || {}}
+                    admin={session.data.role === "owner"}
+                  />
+                }
+              />
+              <Route
+                path="/search"
+                element={<SearchView site={site.data || {}} />}
+              />
+              <Route path="/play" element={<Player />} />
+              <Route path="/plugins" element={<Plugins />} />
+              <Route path="/downloads" element={<DownloadsPage />} />
+              <Route path="/resources" element={<ResourceSearch />} />
+              <Route path="/magnet" element={<MagnetPlayer />} />
+              <Route
+                path="/favorites"
+                element={<Personal kind="favorites" />}
+              />
+              <Route
+                path="/play-stats"
+                element={<Profile user={session.data} />}
+              />
+              <Route
+                path="/history"
+                element={<Personal kind="playrecords" />}
+              />
+              <Route
+                path="/live"
+                element={<Live admin={session.data.role === "owner"} />}
+              />
+              <Route
+                path="/douban"
+                element={
+                  <CustomCollection
+                    site={site.data || {}}
+                    loading={site.isPending}
+                  />
+                }
+              />
+              <Route path="/discover" element={<Discovery />} />
+              <Route path="/watch-room" element={<Rooms />} />
+              <Route path="/nas" element={<NasLibrary />} />
+              <Route path="/emby" element={<Integrations />} />
+              <Route path="/tvbox" element={<Integrations />} />
+              <Route
+                path="/admin"
+                element={
+                  session.data.admin ? (
+                    <Admin />
+                  ) : (
+                    <Problem>
+                      {t("需要管理员权限", "Administrator access required")}
+                    </Problem>
+                  )
+                }
+              />
+              {["/login", "/register"].map((path) => (
+                <Route
+                  key={path}
+                  path={path}
+                  element={
+                    <Navigate
+                      to={destination(loc.pathname, loc.search, loc.hash)}
+                      replace
+                    />
+                  }
+                />
+              ))}
+              <Route
+                path="*"
+                element={
+                  <Problem>
+                    {t("页面不存在", "Page not found")}{" "}
+                    <Link to="/">{t("返回片库", "Back to library")}</Link>
+                  </Problem>
+                }
+              />
+            </Routes>
+          </Suspense>
+        </ScreenBoundary>
+      </Shell>
+    </ProviderRouteSettings>
   );
 }
 function LocalApp() {
@@ -637,10 +502,11 @@ function LocalApp() {
     </I18nProvider>
   );
 }
-createRoot(document.getElementById("root")!).render(
-  <QueryClientProvider client={client}>
-    <BrowserRouter useTransitions={false}>
-      <LocalApp />
-    </BrowserRouter>
-  </QueryClientProvider>,
-);
+if (!document.documentElement.hasAttribute("data-lune-offline"))
+  createRoot(document.getElementById("root")!).render(
+    <QueryClientProvider client={client}>
+      <BrowserRouter useTransitions={false}>
+        <LocalApp />
+      </BrowserRouter>
+    </QueryClientProvider>,
+  );

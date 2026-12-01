@@ -1,6 +1,6 @@
 use super::{
     AppState, Duration, Failure, Json, Params, Query, Result, Source, Sources, State, StatusCode,
-    UPSTREAM, Value, field, json, url,
+    UPSTREAM, Url, Value, field, json, url,
 };
 use regex::Regex;
 use std::{collections::HashSet, sync::LazyLock};
@@ -18,6 +18,13 @@ static SKETCH: LazyLock<Regex> = LazyLock::new(|| {
 });
 static COVER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"https?://[^"'\s<>]+?\.jpg"#).expect("poster pattern"));
+static IMAGE_META: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<meta\s+[^<>]*?(?:property|name)\s*=\s*["'](?:og:image(?::url)?|twitter:image)["'][^<>]*>"#).expect("image metadata pattern")
+});
+static META_CONTENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)\scontent\s*=\s*(?:"([^"]+)"|'([^']+)')"#)
+        .expect("image URL attribute pattern")
+});
 static DETAIL_YEAR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r">([0-9]{4})<").expect("HTML year pattern"));
 static SEASON: LazyLock<Regex> = LazyLock::new(|| {
@@ -111,14 +118,31 @@ pub(super) fn items(data: &Value) -> &[Value] {
 fn numeric(v: &Value, keys: &[&str], fallback: usize) -> usize {
     text(v, keys).parse().unwrap_or(fallback)
 }
-fn basic(item: &Value) -> Option<Value> {
+fn poster_url(value: &str, base: &Url) -> Option<String> {
+    let value = html_escape::decode_html_entities(value.trim());
+    if value.is_empty() {
+        return None;
+    }
+    let url = base.join(&value).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.has_host() && !url.authority().contains('@'))
+        .then(|| url.into())
+}
+fn basic(site: &Source, item: &Value) -> Option<Value> {
     let id = text(item, &["vod_id", "id"]);
     let title = text(item, &["vod_name", "title"]);
     if id.is_empty() || title.is_empty() {
         return None;
     }
+    let poster = Url::parse(&site.address)
+        .ok()
+        .and_then(|base| {
+            ["vod_pic", "pic", "poster", "cover", "vod_pic_thumb"]
+                .iter()
+                .find_map(|key| poster_url(item[*key].as_str()?, &base))
+        })
+        .unwrap_or_default();
     Some(
-        json!({"id":id,"title":title,"year":text(item,&["vod_year","year"]),"poster":text(item,&["vod_pic","pic"]),"type_name":text(item,&["type_name"]),"remarks":text(item,&["vod_remarks","remarks"])}),
+        json!({"id":id,"title":title,"year":text(item,&["vod_year","year"]),"poster":poster,"type_name":text(item,&["type_name"]),"remarks":text(item,&["vod_remarks","remarks"])}),
     )
 }
 fn playback(raw: &str) -> (Vec<String>, Vec<String>) {
@@ -152,7 +176,7 @@ fn playback(raw: &str) -> (Vec<String>, Vec<String>) {
     best
 }
 pub(super) fn video(site: &Source, item: &Value, detail: bool) -> Option<Value> {
-    let mut result = basic(item)?;
+    let mut result = basic(site, item)?;
     let content = text(item, &["vod_content"]);
     let (mut urls, titles) = playback(item["vod_play_url"].as_str().unwrap_or_default());
     if urls.is_empty() {
@@ -213,7 +237,7 @@ pub(super) async fn payload(
     ttl: Duration,
     params: &[(&str, &str)],
 ) -> Result<Value> {
-    let body = state
+    let document = state
         .catalog
         .fetch(
             site,
@@ -226,10 +250,14 @@ pub(super) async fn payload(
             },
         )
         .await?;
-    match serde_json::from_slice(body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&body)) {
-        Ok(value) => Ok(value),
+    let body = &document.bytes;
+    match serde_json::from_slice(body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body)) {
+        Ok(value) => {
+            state.catalog.accepted(&document).await;
+            Ok(value)
+        }
         Err(_) => {
-            state.catalog.cache.lock().await.discard(&body);
+            state.catalog.discard(&document).await;
             Err(UPSTREAM)
         }
     }
@@ -265,7 +293,7 @@ async fn browse(
     let data = payload(&state, site, cfg.ttl, &params).await?;
     let results: Vec<_> = items(&data)
         .iter()
-        .filter_map(|item| Some((basic(item)?, item)))
+        .filter_map(|item| Some((basic(site, item)?, item)))
         .enumerate()
         .map(|(i, (mut row, item))| {
             if i < 5
@@ -324,11 +352,11 @@ async fn html_detail(state: &AppState, site: &Source, ttl: Duration, id: &str) -
         "{}/index.php/vod/detail/id/{id}.html",
         endpoint.path().trim_end_matches('/')
     ));
-    let bytes = state
+    let document = state
         .catalog
-        .fetch(site, endpoint, ttl, super::CacheKind::Vod)
+        .fetch(site, endpoint, ttl, super::CacheKind::Html)
         .await?;
-    let body = String::from_utf8_lossy(&bytes);
+    let body = String::from_utf8_lossy(&document.bytes);
     let capture = |expr: &Regex| {
         expr.captures(&body)
             .and_then(|c| c.get(1))
@@ -342,10 +370,23 @@ async fn html_detail(state: &AppState, site: &Source, ttl: Duration, id: &str) -
         .filter(|s| seen.insert(*s))
         .collect();
     if episodes.is_empty() {
+        state.catalog.discard(&document).await;
         return Err(Failure(StatusCode::NOT_FOUND, "未找到匹配的视频源"));
     }
+    state.catalog.accepted(&document).await;
+    let poster = IMAGE_META
+        .find_iter(&body)
+        .find_map(|tag| {
+            let attrs = META_CONTENT.captures(tag.as_str())?;
+            poster_url(
+                attrs.get(1).or_else(|| attrs.get(2))?.as_str(),
+                &document.url,
+            )
+        })
+        .or_else(|| poster_url(COVER.find(&body)?.as_str(), &document.url))
+        .unwrap_or_default();
     Ok(
-        json!({"id":id,"title":capture(&HEADING),"poster":COVER.find(&body).map(|m|m.as_str()).unwrap_or_default(),"episodes_titles":(1..=episodes.len()).map(|i|i.to_string()).collect::<Vec<_>>(),"episodes":episodes,"year":capture(&DETAIL_YEAR),"desc":capture(&SKETCH),"source":site.key,"source_name":site.name}),
+        json!({"id":id,"title":capture(&HEADING),"poster":poster,"episodes_titles":(1..=episodes.len()).map(|i|i.to_string()).collect::<Vec<_>>(),"episodes":episodes,"year":capture(&DETAIL_YEAR),"desc":capture(&SKETCH),"source":site.key,"source_name":site.name}),
     )
 }
 pub(super) async fn detail(
@@ -384,15 +425,26 @@ pub(super) async fn lookup_detail(
     ttl: Duration,
     id: &str,
 ) -> Result<Value> {
-    if !site.detail.is_empty()
-        && let Ok(result) = html_detail(state, site, ttl, id).await
-    {
-        return Ok(result);
+    lookup_detail_checked(state, site, ttl, id, std::future::ready(Ok(()))).await
+}
+
+pub(super) async fn lookup_detail_checked<E: From<Failure>>(
+    state: &AppState,
+    site: &Source,
+    ttl: Duration,
+    id: &str,
+    before_fallback: impl Future<Output = std::result::Result<(), E>>,
+) -> std::result::Result<Value, E> {
+    if !site.detail.is_empty() {
+        if let Ok(result) = html_detail(state, site, ttl, id).await {
+            return Ok(result);
+        }
+        before_fallback.await?;
     }
     let data = payload(state, site, ttl, &[("ac", "videolist"), ("ids", id)]).await?;
     items(&data)
         .iter()
         .filter_map(|v| video(site, v, true))
         .find(|v| v["id"] == id)
-        .ok_or(Failure(StatusCode::NOT_FOUND, "未找到匹配的视频源"))
+        .ok_or_else(|| Failure(StatusCode::NOT_FOUND, "未找到匹配的视频源").into())
 }

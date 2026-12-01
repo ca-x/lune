@@ -68,6 +68,7 @@ async fn contract(uri: &str) {
         owner: "owner".into(),
         catalog: Default::default(),
         rooms: Default::default(),
+        plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let hash = hash_secret("test-fixture".into()).await.unwrap();
     for name in ["owner", "staff", "alice", "bob"] {

@@ -117,6 +117,9 @@ async fn manage(
     } else {
         None
     };
+    let magnet = matches!(action, "deleteUser" | "ban")
+        .then(|| s.plugins.service::<crate::magnet::MagnetPlayer>())
+        .transpose()?;
     let tx = s.db.begin().await?;
     storage::lock_viewer(&tx, &name).await?;
     let target = viewer::Entity::find_by_id(&name).one(&tx).await?;
@@ -146,6 +149,7 @@ async fn manage(
                 "setAdmin" | "cancelAdmin" => row.admin = Set(action == "setAdmin"),
                 "ban" | "unban" => row.banned = Set(action == "ban"),
                 "changePassword" => {
+                    super::credentials::mark_local(&tx, &name).await?;
                     row.hash = Set(new_hash.ok_or_else(|| Error::bad("缺少新密码"))?)
                 }
                 _ => return Err(Error::bad("未知操作")),
@@ -155,7 +159,32 @@ async fn manage(
         }
     }
     tx.commit().await?;
-    Ok(Json(json!({"ok":true,"success":true})))
+    let mut result = json!({"ok":true,"success":true});
+    if let Some(player) = magnet {
+        let cleanup = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            player.purge_revoked(&s, Some(&name)),
+        )
+        .await;
+        let pending = match cleanup {
+            Ok(Ok(())) => false,
+            outcome => {
+                let cause = if outcome.is_err() {
+                    "timeout"
+                } else {
+                    "query error"
+                };
+                tracing::warn!(
+                    action,
+                    cause,
+                    "account change committed; magnet job cleanup awaits the session monitor"
+                );
+                true
+            }
+        };
+        result["cleanupPending"] = Value::Bool(pending);
+    }
+    Ok(Json(result))
 }
 
 fn iso(time: i64) -> Option<String> {

@@ -202,6 +202,7 @@ async fn directory_discloses_only_live_opt_in_rooms_and_public_fields() {
         owner: "site-owner".into(),
         http: Default::default(),
         rooms: Default::default(),
+        plugins: crate::plugins::Runtime::start().await.unwrap(),
         catalog: Default::default(),
     };
     let mut listed = room();

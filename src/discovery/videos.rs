@@ -124,8 +124,7 @@ async fn youtube(state: &AppState, params: YoutubeQuery, search: Option<&str>) -
         return Err(Error::bad("Invalid region"));
     }
     let endpoint = if search.is_some() { "search" } else { "videos" };
-    let mut request = state
-        .http
+    let mut request = crate::integrations::client()?
         .get(format!("https://www.googleapis.com/youtube/v3/{endpoint}"))
         .header("x-goog-api-key", string(cfg, "apiKey"))
         .query(&[("part", "snippet"), ("regionCode", region.as_str())])

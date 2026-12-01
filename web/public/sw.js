@@ -1,16 +1,21 @@
 /* Only anonymously fetchable build output belongs in Cache Storage. */
-const SHELL = 'lune-pwa-shell-v2';
-const PREVIOUS_SHELL = 'lune-pwa-shell-v1';
+const SHELL = 'lune-pwa-shell-v5';
+const PREVIOUS_SHELLS = ['lune-pwa-shell-v4', 'lune-pwa-shell-v3', 'lune-pwa-shell-v2', 'lune-pwa-shell-v1'];
 const ASSETS = 'lune-pwa-assets-v1';
 const INSTALL = 'lune-pwa-install-v1';
 const INDEX = '/index.html';
 const bundlePath = /^\/assets\/[\w.-]+-[\w-]{8}\.(js|css)$/;
 const manifests = ['/manifest.webmanifest', '/manifest-en.webmanifest'];
 const publicFiles = new Map([
+  ['/earthrise.webp', /^image\/webp$/],
   ...manifests.map(path => [path, /^application\/(manifest\+json|json)$/]),
   ...['64', '180', '192', '512'].map(size => [`/icon-${size}.png`, /^image\/png$/]),
 ]);
-const pages = new Set(['/', '/index.html', '/login', '/register', '/source-browser', '/search', '/play', '/favorites', '/history', '/play-stats', '/live', '/douban', '/discover', '/watch-room', '/emby', '/tvbox', '/admin']);
+const pages = new Set([
+  '/', '/index.html', '/login', '/register', '/source-browser', '/search', '/play',
+  '/favorites', '/history', '/play-stats', '/live', '/douban', '/discover', '/watch-room',
+  '/emby', '/tvbox', '/plugins', '/admin', '/nas', '/resources', '/downloads', '/magnet',
+]);
 
 function mimeFor(path) {
   if (bundlePath.test(path)) return path.endsWith('.js') ? /^(application|text)\/(java|ecma)script$/ : /^text\/css$/;
@@ -49,7 +54,7 @@ async function installShell() {
   if (!html.includes('id="lune-offline"')) throw Error('Expected Lune shell');
   const core = corePaths(html);
   if (core.length > 16 || !core.some(path => path.endsWith('.js'))) throw Error('Expected production entry');
-  core.push('/icon-64.png');
+  core.push('/icon-64.png', '/earthrise.webp');
   const previous = await shell.match(INDEX);
   const previousHtml = previous && await previous.text();
   for (const path of core) {
@@ -62,15 +67,16 @@ async function installShell() {
   if (previousHtml !== html) {
     let priorCore = corePaths(previousHtml || '');
     if (!previous) {
-      // An earlier worker can still finish writing v1 while this worker installs.
-      // Import its immutable entry assets only, so it cannot roll back our HTML.
-      const legacy = await caches.match(INDEX, { cacheName: PREVIOUS_SHELL });
-      if (legacy) {
+      // Keep a still-open tab's previous entry without allowing its worker to change our HTML.
+      for (const cacheName of PREVIOUS_SHELLS) {
+        const legacy = await caches.match(INDEX, { cacheName });
+        if (!legacy) continue;
         priorCore = corePaths(await legacy.text());
         for (const path of priorCore.filter(path => !core.includes(path))) {
-          const asset = await caches.match(path, { cacheName: PREVIOUS_SHELL });
+          const asset = await caches.match(path, { cacheName });
           if (asset && publicResponse(asset, path, mimeFor(path))) await shell.put(path, asset);
         }
+        break;
       }
     }
     await shell.put(INDEX, response);
@@ -113,7 +119,7 @@ self.addEventListener('install', event => {
   event.waitUntil(Promise.all([refreshShell(), installManifests()]).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {
-  event.waitUntil(self.clients.claim().then(() => caches.delete(PREVIOUS_SHELL)));
+  event.waitUntil(self.clients.claim().then(() => Promise.all(PREVIOUS_SHELLS.map(name => caches.delete(name)))));
 });
 self.addEventListener('message', event => {
   if (event.origin !== self.location.origin || event.data?.type !== 'warm' || !Array.isArray(event.data.paths)) return;
@@ -127,7 +133,7 @@ self.addEventListener('message', event => {
 });
 
 async function publicFile(request, path) {
-  const cacheName = manifests.includes(path) ? INSTALL : path === '/icon-64.png' ? SHELL : ASSETS;
+  const cacheName = manifests.includes(path) ? INSTALL : (path === '/icon-64.png' || path === '/earthrise.webp') ? SHELL : ASSETS;
   // Manifest and icon names are stable across releases. Revalidate their content on use.
   try {
     const response = await anonymous(path, 'no-cache');

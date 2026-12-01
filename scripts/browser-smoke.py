@@ -12,11 +12,11 @@ import re
 import shutil
 import subprocess
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 # Keep the test import and generated media out of the checkout.
 sys.dont_write_bytecode = True
-from smoke import CONFIG, KEY, TITLE, arguments, check, setup
+from smoke import CONFIG, FILM_ID, KEY, TITLE, arguments, check, setup
 
 
 def generate_media(directory):
@@ -79,7 +79,7 @@ def choose_theme(page, english, choice):
     page.get_by_role('button', name=panel_name, exact=True).click()
     panel = page.get_by_role('dialog', name=panel_name, exact=True)
     assert_layout(page, panel)
-    modes = panel.get_by_role('group', name='Appearance' if english else '显示模式', exact=True)
+    modes = panel.get_by_role('group', name='Display mode' if english else '显示模式', exact=True)
     labels = ('System', 'Light', 'Dark') if english else ('跟随系统', '浅色', '深色')
     expect(modes.get_by_role('radio')).to_have_count(len(labels))
     for label in labels:
@@ -106,7 +106,7 @@ def play(page, name, mobile=False):
         page.wait_for_function("document.querySelector('video')?.src", timeout=15_000)
         if not mobile:
             page.get_by_role('button', name='Playback', exact=True).wait_for()
-            page.get_by_role('heading', name=TITLE, exact=True).click()
+            video.focus()
         if video.evaluate('v => v.paused'):
             if mobile:
                 video.scroll_into_view_if_needed()
@@ -123,7 +123,10 @@ def play(page, name, mobile=False):
         }''', arg=[start, frames], timeout=15_000)
         if not mobile:
             page.keyboard.press('Space')
-            page.wait_for_function("document.querySelector('video').paused")
+            page.wait_for_function("""() => {
+                const v = document.querySelector('video');
+                return v.paused && !v.ended && v.currentTime < v.duration - 2;
+            }""", timeout=2000)
         end = video.evaluate('v => v.currentTime')
     except Exception as error:
         state = video.evaluate('''v => ({time: v.currentTime, readyState: v.readyState,
@@ -136,14 +139,22 @@ def play(page, name, mobile=False):
 def keyboard(page):
     video = page.locator('video')
     heading = page.get_by_role('heading', name=TITLE, exact=True)
+    if not video.evaluate('v => v.paused'):
+        video.focus()
+        page.keyboard.press('Space')
+        page.wait_for_function("document.querySelector('video').paused && !document.querySelector('video').ended")
     heading.click()
-    check(page.evaluate('document.activeElement === document.body'), 'expected page keyboard focus')
+    focus = page.evaluate("document.activeElement.tagName + '#' + document.activeElement.id")
+    check(page.evaluate("document.activeElement.matches('body, html, main#content')"), 'expected page keyboard focus')
     start = video.evaluate('v => v.currentTime')
     scroll = page.evaluate('window.scrollY')
     page.keyboard.press('Space')
-    page.wait_for_function("t => document.querySelector('video').currentTime > t + 0.25", arg=start)
+    try:
+        page.wait_for_function("t => document.querySelector('video').currentTime > t + 0.25", arg=start, timeout=2000)
+    except Exception as error:
+        raise AssertionError(f'Space did not start the paused video with focus on {focus}') from error
     page.keyboard.press('Space')
-    page.wait_for_function("document.querySelector('video').paused")
+    page.wait_for_function("document.querySelector('video').paused && !document.querySelector('video').ended", timeout=2000)
     check(abs(page.evaluate('window.scrollY') - scroll) < 2, 'Space scrolled instead of controlling the player')
     paused = video.evaluate('v => v.currentTime')
     page.keyboard.press('ArrowRight')
@@ -218,6 +229,8 @@ def featured_titles(page):
 
 
 def desktop(page, app, upstream):
+    from playwright.sync_api import expect
+
     page.goto('/login')
     page.get_by_label('用户名', exact=True).wait_for()
     check_identity(page, english=False)
@@ -252,7 +265,19 @@ def desktop(page, app, upstream):
     check(saved.value.ok, f'config editor PUT returned HTTP {saved.value.status}')
     check(page.request.get(CONFIG).json() == config, 'persisted config differs from submitted editor contents')
     nav.get_by_role('link', name='Library').click()
-    page.get_by_role('combobox', name='Video source').select_option('fast')
+    sources = page.get_by_role('combobox', name='Video source')
+    expect(sources).to_have_value('')
+    cards = page.locator('a.film-card')
+    for title in (TITLE, TITLE + ' Archive'):
+        card = cards.filter(has=page.get_by_text(title, exact=True))
+        expect(card).to_have_count(1)
+        target = urlsplit(card.get_attribute('href'))
+        check(target.path == '/play' and parse_qs(target.query) == {'title': [title], 'year': ['2026']},
+              'default library must link to the title across all sources')
+    sources.select_option('fast')
+    card = cards.filter(has=page.get_by_text(TITLE, exact=True))
+    expect(card).to_have_attribute('href', re.compile(r'[?&]source=fast(?:&|$)'))
+    check(parse_qs(urlsplit(card.get_attribute('href')).query)['id'] == [FILM_ID], 'specific source lost the CMS ID')
     featured_titles(page)
     page.get_by_role('button', name='Fixture films').click()
     browse_filters(page)
@@ -298,8 +323,8 @@ def desktop(page, app, upstream):
         const v = document.querySelector('video');
         return v && v.readyState >= 1 && Math.abs(v.currentTime - Math.floor(position)) < 1;
     }''', arg=position, timeout=10_000)
-    keyboard(page)
     print('PASS  Desktop language/theme, config editor, progressive search, favorite and resume after restart', flush=True)
+    keyboard(page)
 
 
 def mobile(page, app, upstream):
@@ -330,6 +355,13 @@ def mobile(page, app, upstream):
 
 def run(args, playwright):
     with setup(args.binary) as (app, upstream):
+        app.stop()
+        app.env.update(HTTPS_PROXY=upstream.origin, HTTP_PROXY=upstream.origin, NO_PROXY='127.0.0.1,localhost')
+        app.start()
+        app.login().close()
+        config = app.client.json(CONFIG)
+        config['DoubanConfig'] = {'enabled': False}
+        app.client.json(CONFIG, method='PUT', data=config)
         generate_media(upstream.media_dir)
         browser = playwright.chromium.launch(executable_path=args.chromium)
         try:

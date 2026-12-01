@@ -30,6 +30,18 @@ function currentPalette(): Palette {
   const value = get("palette");
   return value === "tide" || value === "amber" ? value : "moon";
 }
+const connection = (navigator as Navigator & {
+  connection?: EventTarget & { saveData?: boolean; effectiveType?: string };
+}).connection;
+function updateDataPreference() {
+  const slow = connection?.effectiveType;
+  document.documentElement.toggleAttribute(
+    "data-save-data",
+    !!connection?.saveData || slow === "2g" || slow === "slow-2g",
+  );
+}
+connection?.addEventListener?.("change", updateDataPreference);
+updateDataPreference();
 function update() {
   const root = document.documentElement,
     mode = currentMode();

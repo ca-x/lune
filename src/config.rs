@@ -32,7 +32,9 @@ fn defaults() -> Value {
             "FluidSearch":env_text("NEXT_PUBLIC_FLUID_SEARCH","true")!="false",
             "DisableYellowFilter":env_text("NEXT_PUBLIC_DISABLE_YELLOW_FILTER","false")=="true",
             "DoubanProxyType":env_text("NEXT_PUBLIC_DOUBAN_PROXY_TYPE","direct"),"DoubanProxy":env_text("NEXT_PUBLIC_DOUBAN_PROXY",""),
-            "DoubanImageProxyType":env_text("NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE","direct"),"DoubanImageProxy":env_text("NEXT_PUBLIC_DOUBAN_IMAGE_PROXY",""),
+            "DoubanImageProxyType":env_text("NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE","server"),"DoubanImageProxy":env_text("NEXT_PUBLIC_DOUBAN_IMAGE_PROXY",""),
+            "BangumiApiType":env_text("NEXT_PUBLIC_BANGUMI_API_TYPE","cmliussss"),"BangumiApiProxy":env_text("NEXT_PUBLIC_BANGUMI_API_PROXY",""),
+            "BangumiImageProxyType":env_text("NEXT_PUBLIC_BANGUMI_IMAGE_PROXY_TYPE","server"),"BangumiImageProxy":env_text("NEXT_PUBLIC_BANGUMI_IMAGE_PROXY",""),
             "TMDBApiKey":env_text("TMDB_API_KEY","")},
         "UserConfig":{"AllowRegister":true,"RequireInviteCode":false}})
 }
@@ -132,7 +134,7 @@ pub(super) async fn public(State(state): State<AppState>) -> Reply {
     let users = &value["UserConfig"];
     let require = users["RequireInviteCode"].as_bool().unwrap_or(false);
     Ok(Json(
-        json!({"SiteName":site["SiteName"].as_str().unwrap_or("月白"),"Announcement":site["Announcement"].as_str().unwrap_or_default(),
+        json!({"providerRoutes":crate::discovery::provider_defaults(&value),"SiteName":site["SiteName"].as_str().unwrap_or("月白"),"Announcement":site["Announcement"].as_str().unwrap_or_default(),
         "StorageType":match state.db.get_database_backend() {sea_orm::DbBackend::Sqlite => "sqlite", sea_orm::DbBackend::Postgres => "postgres", sea_orm::DbBackend::MySql => "mysql"},"Version":env!("CARGO_PKG_VERSION"),"AllowRegister":users["AllowRegister"].as_bool().unwrap_or(true),"RequireInviteCode":require,"requireInviteCode":require,
         "FluidSearch":site["FluidSearch"].as_bool().unwrap_or(true),"custom_category":category_rows(&value).iter().filter(|c| c["disabled"] != true).map(|c|json!({"name":c["name"].as_str().filter(|s| !s.is_empty()).or_else(|| c["query"].as_str()),"type":c["type"].as_str(),"query":c["query"].as_str()})).collect::<Vec<_>>() }),
     ))
@@ -167,11 +169,15 @@ async fn raw(
 ) -> Result<([(axum::http::HeaderName, String); 1], Json<Value>), Error> {
     owner(&user, &state)?;
     let value = state.config().await?;
-    Ok(([(header::ETAG, version(&value))], Json(value)))
+    let tag = version(&value);
+    let mut value = value;
+    crate::integrations::mask_emby_keys(&mut value);
+    Ok(([(header::ETAG, tag)], Json(value)))
 }
 async fn full(State(state): State<AppState>, Extension(user): Extension<User>) -> Reply {
     owner(&user, &state)?;
     let mut value = state.config().await?;
+    crate::integrations::mask_emby_keys(&mut value);
     value["ConfigFile"] = Value::String(value.to_string());
     Ok(Json(json!({"Role":"owner","Config":value})))
 }
@@ -179,7 +185,7 @@ async fn save(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     headers: HeaderMap,
-    Json(value): Json<Value>,
+    Json(mut value): Json<Value>,
 ) -> Reply {
     owner(&user, &state)?;
     validate(&value)?;
@@ -194,6 +200,7 @@ async fn save(
             "Configuration changed since it was opened".into(),
         ));
     }
+    crate::integrations::restore_emby_keys(&mut value, &current)?;
     storage::save_config(&tx, &value).await?;
     tx.commit().await?;
     Ok(Json(json!({"success":true})))
@@ -204,11 +211,16 @@ async fn site(
     Json(site): Json<Value>,
 ) -> Reply {
     owner(&user, &state)?;
-    if !site.is_object() {
+    let Value::Object(changes) = site else {
         return Err(Error::bad("expected site settings"));
-    }
+    };
     edit(&state, |value| {
-        value["SiteConfig"] = site;
+        // Older settings forms submit only the fields they know about.
+        if let Some(saved) = value["SiteConfig"].as_object_mut() {
+            saved.extend(changes);
+        } else {
+            value["SiteConfig"] = Value::Object(changes);
+        }
         Ok(())
     })
     .await
@@ -238,10 +250,11 @@ async fn legacy_save(
     Json(input): Json<FileUpdate>,
 ) -> Reply {
     owner(&user, &state)?;
-    let imported: Value = serde_json::from_str(&input.config_file)
+    let mut imported: Value = serde_json::from_str(&input.config_file)
         .map_err(|_| Error::bad("invalid configFile JSON"))?;
     validate(&imported)?;
     edit(&state, |value| {
+        crate::integrations::restore_emby_keys(&mut imported, value)?;
         for key in [
             "api_site",
             "custom_category",

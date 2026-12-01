@@ -17,5 +17,10 @@ services:
     env_file: .env
     volumes:
       - lune-data:/app/data
+  cache:
+    image: valkey/valkey:8-alpine
+    profiles: [cache]
+    restart: unless-stopped
+    command: ["valkey-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
 volumes:
   lune-data:

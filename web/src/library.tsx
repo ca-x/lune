@@ -1,3 +1,4 @@
+import { useProviderPoster } from "./useProviderPoster";
 import { useEffect, useState, useRef, useLayoutEffect } from "react";
 import {
   SearchField,
@@ -21,6 +22,7 @@ import {
   ChevronRight,
   X,
   Clock3,
+  Clapperboard,
   Play,
   Trash2,
 } from "lucide-react";
@@ -32,29 +34,39 @@ import {
   post,
   query,
   safeMedia,
-  savedFilms,
   useApi,
   type Collection,
   type Film,
-  type Listing,
   type Site,
   type Session,
   type Source,
 } from "./api";
 import { Button, Empty, Grid, More, Poster, Problem, Waiting } from "./ui";
 
+import {
+  AggregateGrid,
+  SourceNotice,
+  groupTitles,
+  titleLink,
+  useCatalogPages,
+  type TitleGroup,
+} from "./aggregateLibrary";
+import "./aggregateLibrary.css";
+import { useSavedFilms } from "./catalogPosters";
+import { HomeDouban, LibrarySections } from "./HomeDouban";
 import { CategoryLinks } from "./collections";
+import { useEnabledSourceKeys, usePluginEnabled, usePluginSources } from "./plugins";
 import { useSourceSearch } from "./useSourceSearch";
 import { useText } from "./preferences";
 
 type Category = { type_id: string | number; type_name: string };
-function Spotlight({ films }: { films: Film[] }) {
+function Spotlight({ films }: { films: (Film | TitleGroup)[] }) {
   const t = useText(),
     [index, setIndex] = useState(0),
     [failed, setFailed] = useState("");
   const active = index % films.length,
     film = films[active],
-    src = safeMedia(film.poster);
+    src = useProviderPoster(safeMedia(film.poster));
   const step = (offset: number) =>
     setIndex((i) => (i + films.length + offset) % films.length);
   return (
@@ -78,12 +90,13 @@ function Spotlight({ films }: { films: Film[] }) {
         {src && failed !== src ? (
           <img
             src={src}
+            referrerPolicy="no-referrer"
             alt=""
             fetchPriority="high"
             onError={() => setFailed(src)}
           />
         ) : (
-          <span>{Array.from(film.title)[0]}</span>
+          <span><Clapperboard size={64} strokeWidth={1.25} /></span>
         )}
       </div>
       <div className="spotlight-copy">
@@ -99,8 +112,11 @@ function Spotlight({ films }: { films: Film[] }) {
         </div>
         {film.desc && <p>{film.desc}</p>}
         <Link
-          to={filmLink(film)}
-          state={{ autoplay: true }}
+          to={"candidates" in film ? titleLink(film) : filmLink(film)}
+          state={{
+            autoplay: true,
+            candidates: "candidates" in film ? film.candidates : undefined,
+          }}
           className="spotlight-play"
         >
           <Play size={16} fill="currentColor" />
@@ -134,7 +150,8 @@ function Spotlight({ films }: { films: Film[] }) {
 }
 function ContinueShelf({ records }: { records?: Collection }) {
   const t = useText(),
-    films = savedFilms(records).slice(0, 12);
+    enabled = useEnabledSourceKeys("playback"),
+    films = useSavedFilms(records).filter((f) => enabled?.has(f.source)).slice(0, 12);
   const rail = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ left: false, right: false });
   useEffect(() => {
@@ -244,11 +261,12 @@ function ContinueShelf({ records }: { records?: Collection }) {
 export function Browse({ admin, site }: { admin: boolean; site: Site }) {
   const t = useText(),
     [params, setParams] = useSearchParams();
-  const sources = useApi<Source[]>("/api/sources");
+  const sources = usePluginSources("playback");
   const history = useApi<Collection>("/api/playrecords");
-  const source =
-    sources.data?.find((s) => s.key === params.get("source")) ||
-    sources.data?.[0];
+  const requested = params.get("source") || "";
+  const source = sources.data?.find((s) => s.key === requested);
+  const selected = requested ? (source ? [source] : []) : sources.data || [];
+  const genre = params.get("genre") || "";
   const category = params.get("type_id") || "",
     page = Math.max(1, Number(params.get("page")) || 1);
   const categories = useApi<{ categories: Category[] }>(
@@ -261,25 +279,19 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
   const [showFilters, setShowFilters] = useState(
     !!(term || year || sort !== "source"),
   );
-  const list = useApi<Listing>(
-    query(term ? "/api/source-browser/search" : "/api/source-browser/list", {
-      source: source?.key,
-      ...(term ? { q: term } : { type_id: category }),
-      page,
-    }),
-    !!source,
-  );
+  const list = useCatalogPages(selected, page, source ? category : "", term);
   function filter(values: Record<string, string>) {
     const next = new URLSearchParams(params);
-    next.set("source", source?.key || "");
     for (const [k, v] of Object.entries(values)) {
       if (v) next.set(k, v);
       else next.delete(k);
     }
     setParams(next);
   }
-  const items = (list.data?.items || []).filter(
-    (f) => !year || String(f.year) === year,
+  const items = list.films.filter(
+    (f) =>
+      (!year || String(f.year) === year) &&
+      (source || !genre || f.type_name === genre),
   );
   if (sort === "title" || sort === "title-desc") {
     const byTitle = new Intl.Collator(t("zh-CN", "en"), { numeric: true });
@@ -298,19 +310,26 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
     });
   const years = [
     ...new Set(
-      [
-        year,
-        ...(list.data?.items || []).map((f) => String(f.year || "")),
-      ].filter(Boolean),
+      [year, ...list.films.map((f) => String(f.year || ""))].filter(Boolean),
     ),
   ]
     .sort()
     .reverse();
-  const catalog = source
-    ? items.map((f) => ({ ...f, source: source.key, source_name: source.name }))
-    : [];
+  const grouped = source ? [] : groupTitles(items);
+  const catalog = source ? items : grouped;
+  const categoriesShown = source
+    ? categories.data?.categories || []
+    : [
+        ...new Set(
+          [genre, ...list.films.map((f) => f.type_name)].filter(
+            (name): name is string => !!name,
+          ),
+        ),
+      ].map((name) => ({ type_name: name, type_id: name }));
   const landing =
-    !category && !term && !year && page === 1 && sort === "source";
+    !category && !genre && !term && !year && page === 1 && sort === "source";
+  const douban = usePluginEnabled("douban-catalog") === true;
+  const showDouban = douban && landing && !requested;
   const featured = landing ? catalog.slice(0, 5) : [];
   return (
     <>
@@ -321,17 +340,18 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
         </div>
         <SearchBox />
       </header>
+      {landing && !requested && <LibrarySections douban={showDouban} />}
       {featured.length > 0 ? (
         <Spotlight key={source?.key} films={featured} />
-      ) : landing && (sources.isPending || (source && list.isPending)) ? (
+      ) : landing && (sources.isPending || list.pending) ? (
         <div className="spotlight spotlight-loading" aria-hidden="true">
           <i />
           <i />
         </div>
       ) : null}
       <ContinueShelf records={history.data} />
-      <CategoryLinks site={site} />
-      <section className="library-section catalog-section">
+      {douban && <CategoryLinks site={site} />}
+      <section id="source-catalog" className="library-section catalog-section">
         <div className="section-head">
           <h2>{t("浏览影片", "Browse titles")}</h2>
           {(sources.data?.length || 0) > 0 && (
@@ -348,9 +368,20 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
               </button>
               <select
                 aria-label={t("影视源", "Video source")}
-                value={source?.key}
-                onChange={(e) => setParams({ source: e.target.value })}
+                value={requested}
+                onChange={(e) =>
+                  filter({
+                    source: e.target.value,
+                    type_id: "",
+                    genre: "",
+                    page: "",
+                  })
+                }
               >
+                <option value="">{t("全部来源", "All sources")}</option>
+                {requested && !source && (
+                  <option value={requested}>{requested}</option>
+                )}
                 {sources.data?.map((s) => (
                   <option value={s.key} key={s.key}>
                     {s.name}
@@ -366,7 +397,17 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
           <Problem retry={() => sources.refetch()}>
             {message(sources.error)}
           </Problem>
-        ) : !source ? (
+        ) : requested && !source ? (
+          <Empty
+            title={t("此片源不可用", "This source is unavailable")}
+            action={
+              <Link to="/">{t("浏览全部来源", "Browse all sources")}</Link>
+            }
+          />
+        ) : !selected.length && sources.available ? (
+          <Empty title={t("播放源均已停用", "All playback sources are off")}
+            action={<More to="/plugins">{t("管理插件", "Manage plugins")}</More>} />
+        ) : !selected.length ? (
           <div className="first-run">
             <div>
               <h2>{t("片库还没有影视源", "Your library is empty")}</h2>
@@ -392,9 +433,11 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
         ) : (
           <>
             {showFilters && (
-              <div id="browse-filters" className="browse-filters">
+              <div id="browse-filters" className="catalog-filters">
                 <form
-                  key={term + source.key}
+                  role="search"
+                  aria-labelledby="catalog-query-label"
+                  key={term + requested}
                   onSubmit={(e) => {
                     e.preventDefault();
                     filter({
@@ -402,73 +445,92 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
                         new FormData(e.currentTarget).get("query") || "",
                       ).trim(),
                       type_id: "",
+                      genre: "",
                       year: "",
                       page: "1",
                     });
                   }}
                 >
+                  <h3 id="catalog-query-label">{t("片名搜索", "Title search")}</h3>
                   <label>
-                    {t("在此片源中搜索", "Search this source")}
+                    {source
+                      ? t("在此片源中搜索", "Search this source")
+                      : t("搜索全部片源", "Search all sources")}
                     <input name="query" type="search" defaultValue={term} />
                   </label>
                   <Button className="secondary" type="submit">
                     {t("搜索", "Search")}
                   </Button>
                 </form>
-                <label>
-                  {t("本页排序", "Sort this page")}
-                  <select
-                    value={sort}
-                    onChange={(e) => filter({ sort: e.target.value })}
-                  >
-                    <option value="source">
-                      {t("片源顺序", "Source order")}
-                    </option>
-                    <option value="title">{t("片名正序", "Title A–Z")}</option>
-                    <option value="title-desc">
-                      {t("片名倒序", "Title Z–A")}
-                    </option>
-                    <option value="newest">
-                      {t("年份从新到旧", "Newest first")}
-                    </option>
-                    <option value="oldest">
-                      {t("年份从旧到新", "Oldest first")}
-                    </option>
-                  </select>
-                </label>
-                <label>
-                  {t("本页年份", "Year on this page")}
-                  <select
-                    value={year}
-                    onChange={(e) => filter({ year: e.target.value })}
-                  >
-                    <option value="">{t("全部年份", "All years")}</option>
-                    {years.map((y) => (
-                      <option key={y}>{y}</option>
-                    ))}
-                  </select>
-                </label>
+                <fieldset className="page-filters">
+                  <legend>{t("本页显示", "Page display")}</legend>
+                  <label>
+                    {t("本页排序", "Sort this page")}
+                    <select
+                      value={sort}
+                      onChange={(e) => filter({ sort: e.target.value })}
+                    >
+                      <option value="source">
+                        {t("片源顺序", "Source order")}
+                      </option>
+                      <option value="title">{t("片名正序", "Title A–Z")}</option>
+                      <option value="title-desc">
+                        {t("片名倒序", "Title Z–A")}
+                      </option>
+                      <option value="newest">
+                        {t("年份从新到旧", "Newest first")}
+                      </option>
+                      <option value="oldest">
+                        {t("年份从旧到新", "Oldest first")}
+                      </option>
+                    </select>
+                  </label>
+                  <label>
+                    {t("本页年份", "Year on this page")}
+                    <select
+                      value={year}
+                      onChange={(e) => filter({ year: e.target.value })}
+                    >
+                      <option value="">{t("全部年份", "All years")}</option>
+                      {years.map((y) => (
+                        <option key={y}>{y}</option>
+                      ))}
+                    </select>
+                  </label>
+                </fieldset>
               </div>
             )}
-            {!!categories.data?.categories.length && (
-              <div className="filter-row" aria-label={t("分类", "Categories")}>
+            {!!categoriesShown.length && (
+              <div className="filter-row" role="group" aria-label={t("分类", "Categories")}>
                 <button
-                  aria-pressed={!category}
-                  className={!category ? "chosen" : ""}
+                  aria-pressed={!category && !genre}
+                  className={!category && !genre ? "chosen" : ""}
                   onClick={() =>
-                    filter({ type_id: "", q: "", year: "", page: "1" })
+                    filter({
+                      type_id: "",
+                      genre: "",
+                      q: "",
+                      year: "",
+                      page: "1",
+                    })
                   }
                 >
                   {t("全部", "All")}
                 </button>
-                {categories.data.categories.map((c) => (
+                {categoriesShown.map((c) => (
                   <button
                     key={c.type_id}
-                    aria-pressed={String(c.type_id) === category}
-                    className={String(c.type_id) === category ? "chosen" : ""}
+                    aria-pressed={
+                      String(c.type_id) === (source ? category : genre)
+                    }
+                    className={
+                      String(c.type_id) === (source ? category : genre)
+                        ? "chosen"
+                        : ""
+                    }
                     onClick={() =>
                       filter({
-                        type_id: String(c.type_id),
+                        [source ? "type_id" : "genre"]: String(c.type_id),
                         q: "",
                         year: "",
                         page: "1",
@@ -480,18 +542,27 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
                 ))}
               </div>
             )}
-            {list.isPending ? (
+            {catalog.length ? (
+              source ? (
+                <Grid films={items} />
+              ) : (
+                <AggregateGrid films={grouped} />
+              )
+            ) : list.pending ? (
               <Waiting />
-            ) : list.isError ? (
-              <Problem retry={() => list.refetch()}>
-                {message(list.error)}
-              </Problem>
-            ) : items.length ? (
-              <Grid films={catalog} />
-            ) : (
+            ) : !list.failures ? (
               <Empty title={t("本页暂无影片", "No titles on this page")} />
+            ) : null}
+            {list.pending && catalog.length > 0 && (
+              <div className="search-status" role="status">
+                {t(
+                  `已收到 ${list.done} / ${list.total} 个片源响应`,
+                  `${list.done} / ${list.total} sources checked`,
+                )}
+              </div>
             )}
-            {list.data && list.data.meta.pagecount > 1 && (
+            <SourceNotice failures={list.failures} retry={list.retry} />
+            {(list.pageCount > 1 || page > 1) && (
               <div className="pagination">
                 <Button
                   className="secondary"
@@ -502,11 +573,11 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
                   {t("上一页", "Previous")}
                 </Button>
                 <span>
-                  {page} / {list.data.meta.pagecount}
+                  {page} / {Math.max(page, list.pageCount)}
                 </span>
                 <Button
                   className="secondary"
-                  disabled={page >= list.data.meta.pagecount}
+                  disabled={page >= Math.max(page, list.pageCount)}
                   onClick={() => filter({ page: String(page + 1) })}
                 >
                   {t("下一页", "Next")}
@@ -517,6 +588,7 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
           </>
         )}
       </section>
+      {showDouban && <HomeDouban />}
     </>
   );
 }
@@ -527,7 +599,19 @@ function recentKey() {
     client.getQueryData<Session>(["/api/session"])?.username,
   ];
 }
-function SearchResults({ films }: { films: Film[] }) {
+function SearchResults({
+  films,
+  grouped,
+  sources,
+  pending,
+  failed,
+}: {
+  films: Film[];
+  grouped: TitleGroup[];
+  sources: Source[];
+  pending: boolean;
+  failed: boolean;
+}) {
   const t = useText(),
     location = useLocation(),
     navigation = useNavigationType(),
@@ -549,10 +633,10 @@ function SearchResults({ films }: { films: Film[] }) {
     navigation === "POP"
       ? client.getQueryData<ReturnPosition>(returnKey)
       : undefined;
-  const sources = new Map(films.map((f) => [f.source, f.source_name]));
-  const filtered = source ? films.filter((f) => f.source === source) : films;
+  const filtered = source ? films : grouped;
+  const hrefFor = source ? filmLink : titleLink;
   const restoredIndex = position
-    ? filtered.findIndex((f) => filmLink(f) === position.href)
+    ? filtered.findIndex((f) => hrefFor(f) === position.href)
     : -1;
   useLayoutEffect(() => {
     if (!position || restored.current || restoredIndex < 0) return;
@@ -570,17 +654,17 @@ function SearchResults({ films }: { films: Film[] }) {
         ? target.closest("a.film-card")?.getAttribute("href")
         : null;
     if (!href) return;
-    const film = filtered.find((f) => filmLink(f) === href);
+    const film = filtered.find((f) => hrefFor(f) === href);
     if (!film) return;
     client.setQueryData(returnKey, { scroll: window.scrollY, href });
     client.setQueryData<Film[]>(recentKey(), (old) =>
-      [film, ...(old || []).filter((f) => filmLink(f) !== href)].slice(0, 8),
+      [film, ...(old || []).filter((f) => hrefFor(f) !== href)].slice(0, 8),
     );
   }
   return (
     <>
       <div className="result-controls">
-        {(sources.size > 1 || source) && (
+        {(sources.length > 0 || source) && (
           <label className="inline-label">
             {t("来源", "Source")}
             <select
@@ -593,10 +677,10 @@ function SearchResults({ films }: { films: Film[] }) {
               }}
             >
               <option value="">{t("全部来源", "All sources")}</option>
-              {source && !sources.has(source) && (
+              {source && !sources.some((s) => s.key === source) && (
                 <option value={source}>{source}</option>
               )}
-              {Array.from(sources, ([key, name]) => (
+              {sources.map(({ key, name }) => (
                 <option key={key} value={key}>
                   {name}
                 </option>
@@ -628,24 +712,57 @@ function SearchResults({ films }: { films: Film[] }) {
         onClickCapture={(e) => remember(e.target)}
       >
         {filtered.length ? (
-          <Grid
-            films={filtered}
-            initialLimit={Math.max(48, restoredIndex + 1)}
-            searchFrom={location.pathname + location.search}
-          />
-        ) : (
+          source ? (
+            <Grid
+              films={filtered}
+              initialLimit={Math.max(48, restoredIndex + 1)}
+              searchFrom={location.pathname + location.search}
+            />
+          ) : (
+            <AggregateGrid
+              films={grouped}
+              initialLimit={Math.max(48, restoredIndex + 1)}
+              searchFrom={location.pathname + location.search}
+            />
+          )
+        ) : !failed && !pending ? (
           <Empty
-            title={t("该来源暂无结果", "No results from this source yet")}
+            title={t("没有找到匹配的影片", "No matching titles")}
+            hint={t(
+              "试试更短的片名，或换个关键词。",
+              "Try a shorter title or a different search term.",
+            )}
           />
-        )}
+        ) : null}
       </div>
     </>
   );
 }
 function ResultSet({ term, fluid }: { term: string; fluid: boolean }) {
-  const t = useText(),
-    { progress, retry } = useSourceSearch(term, fluid);
-  const count = progress.results.length;
+  const t = useText();
+  const [params] = useSearchParams();
+  const requested = params.get("source") || "";
+  const sources = usePluginSources("playback");
+  const selected = (sources.data || []).filter(
+    (s) => !requested || s.key === requested,
+  );
+  const stream = fluid && !requested && typeof EventSource !== "undefined";
+  const live = useSourceSearch(stream ? term : "", true);
+  const pages = useCatalogPages(stream ? [] : selected, 1, "", term, true);
+  const progress = stream
+    ? live.progress
+    : {
+        results: pages.films,
+        finished: !pages.pending && !sources.isPending,
+        done: pages.done,
+        total: pages.total,
+        failures: pages.failures,
+        error: undefined,
+      };
+  const retry = stream ? live.retry : pages.retry;
+  const grouped = requested ? [] : groupTitles(progress.results);
+  const count = requested ? progress.results.length : grouped.length;
+  const unavailable = !!requested && sources.isSuccess && !selected.length;
   return (
     <section className="library-section search-results">
       <header className="section-head">
@@ -671,34 +788,32 @@ function ResultSet({ term, fluid }: { term: string; fluid: boolean }) {
           )}
         </div>
       </header>
-      {progress.error && <Problem retry={retry}>{progress.error}</Problem>}
-      {progress.failures > 0 && (
-        <Problem retry={retry}>
-          {t(
-            `${progress.failures} 个源暂时不可用`,
-            `${progress.failures} ${progress.failures === 1 ? "source" : "sources"} unavailable`,
-          )}
+      <SearchResults
+        films={progress.results}
+        grouped={grouped}
+        sources={sources.data || []}
+        pending={!progress.finished}
+        failed={Boolean(
+          progress.error || progress.failures || sources.isError || unavailable,
+        )}
+      />
+      {unavailable && (
+        <Empty title={t("此片源不可用", "This source is unavailable")} />
+      )}
+      {sources.isError && (
+        <Problem retry={() => sources.refetch()}>
+          {message(sources.error)}
         </Problem>
       )}
-      {count > 0 ? (
-        <SearchResults films={progress.results} />
-      ) : progress.finished && !progress.error && !progress.failures ? (
-        <Empty
-          title={t("没有找到匹配的影片", "No matching titles")}
-          hint={t(
-            "试试更短的片名，或换个关键词。",
-            "Try a shorter title or a different search term.",
-          )}
-        />
-      ) : (
-        !progress.finished && (
-          <div className="search-skeleton" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-            <i />
-          </div>
-        )
+      {progress.error && !sources.isError && <Problem retry={retry}>{progress.error}</Problem>}
+      <SourceNotice failures={progress.failures} retry={retry} />
+      {!count && !progress.finished && (
+        <div className="search-skeleton" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+          <i />
+        </div>
       )}
     </section>
   );
@@ -709,14 +824,16 @@ export function SearchView({ site }: { site: Site }) {
     t = useText();
   const history = useApi<string[]>("/api/searchhistory"),
     records = useApi<Collection>("/api/playrecords", !term);
+  const enabled = useEnabledSourceKeys("playback");
+  const saved = useSavedFilms(records.data);
   const recent = Array.from(
     new Map(
       [
         ...(client.getQueryData<Film[]>(recentKey()) || []),
-        ...savedFilms(records.data),
+        ...saved,
       ].map((f) => [filmLink(f), f]),
     ).values(),
-  ).slice(0, 6);
+  ).filter((f) => enabled?.has(f.source)).slice(0, 6);
   useEffect(() => {
     if (term)
       void post<string[]>("/api/searchhistory", { keyword: term })
@@ -738,7 +855,14 @@ export function SearchView({ site }: { site: Site }) {
               <h2>{t("最近搜索", "Recent searches")}</h2>
               <div className="filter-row">
                 {history.data.map((k) => (
-                  <button key={k} onClick={() => setParams({ q: k })}>
+                  <button
+                    key={k}
+                    onClick={() => {
+                      const next = new URLSearchParams(params);
+                      next.set("q", k);
+                      setParams(next);
+                    }}
+                  >
                     <Clock3 size={15} />
                     {k}
                   </button>
@@ -780,7 +904,7 @@ export function Personal({ kind }: { kind: "favorites" | "playrecords" }) {
     rows = useApi<Collection>(url),
     [manage, setManage] = useState(false),
     [error, setError] = useState("");
-  const films = savedFilms(rows.data);
+  const films = useSavedFilms(rows.data);
   async function remove(key: string) {
     try {
       await deleteMedia(url, key);
@@ -859,13 +983,18 @@ export function SearchBox({ initial = "" }: { initial?: string }) {
     loc = useLocation(),
     field = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState(initial);
+  const source =
+    loc.pathname === "/search"
+      ? new URLSearchParams(loc.search).get("source") || undefined
+      : undefined;
   const submit = () => {
     const term = value.trim();
-    if (term) nav(query("/search", { q: term }));
+    if (term) nav(query("/search", { q: term, source }));
   };
   const clear = () => {
     setValue("");
-    if (initial) nav("/search", { state: { focusSearch: true } });
+    if (initial)
+      nav(query("/search", { source }), { state: { focusSearch: true } });
     else field.current?.focus();
   };
   useEffect(() => {

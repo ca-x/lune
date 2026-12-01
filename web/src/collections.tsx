@@ -1,3 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
+import { providerListing } from "./providerData";
+import { usePlugins } from "./plugins";
+import { dataRoute, useProviderRoutes } from "./providerRoutes";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { message, query, useApi, type Site } from "./api";
@@ -36,8 +40,9 @@ export function CategoryLinks({
   current?: Category;
 }) {
   const t = useText(),
-    items = categories(site);
-  if (!items.length) return null;
+    items = categories(site),
+    enabled = useProviderRoutes().doubanCatalog;
+  if (enabled !== true || !items.length) return null;
   return (
     <nav
       className="category-links"
@@ -62,13 +67,12 @@ export function CategoryLinks({
     </nav>
   );
 }
+type CollectionProps = { site: Site; loading: boolean };
+
 export function CustomCollection({
   site,
   loading,
-}: {
-  site: Site;
-  loading: boolean;
-}) {
+}: CollectionProps) {
   const [params, setParams] = useSearchParams(),
     t = useText(),
     items = categories(site),
@@ -86,7 +90,25 @@ export function CustomCollection({
       tag: category?.query,
       page,
     }),
-    list = useApi<Listing>(url, !!category && params.get("type") === "custom");
+    routes = useProviderRoutes(),
+    { choice, key } = dataRoute(routes, "douban"),
+    custom = !!category && params.get("type") === "custom",
+    { permissions, list: plugins } = usePlugins(),
+    douban = permissions?.enabled.has('douban-catalog') === true,
+    status = useApi<{ providers: { id: string; available: boolean }[] }>(
+      "/api/discovery/providers",
+      douban && custom && choice.mode === "custom",
+    ),
+    allowed =
+      choice.mode !== "custom" ||
+      status.data?.providers.some((p) => p.id === "douban" && p.available),
+    list = useQuery<Listing>({
+      queryKey: [...key, url],
+      queryFn: ({ signal }) =>
+        providerListing("douban", url, choice, routes.site.doubanData, signal),
+      enabled: douban && custom && !!allowed,
+      retry: false,
+    });
   const paginate = (page: number) => {
     const next = new URLSearchParams(params);
     next.set("page", String(page));
@@ -94,6 +116,8 @@ export function CustomCollection({
   };
   if (params.get("type") !== "custom")
     return <Navigate replace to="/discover?provider=douban" />;
+  if (!permissions) return plugins.isError ? <Problem retry={plugins.refetch}>{message(plugins.error)}</Problem> : <Waiting/>;
+  if (!douban) return <Empty title={t('豆瓣片单未启用', 'Douban catalog is off')} action={<Link className="text-action" to="/plugins">{t('打开插件页', 'Open plugins')}</Link>}/>;
   if (loading) return <Waiting />;
   if (!category)
     return (
@@ -127,7 +151,18 @@ export function CustomCollection({
         </div>
       </header>
       <CategoryLinks site={site} current={category} />
-      {list.isPending ? (
+      {choice.mode === "custom" && status.isError ? (
+        <Problem retry={status.refetch}>
+          {t("无法读取服务状态。", "Could not load provider status.")}
+        </Problem>
+      ) : status.isSuccess && !allowed ? (
+        <Problem>
+          {t(
+            "管理员已关闭豆瓣服务。",
+            "Douban is disabled by the administrator.",
+          )}
+        </Problem>
+      ) : list.isPending ? (
         <Waiting />
       ) : list.isError ? (
         <Problem retry={() => list.refetch()}>{message(list.error)}</Problem>
@@ -142,7 +177,7 @@ export function CustomCollection({
                 year: item.date?.match(/\d{4}/)?.[0],
               })}
             >
-              <Poster film={{ poster: item.image || "" }} />
+              <Poster film={{ poster: item.image || "", title: item.title }} provider="douban" />
               <strong>{item.title}</strong>
               <small>
                 {[

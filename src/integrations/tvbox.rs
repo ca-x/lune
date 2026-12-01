@@ -10,13 +10,16 @@ use subtle::ConstantTimeEq;
 use url::Url;
 
 use super::{Result, client, fetch_json, http_url, identifier, upstream_error};
-use crate::{AppState, Error, account::User, catalog::SourceAccess};
+use crate::{AppState, Error, account::User, catalog, storage::entities::viewer};
+use sea_orm::EntityTrait;
+use std::collections::HashSet;
 
 const CONFIG_PATH: &str = "/api/tvbox/config";
 
 struct Device<'a> {
     token: &'a str,
     base: Url,
+    username: Option<&'a str>,
 }
 impl<'a> Device<'a> {
     fn configured(raw: &'a Value) -> Option<Self> {
@@ -29,7 +32,15 @@ impl<'a> Device<'a> {
         if token.len() < 32 || !identifier(token) || base.query().is_some() {
             return None;
         }
-        Some(Self { token, base })
+        let username = match cfg.get("username") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_str().map(str::trim).filter(|s| !s.is_empty())?),
+        };
+        Some(Self {
+            token,
+            base,
+            username,
+        })
     }
     fn authenticate(raw: &'a Value, presented: Option<&str>) -> Result<Self> {
         let dev = Self::configured(raw).ok_or_else(Error::unauthorized)?;
@@ -62,47 +73,44 @@ fn credentials<'a>(headers: &'a HeaderMap, query: Option<&'a str>) -> Option<&'a
     query
 }
 
-struct Site<'a> {
-    key: &'a str,
-    adult: bool,
-    name: &'a str,
+struct Site {
+    key: String,
+    name: String,
     url: Url,
-    ua: Option<&'a str>,
+    ua: String,
 }
-fn sites(raw: &Value) -> Vec<Site<'_>> {
-    let entries = raw.get("SourceConfig").unwrap_or(&raw["api_site"]);
-    let candidates: Vec<(&str, &Value)> = match entries {
-        Value::Object(map) => map.iter().map(|(k, v)| (k.as_str(), v)).collect(),
-        Value::Array(list) => list
-            .iter()
-            .filter_map(|v| Some((v["key"].as_str()?, v)))
-            .collect(),
-        _ => return Vec::new(),
-    };
-    candidates
-        .into_iter()
-        .filter_map(|(key, v)| {
-            if key.is_empty()
-                || matches!(key, "." | "..")
-                || key.chars().count() > 128
-                || key.contains(['/', '\\'])
-                || v["disabled"] == true
-            {
-                return None;
-            }
-            let url = http_url(v["api"].as_str()?)?;
-            if url.path().to_ascii_lowercase().ends_with(".jar") {
-                return None;
-            }
-            Some(Site {
-                key,
-                adult: v["is_adult"] == true,
-                name: v["name"].as_str().unwrap_or(key),
-                url,
-                ua: v["ua"].as_str().filter(|s| !s.is_empty()),
-            })
+impl Site {
+    fn from_source(s: catalog::Source) -> Option<Self> {
+        if matches!(s.key.as_str(), "." | "..")
+            || s.key.chars().count() > 128
+            || s.key.contains(['/', '\\'])
+        {
+            return None;
+        }
+        let url = http_url(&s.address)?;
+        if url.path().to_ascii_lowercase().ends_with(".jar") {
+            return None;
+        }
+        Some(Self {
+            key: s.key,
+            name: s.name,
+            url,
+            ua: s.ua,
         })
-        .collect()
+    }
+}
+
+impl Device<'_> {
+    async fn sites(&self, state: &AppState, raw: &Value) -> Result<Vec<Site>> {
+        if let Some(username) = self.username {
+            let bound = viewer::Entity::find_by_id(username).one(&state.db).await?;
+            if !bound.is_some_and(|user| !user.banned) {
+                return Err(Error::forbidden());
+            }
+        }
+        let sources = catalog::device_sites(state, raw, self.username).await?;
+        Ok(sources.into_iter().filter_map(Site::from_source).collect())
+    }
 }
 
 pub(super) async fn status(
@@ -111,11 +119,17 @@ pub(super) async fn status(
 ) -> Result<Json<Value>> {
     let raw = state.config().await?;
     let dev = Device::configured(&raw);
-    let summaries = if dev.is_some() {
-        let access = SourceAccess::new(&raw, &user.username);
-        sites(&raw)
-            .iter()
-            .filter(|site| access.permits(site.key, site.adult))
+    let summaries = if let Some(device) = &dev {
+        let viewer_keys: HashSet<_> = catalog::cms_for_user(&state, &raw, &user.username)
+            .await?
+            .into_iter()
+            .map(|s| s.key)
+            .collect();
+        device
+            .sites(&state, &raw)
+            .await?
+            .into_iter()
+            .filter(|s| viewer_keys.contains(&s.key))
             .map(|s| json!({"id":s.key,"name":s.name}))
             .collect()
     } else {
@@ -142,9 +156,9 @@ pub(super) async fn config(
     let raw = state.config().await?;
     let dev = Device::authenticate(&raw, credentials(&headers, access.token.as_deref()))?;
     let mut entries = Vec::new();
-    for s in sites(&raw) {
+    for s in dev.sites(&state, &raw).await? {
         // Put credentials in the configured site's path: TVBox clients construct their own query string.
-        let api = dev.url(&["api", "tvbox", "site", s.key, dev.token])?;
+        let api = dev.url(&["api", "tvbox", "site", &s.key, dev.token])?;
         entries.push(json!({"key":s.key,"name":s.name,"type":1,"api":api.as_str(),"searchable":1,"quickSearch":1,"filterable":0}));
     }
     Ok(Json(json!({"sites":entries})))
@@ -204,15 +218,15 @@ fn project(value: &Value, fields: &[&str]) -> Value {
             .collect(),
     )
 }
-async fn cms(raw: &Value, source: &str, query: CmsQuery) -> Result<Json<Value>> {
-    let mut site = sites(raw)
+async fn cms(sites: Vec<Site>, source: &str, query: CmsQuery) -> Result<Json<Value>> {
+    let mut site = sites
         .into_iter()
         .find(|s| s.key == source)
         .ok_or_else(Error::forbidden)?;
     query.apply(&mut site.url)?;
     let mut request = client()?.get(site.url);
-    if let Some(ua) = site.ua {
-        request = request.header(header::USER_AGENT, ua)
+    if !site.ua.is_empty() {
+        request = request.header(header::USER_AGENT, site.ua)
     }
     let data = fetch_json(request).await?;
     if !data["class"].is_array() && !data["list"].is_array() {
@@ -275,11 +289,11 @@ pub(super) async fn search(
     uri: Uri,
 ) -> Result<Json<Value>> {
     let raw = state.config().await?;
-    Device::authenticate(&raw, credentials(&headers, access.token.as_deref()))?;
+    let dev = Device::authenticate(&raw, credentials(&headers, access.token.as_deref()))?;
     let Query(query) = Query::<Search>::try_from_uri(&uri)
         .map_err(|_| Error::bad("Expected source, wd and an optional page number"))?;
     cms(
-        &raw,
+        dev.sites(&state, &raw).await?,
         &query.source,
         CmsQuery {
             ac: Some("detail".into()),
@@ -297,8 +311,8 @@ pub(super) async fn site(
     uri: Uri,
 ) -> Result<Json<Value>> {
     let raw = state.config().await?;
-    Device::authenticate(&raw, Some(&token))?;
+    let dev = Device::authenticate(&raw, Some(&token))?;
     let Query(query) =
         Query::<CmsQuery>::try_from_uri(&uri).map_err(|_| Error::bad("Invalid CMS query"))?;
-    cms(&raw, &source, query).await
+    cms(dev.sites(&state, &raw).await?, &source, query).await
 }

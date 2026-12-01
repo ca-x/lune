@@ -1,5 +1,5 @@
 use super::{
-    Flows, bind_cookie, bound_key, browser, browser_result,
+    Flows, bind_cookie, bindings, bound_key, browser, browser_result,
     config::{Provider, https_url, providers, registration},
     identity, random,
 };
@@ -58,7 +58,13 @@ type Client = CoreClient<
     EndpointMaybeSet,
     EndpointMaybeSet,
 >;
+pub(super) enum Purpose {
+    Login,
+    Bind(bindings::Target),
+    Probe(Box<Provider>, String),
+}
 pub(super) struct Grant {
+    purpose: Purpose,
     issuer: String,
     client_id: String,
     provider: String,
@@ -153,8 +159,20 @@ impl Discovery {
 }
 
 pub(super) async fn discover(flows: &Flows, p: &Provider) -> Result<Client, Error> {
+    discover_with_slot(flows, p, flows.discovery.slot(&p.issuer)?).await
+}
+
+pub(super) async fn probe_discovery(flows: &Flows, p: &Provider) -> Result<Client, Error> {
+    // A deliberate diagnostic should observe the current IdP, even just after an outage.
+    discover_with_slot(flows, p, Arc::default()).await
+}
+
+async fn discover_with_slot(
+    flows: &Flows,
+    p: &Provider,
+    slot: CachedMetadata,
+) -> Result<Client, Error> {
     let site = flows.site()?;
-    let slot = flows.discovery.slot(&p.issuer)?;
     let metadata = slot
         .get_or_try_init(|| async {
             let _permit = flows.network.try_acquire().map_err(|_| upstream())?;
@@ -234,20 +252,26 @@ pub(super) async fn discover(flows: &Flows, p: &Provider) -> Result<Client, Erro
     .set_redirect_uri(redirect))
 }
 
-fn authorize(client: &Client, p: &Provider) -> (Url, CsrfToken, Grant) {
+fn authorize(client: &Client, p: &Provider, purpose: Purpose) -> (Url, CsrfToken, Grant) {
     let (challenge, pkce) = PkceCodeChallenge::new_random_sha256();
-    let (url, state, nonce) = client
+    let request = client
         .authorize_url(
             CoreAuthenticationFlow::AuthorizationCode,
             CsrfToken::new_random,
             Nonce::new_random,
         )
-        .set_pkce_challenge(challenge)
-        .url();
+        .set_pkce_challenge(challenge);
+    let request = if !matches!(purpose, Purpose::Login) {
+        request.add_prompt(openidconnect::core::CoreAuthPrompt::SelectAccount)
+    } else {
+        request
+    };
+    let (url, state, nonce) = request.url();
     (
         url,
         state,
         Grant {
+            purpose,
             issuer: p.issuer.clone(),
             provider: p.id.clone(),
             client_id: p.client_id.clone(),
@@ -270,16 +294,35 @@ pub(super) async fn login(
                 .into_iter()
                 .find(|p| query.provider.as_ref().is_none_or(|id| id == &p.id))
                 .ok_or_else(Error::forbidden)?;
-            let client = discover(&flows, &p).await?;
-            let (url, state, grant) = authorize(&client, &p);
-            let secret = browser(&headers).map(str::to_owned).unwrap_or_else(random);
-            flows
-                .oidc
-                .insert(bound_key(&digest(&secret), state.secret()), grant)?;
-            bind_cookie(Redirect::to(url.as_str()).into_response(), &secret)
+            begin(&flows, &p, &headers, Purpose::Login).await
         }
         .await,
     )
+}
+
+pub(super) async fn begin(
+    flows: &Flows,
+    p: &Provider,
+    headers: &HeaderMap,
+    purpose: Purpose,
+) -> Result<Response, Error> {
+    let client = if matches!(purpose, Purpose::Probe(_, _)) {
+        probe_discovery(flows, p).await?
+    } else {
+        discover(flows, p).await?
+    };
+    let linking = !matches!(purpose, Purpose::Login);
+    let (url, state, grant) = authorize(&client, p, purpose);
+    let secret = browser(headers).map(str::to_owned).unwrap_or_else(random);
+    flows
+        .oidc
+        .insert(bound_key(&digest(&secret), state.secret()), grant)?;
+    let response = if linking {
+        axum::Json(serde_json::json!({"url":url.as_str()})).into_response()
+    } else {
+        Redirect::to(url.as_str()).into_response()
+    };
+    bind_cookie(response, &secret)
 }
 
 async fn exchange(
@@ -347,12 +390,21 @@ pub(super) async fn callback(
     Query(q): Query<Callback>,
     headers: HeaderMap,
 ) -> Response {
-    browser_result(
-        async move {
-            let secret = browser(&headers).ok_or_else(Error::unauthorized)?;
-            let grant = flows.oidc.take(&bound_key(&digest(secret), &q.state))?;
+    let Some(mut grant) = browser(&headers)
+        .and_then(|secret| flows.oidc.take(&bound_key(&digest(secret), &q.state)).ok())
+    else {
+        return browser_result(Err(Error::unauthorized()));
+    };
+    let purpose = std::mem::replace(&mut grant.purpose, Purpose::Login);
+    let linking = matches!(purpose, Purpose::Bind(_));
+    let probing = matches!(purpose, Purpose::Probe(_, _));
+    let result = async move {
+        let p = if let Purpose::Probe(p, session) = &purpose {
+            super::diagnostics::check(&state, &headers, session).await?;
+            *p.clone()
+        } else {
             let cfg = state.config().await?;
-            let p = providers(&cfg)
+            providers(&cfg)
                 .into_iter()
                 .find(|p| {
                     p.id == grant.provider
@@ -360,35 +412,53 @@ pub(super) async fn callback(
                         && p.issuer == grant.issuer
                         && p.client_id == grant.client_id
                 })
-                .ok_or_else(Error::forbidden)?;
-            if path.as_deref() != (!p.legacy).then_some(&p.id)
-                || q.iss.as_ref().is_some_and(|iss| iss != &p.issuer)
-                || q.error.is_some()
-            {
-                return Err(Error::unauthorized());
-            }
-            let code = q
-                .code
-                .filter(|c| !c.is_empty())
-                .ok_or_else(Error::unauthorized)?;
-            let client = discover(&flows, &p).await?;
-            let sub = {
-                let _permit = flows.network.try_acquire().map_err(|_| upstream())?;
-                exchange(&flows.http, &client, grant, &p, code).await?
-            };
-            let mut session = identity::sign_in(&state, ["oidc", &p.issuer, &sub], |cfg| {
-                if !providers(cfg).contains(&p) {
-                    return Err(Error::forbidden());
-                }
-                Ok(registration(cfg, p.enable_registration))
-            })
-            .await?;
-            let mut response = Redirect::to("/").into_response();
-            if let Some(cookie) = session.headers_mut().remove(header::SET_COOKIE) {
-                response.headers_mut().insert(header::SET_COOKIE, cookie);
-            }
-            Ok(response)
+                .ok_or_else(Error::forbidden)?
+        };
+        if path.as_deref() != (!p.legacy).then_some(&p.id)
+            || q.iss.as_ref().is_some_and(|iss| iss != &p.issuer)
+            || q.error.is_some()
+        {
+            return Err(Error::unauthorized());
         }
-        .await,
-    )
+        let code = q
+            .code
+            .filter(|c| !c.is_empty())
+            .ok_or_else(Error::unauthorized)?;
+        let client = if probing {
+            probe_discovery(&flows, &p).await?
+        } else {
+            discover(&flows, &p).await?
+        };
+        let sub = {
+            let _permit = flows.network.try_acquire().map_err(|_| upstream())?;
+            exchange(&flows.http, &client, grant, &p, code).await?
+        };
+        if probing {
+            return Ok(super::diagnostics::result(true));
+        }
+        if let Purpose::Bind(target) = purpose {
+            bindings::complete(&state, &headers, &p, &sub, target).await?;
+            return Ok(Redirect::to(&format!("{}&oidc=linked", bindings::SETTINGS)).into_response());
+        }
+        let mut session = identity::sign_in(&state, ["oidc", &p.issuer, &sub], |cfg| {
+            if !providers(cfg).contains(&p) {
+                return Err(Error::forbidden());
+            }
+            Ok(registration(cfg, p.enable_registration))
+        })
+        .await?;
+        let mut response = Redirect::to("/").into_response();
+        if let Some(cookie) = session.headers_mut().remove(header::SET_COOKIE) {
+            response.headers_mut().insert(header::SET_COOKIE, cookie);
+        }
+        Ok(response)
+    }
+    .await;
+    if probing && result.is_err() {
+        super::diagnostics::result(false)
+    } else if linking && result.is_err() {
+        Redirect::to(&format!("{}&oidc=failed", bindings::SETTINGS)).into_response()
+    } else {
+        browser_result(result)
+    }
 }

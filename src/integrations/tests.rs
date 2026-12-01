@@ -6,17 +6,26 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 use tower::ServiceExt;
 
 use super::{public_routes, routes};
 use crate::{AppState, storage};
+
+mod emby_plugins;
 
 const TOKEN: &str = "device-token-with-32-or-more-characters";
 const MEDIA_KEY: &str = "emby-test-key";
 const ITEM: &str = "/api/emby/home/items/movie";
 
 async fn upstream(
+    axum::Extension(calls): axum::Extension<Arc<AtomicUsize>>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -30,6 +39,10 @@ async fn upstream(
         assert!(!q.contains_key("url"));
         assert_eq!(param("configured"), Some("yes"));
         return Json(json!({"page":param("pg"),"class":[{"type_id":5,"type_name":"Cinema"}],"spider":"omit","list":[{"vod_id":1,"vod_name":param("wd"),"vod_play_url":"Play$https://media.example/one.mp4"}]})).into_response();
+    }
+    calls.fetch_add(1, Ordering::Relaxed);
+    if uri.path() == "/prefix/emby/Users/viewer/Views" && !headers.contains_key("x-emby-token") {
+        return StatusCode::UNAUTHORIZED.into_response();
     }
     assert_eq!(headers.get("x-emby-token").unwrap(), MEDIA_KEY);
     assert!(!uri.to_string().contains(MEDIA_KEY));
@@ -98,14 +111,14 @@ async fn upstream(
     }
 }
 
-async fn fixture() -> (AppState, Router) {
+async fn fixture() -> (AppState, Router, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, Router::new().fallback(upstream))
-            .await
-            .unwrap()
-    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let server = Router::new()
+        .fallback(upstream)
+        .layer(axum::Extension(calls.clone()));
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
     let db = storage::connect("sqlite::memory:").await.unwrap();
     let config = json!({"emby":{"sources":[{"id":"home","name":"Home","user_id":"viewer","api_key":MEDIA_KEY,"url":format!("http://{address}/prefix/emby/")},{"id":"bad","url":"file:///x"}]},
         "tvbox":{"enabled":true,"public_url":"https://lune.example","device_token":TOKEN},"api_site":{"archive":{"api":format!("http://{address}/cms?configured=yes")},"off":{"api":"https://disabled.example","disabled":true},"jar":{"api":"https://disabled.example/spider.jar"}}});
@@ -115,6 +128,7 @@ async fn fixture() -> (AppState, Router) {
         http: reqwest::Client::new(),
         owner: "owner".into(),
         rooms: Default::default(),
+        plugins: crate::plugins::Runtime::start().await.unwrap(),
         catalog: Default::default(),
     };
     let current = crate::account::User {
@@ -126,7 +140,7 @@ async fn fixture() -> (AppState, Router) {
         .layer(axum::Extension(current))
         .merge(public_routes())
         .with_state(state.clone());
-    (state, app)
+    (state, app, calls)
 }
 async fn request(app: &Router, method: Method, path: &str, headers: &[(&str, &str)]) -> Response {
     let mut req = Request::builder().method(method).uri(path);
@@ -152,7 +166,7 @@ async fn read_json(app: &Router, path: &str, headers: &[(&str, &str)]) -> Value 
 
 #[tokio::test]
 async fn emby_browse_search_and_detail_project_only_display_metadata() {
-    let (_, app) = fixture().await;
+    let (_, app, _) = fixture().await;
     assert_eq!(
         read_json(&app, "/api/emby/sources", &[]).await,
         json!([{"id":"home","name":"Home"}])
@@ -183,7 +197,7 @@ async fn emby_browse_search_and_detail_project_only_display_metadata() {
 
 #[tokio::test]
 async fn streams_forward_ranges_and_validators_and_drop_upstream_cookies() {
-    let (_, app) = fixture().await;
+    let (_, app, _) = fixture().await;
     let path = format!("{ITEM}/stream");
     for method in [Method::GET, Method::HEAD] {
         let res = request(
@@ -229,7 +243,7 @@ async fn streams_forward_ranges_and_validators_and_drop_upstream_cookies() {
 
 #[tokio::test]
 async fn device_config_and_cms_only_use_configured_sites_and_dedicated_credentials() {
-    let (state, app) = fixture().await;
+    let (state, app, _) = fixture().await;
     let status = read_json(&app, "/api/tvbox/status", &[]).await;
     assert_eq!(status["sites"], json!([{"id":"archive","name":"archive"}]));
     assert!(!status.to_string().contains(TOKEN));
@@ -307,7 +321,7 @@ async fn device_config_and_cms_only_use_configured_sites_and_dedicated_credentia
 
 #[tokio::test]
 async fn session_routes_reject_device_auth_and_anonymous_access_in_app_router() {
-    let (state, _) = fixture().await;
+    let (state, _, _) = fixture().await;
     let app = crate::app(state);
     let bearer = format!("Bearer {TOKEN}");
     for path in [
@@ -336,16 +350,14 @@ async fn session_routes_reject_device_auth_and_anonymous_access_in_app_router() 
     );
 }
 
-#[tokio::test]
-async fn signed_in_browser_can_seek_media_but_needs_a_separate_tvbox_token() {
-    let (state, _) = fixture().await;
+async fn sign_in(state: &AppState, username: &str) -> String {
     use crate::storage::entities::{session, viewer};
     use sea_orm::{ActiveModelTrait, Set};
     use sha2::{Digest, Sha256};
 
     // Exercise the real cookie middleware with an existing session, independently of login rate limits.
     let viewer = viewer::ActiveModel {
-        username: Set("viewer".into()),
+        username: Set(username.into()),
         hash: Set(String::new()),
         admin: Set(false),
         banned: Set(false),
@@ -354,7 +366,7 @@ async fn signed_in_browser_can_seek_media_but_needs_a_separate_tvbox_token() {
     .insert(&state.db)
     .await
     .unwrap();
-    let session_token = "ab".repeat(32);
+    let session_token = format!("{:x}", Sha256::digest(username));
     session::ActiveModel {
         digest: Set(format!("{:x}", Sha256::digest(session_token.as_bytes()))),
         username: Set(viewer.username),
@@ -363,7 +375,13 @@ async fn signed_in_browser_can_seek_media_but_needs_a_separate_tvbox_token() {
     .insert(&state.db)
     .await
     .unwrap();
-    let cookie = format!("user_auth={session_token}");
+    format!("user_auth={session_token}")
+}
+
+#[tokio::test]
+async fn signed_in_browser_can_seek_media_but_needs_a_separate_tvbox_token() {
+    let (state, _, _) = fixture().await;
+    let cookie = sign_in(&state, "viewer").await;
     let app = crate::app(state);
     let range = request(
         &app,
@@ -391,4 +409,43 @@ async fn signed_in_browser_can_seek_media_but_needs_a_separate_tvbox_token() {
         .status(),
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn emby_owner_tests_drafts_and_saved_tokens_without_writing_or_revealing_them() {
+    let (state, member, calls) = fixture().await;
+    let original = state.config().await.unwrap();
+    let owner = routes()
+        .layer(axum::Extension(crate::account::User {
+            username: state.owner.clone(),
+            role: "owner",
+            admin: true,
+        }))
+        .with_state(state.clone());
+    async fn probe(app: &Router, row: &Value) -> Response {
+        let req = Request::post("/api/emby/admin/test")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(row.to_string()))
+            .unwrap();
+        app.clone().oneshot(req).await.unwrap()
+    }
+    let mut masked = original.clone();
+    super::mask_emby_keys(&mut masked);
+    assert!(!masked.to_string().contains(MEDIA_KEY));
+    let mut row = masked["emby"]["sources"][0].clone();
+    assert_eq!(probe(&member, &row).await.status(), StatusCode::FORBIDDEN);
+    for draft in [&row, &original["emby"]["sources"][0]] {
+        let result = probe(&owner, draft).await;
+        assert_eq!(result.status(), StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body(result).await).unwrap(),
+            json!({"ok":true,"authenticated":true})
+        );
+    }
+    row["url"] = "/changed".into();
+    assert_eq!(probe(&owner, &row).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(calls.load(Ordering::Relaxed), 4);
+    super::restore_emby_keys(&mut masked, &original).unwrap();
+    assert_eq!(masked, original);
+    assert_eq!(state.config().await.unwrap(), original);
 }

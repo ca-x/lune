@@ -1,3 +1,5 @@
+mod lazycat;
+
 use std::collections::HashSet;
 
 use serde::Deserialize;
@@ -20,7 +22,7 @@ pub(super) fn site_base(value: &str) -> Option<String> {
     (url.path() == "/" && url.query().is_none()).then(|| url.origin().ascii_serialization())
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Provider {
     #[serde(default)]
@@ -40,22 +42,27 @@ pub(super) struct Provider {
     min_trust_level: u64,
     #[serde(skip)]
     pub legacy: bool,
+    #[serde(skip)]
+    pub auto_login: bool,
 }
 impl Provider {
-    fn parse(value: &Value, legacy: bool) -> Option<Self> {
+    pub(super) fn parse(value: &Value, legacy: bool) -> Option<Self> {
         let mut p: Self = serde_json::from_value(value.clone()).ok()?;
         if legacy {
             p.id = "oidc".into();
             p.legacy = true;
         }
-        let issuer = https_url(&p.issuer)?;
-        (p.enabled
-            && p.min_trust_level == 0
+        p.validate()
+    }
+    fn validate(self) -> Option<Self> {
+        let issuer = https_url(&self.issuer)?;
+        (self.enabled
+            && self.min_trust_level == 0
             && issuer.query().is_none()
-            && !p.client_id.trim().is_empty()
-            && (1..=64).contains(&p.id.len())
-            && p.id.bytes().all(url_char))
-        .then_some(p)
+            && !self.client_id.trim().is_empty()
+            && (1..=64).contains(&self.id.len())
+            && self.id.bytes().all(url_char))
+        .then_some(self)
     }
     pub fn label(&self) -> &str {
         [&self.name, &self.button_text, &self.id]
@@ -74,7 +81,7 @@ impl Provider {
 }
 
 pub(super) fn providers(cfg: &Value) -> Vec<Provider> {
-    match cfg.get("OIDCProviders") {
+    let mut result = match cfg.get("OIDCProviders") {
         None => Provider::parse(&cfg["OIDCAuthConfig"], true)
             .into_iter()
             .collect(),
@@ -92,7 +99,9 @@ pub(super) fn providers(cfg: &Value) -> Vec<Provider> {
                 .collect()
         }
         Some(_) => Vec::new(),
-    }
+    };
+    lazycat::merge(&mut result, |key| std::env::var(key).ok());
+    result
 }
 
 fn url_char(b: u8) -> bool {

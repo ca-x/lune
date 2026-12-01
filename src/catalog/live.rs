@@ -112,29 +112,43 @@ pub(super) fn playlist(key: &str, base: &Url, document: &str) -> Playlist {
 }
 pub(super) async fn load(state: &AppState, source: &Source, ttl: Duration) -> Result<Playlist> {
     let base = url(&source.address)?;
-    let mut document = state
+    let first = state
         .catalog
         .fetch_from(source, &base, &base, ttl, super::CacheKind::Live)
         .await?;
     // Resolve nested TVBox and playlist references against the final URL of each response.
-    let text = String::from_utf8_lossy(&document.bytes);
+    let text = String::from_utf8_lossy(&first.bytes);
     let text = text.trim_start_matches('\u{feff}').trim_start();
-    if text.starts_with('{')
+    let nested = if text.starts_with('{')
         && let Ok(wrapper) = serde_json::from_str::<Value>(text)
         && let Some(link) = wrapper["lives"]
             .as_array()
             .and_then(|items| items.first())
             .and_then(|item| item["url"].as_str())
     {
-        let endpoint = document.url.join(link).map_err(|_| super::UPSTREAM)?;
-        document = state
-            .catalog
-            .fetch_from(source, &base, &endpoint, ttl, super::CacheKind::Live)
-            .await?;
-    }
+        let result = match first.url.join(link) {
+            Ok(endpoint) => {
+                state
+                    .catalog
+                    .fetch_from(source, &base, &endpoint, ttl, super::CacheKind::Live)
+                    .await
+            }
+            Err(_) => Err(super::UPSTREAM),
+        };
+        match result {
+            Ok(child) => Some(child),
+            Err(error) => {
+                state.catalog.discard(&first).await;
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+    let document = nested.as_ref().unwrap_or(&first);
     let raw = String::from_utf8_lossy(&document.bytes);
-    let endpoint = document.url;
-    let mut list = playlist(&source.key, &endpoint, &raw);
+    let endpoint = &document.url;
+    let mut list = playlist(&source.key, endpoint, &raw);
     if raw.contains("#EXT-X-") && raw.trim_start_matches('\u{feff}').starts_with("#EXTM3U") {
         list.channels = vec![Channel {
             id: format!("{}-0", source.key),
@@ -142,11 +156,22 @@ pub(super) async fn load(state: &AppState, source: &Source, ttl: Duration) -> Re
             name: source.name.clone(),
             logo: String::new(),
             group: "无分组".into(),
-            url: endpoint.into(),
+            url: endpoint.to_string(),
         }];
     }
     if !source.epg.is_empty() {
         list.epg = source.epg.clone();
+    }
+    if !list.channels.is_empty() {
+        state.catalog.accepted(document).await;
+        if nested.is_some() {
+            state.catalog.accepted(&first).await;
+        }
+    } else {
+        state.catalog.discard(document).await;
+        if nested.is_some() {
+            state.catalog.discard(&first).await;
+        }
     }
     Ok(list)
 }
@@ -327,18 +352,17 @@ pub(super) async fn epg(
             } else {
                 endpoint.clone()
             };
-            let body = state
+            let document = state
                 .catalog
                 .fetch_from(
                     site,
                     &configured,
                     &endpoint,
                     cfg.ttl,
-                    super::CacheKind::Live,
+                    super::CacheKind::Guide,
                 )
                 .await
-                .map_err(|_| GUIDE_UNAVAILABLE)?
-                .bytes;
+                .map_err(|_| GUIDE_UNAVAILABLE)?;
             let mut display_url = endpoint;
             display_url.set_query(None);
             display_url.set_fragment(None);
@@ -348,7 +372,7 @@ pub(super) async fn epg(
                 .await
                 .map_err(|_| GUIDE_UNAVAILABLE)?;
             let (id, name) = (id.to_owned(), name.to_owned());
-            let doc = body.clone();
+            let doc = document.bytes.clone();
             let parsed = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 guide(&doc, &id, &name)
@@ -357,9 +381,10 @@ pub(super) async fn epg(
             .map_err(|_| GUIDE_UNAVAILABLE)?;
             let Some((logo, programs)) = parsed else {
                 // A transient upstream error can be an HTTP 200 document. Allow a real retry.
-                state.catalog.cache.lock().await.discard(&body);
+                state.catalog.discard(&document).await;
                 return Err(GUIDE_UNAVAILABLE);
             };
+            state.catalog.accepted(&document).await;
             data["logo"] = json!(logo);
             data["programs"] = json!(programs);
         }
@@ -408,6 +433,7 @@ mod tests {
             http: reqwest::Client::new(),
             owner: "owner".into(),
             rooms: Default::default(),
+            plugins: crate::plugins::Runtime::start().await.unwrap(),
             catalog: Default::default(),
         };
         let source = Source {

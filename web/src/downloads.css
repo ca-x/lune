@@ -1,0 +1,191 @@
+.downloads-page {
+  max-width: 61rem;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+.downloads-page .page-intro {
+  margin-block-end: clamp(1.5rem, 4vw, 2.75rem);
+}
+.download-section {
+  display: grid;
+  grid-template-columns: minmax(12rem, 0.74fr) minmax(0, 1.26fr);
+  gap: 1rem clamp(1rem, 4vw, 3.3rem);
+  border-block-start: 1px solid var(--line);
+  padding-block: 1.6rem;
+}
+.download-section h2 {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  margin: 0.3rem 0;
+  font-size: 1.15rem;
+  line-height: 1.35;
+}
+.download-section h2 svg {
+  flex: none;
+  color: var(--accent);
+}
+.download-section p {
+  margin: 0.4rem 0;
+}
+.download-section header p,
+.download-hint,
+.download-section small,
+.download-editor small,
+.download-choice small {
+  color: var(--muted);
+  font-size: 0.88rem;
+  font-weight: 450;
+}
+.download-card {
+  display: grid;
+  align-content: start;
+  gap: 0.85rem;
+  padding: clamp(0.85rem, 2.8vw, 1.35rem);
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  background: var(--panel);
+  min-width: 0;
+}
+.download-card > form,
+.download-editor,
+.download-editor label {
+  display: grid;
+  gap: 0.55rem;
+}
+.download-section input,
+.download-section textarea,
+.download-choice select,
+.download-editor input {
+  font-size: 1rem;
+}
+.download-card footer,
+.download-instance-actions {
+  display: flex;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+}
+.download-card footer small {
+  margin-inline-end: auto;
+}
+.download-instances {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.download-instances li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.4rem 0.8rem;
+  padding-block: 0.7rem;
+}
+.download-instances li + li {
+  border-block-start: 1px solid var(--line);
+}
+.download-instances li > div:first-child {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.download-instances li:first-child {
+  padding-block-start: 0;
+}
+.download-instances button {
+  color: var(--accent);
+}
+.download-card > button {
+  justify-self: start;
+}
+.download-feedback {
+  margin: 0.65rem 0 0;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.download-feedback[data-error] {
+  color: var(--issue);
+}
+.download-choice fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.download-choice fieldset legend {
+  margin-block-end: 0.6rem;
+  font-weight: 570;
+}
+.download-choice fieldset label,
+.download-editor .download-check {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 44px;
+  cursor: pointer;
+}
+.download-choice fieldset label {
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+}
+.download-choice fieldset label + label {
+  margin-block-start: 0.4rem;
+}
+.download-choice fieldset label:has(:checked) {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+.identity-dialog .download-choice input[type="radio"],
+.download-editor input[type="checkbox"] {
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent-fill);
+}
+.download-choice label span {
+  display: grid;
+}
+.download-editor,
+.download-editor label {
+  min-width: 0;
+}
+.download-editor .download-check {
+  gap: 0.6rem;
+  font-weight: 500;
+}
+.download-editor .download-check + .download-check {
+  margin-block-start: -0.6rem;
+}
+@media (max-width: 640px) {
+  .download-section {
+    grid-template-columns: minmax(0, 1fr);
+    padding-block: 1.1rem;
+    gap: 0.75rem;
+  }
+  .download-card {
+    gap: 0.75rem;
+  }
+}
+
+.download-test {
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 0.9rem;
+}
+.download-test .download-feedback:empty {
+  margin: 0;
+}
+
+.download-account-change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+}
+.download-account-change .secondary {
+  flex: none;
+}

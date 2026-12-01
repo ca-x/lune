@@ -21,6 +21,7 @@ export type PlayerToolsProps = {
   title: string;
   episode: number;
   url: string;
+  mirror?: { enabled: boolean; setEnabled: (value: boolean) => void };
 };
 export type Text = (zh: string, en: string) => string;
 function EpisodeTools(props: PlayerToolsProps) {

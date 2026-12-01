@@ -1,0 +1,124 @@
+.magnet-page {
+  max-width: 60rem;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+.magnet-workspace {
+  display: grid;
+  gap: 1.25rem;
+}
+.magnet-form {
+  display: grid;
+  gap: 0.75rem;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+}
+.magnet-form label,
+.magnet-files label,
+.magnet-peers,
+.magnet-actions,
+.magnet-media-status {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+.magnet-form label,
+.magnet-files label {
+  font-weight: 600;
+}
+.magnet-form label svg,
+.magnet-files label svg {
+  color: var(--accent);
+}
+.magnet-form textarea,
+.magnet-files select {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+}
+.magnet-form textarea {
+  resize: vertical;
+  min-height: 5rem;
+}
+.magnet-files select {
+  min-height: 44px;
+  text-overflow: ellipsis;
+}
+.magnet-actions,
+.magnet-media-status {
+  flex-wrap: wrap;
+}
+.magnet-actions button,
+.magnet-metadata button {
+  min-height: 44px;
+}
+.magnet-actions span,
+.magnet-metadata p,
+.magnet-peers,
+.magnet-media-status {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.magnet-metadata {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  align-items: center;
+}
+.magnet-metadata > div {
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+.magnet-metadata h2,
+.magnet-video h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+.magnet-metadata p {
+  margin: 0.2rem 0 0;
+}
+.magnet-peers strong {
+  color: var(--text);
+}
+.magnet-files,
+.magnet-video {
+  display: grid;
+  gap: 0.55rem;
+  min-width: 0;
+}
+.magnet-video video {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 68vh;
+  max-height: 68svh;
+  background: #121212;
+  border-radius: 0.65rem;
+}
+.magnet-media-status {
+  justify-content: space-between;
+}
+@media (max-width: 600px) {
+  .magnet-metadata > div {
+    flex-basis: 100%;
+  }
+  .magnet-peers {
+    margin-inline-end: auto;
+  }
+  .magnet-workspace {
+    gap: 1rem;
+  }
+}
+.magnet-transfer {
+  display: grid;
+  gap: 0.3rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.magnet-transfer progress {
+  width: 100%;
+  height: 0.45rem;
+  accent-color: var(--accent);
+}

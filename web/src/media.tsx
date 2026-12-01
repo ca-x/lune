@@ -1,12 +1,15 @@
+import { useProviderPoster } from "./useProviderPoster";
 import { useEffect, useRef, useState } from "react";
 import type Hls from "hls.js";
 import { safeMedia } from "./api";
 import { useText } from "./preferences";
 import { Problem } from "./ui";
+import { bindHlsAudio } from "./player-tools/audio";
 
 type Props = {
   url: string;
   relay?: string;
+  preferMse?: boolean;
   poster?: string;
   title: string;
   resume?: number;
@@ -18,10 +21,12 @@ type Props = {
   onProgress?: (position: number, duration: number) => void;
   onElement?: (el: HTMLVideoElement | null) => void;
   onEnd?: () => void;
+  startup?: { onReady: () => void; onFailure: () => void };
 };
 export default function Media({
   url,
   relay,
+  preferMse = false,
   poster,
   title,
   resume = 0,
@@ -33,17 +38,23 @@ export default function Media({
   onProgress,
   onElement,
   onEnd,
+  startup,
 }: Props) {
   const t = useText(),
     ref = useRef<HTMLVideoElement>(null),
+    probe = useRef(startup),
     resumeRef = useRef(resume),
     seekRef = useRef(seek),
     applied = useRef(onSeekApplied),
     relayTime = useRef<number | undefined>(undefined),
+    playIntent = useRef(autoplay),
+    relayPlay = useRef(false),
     callback = useRef(onProgress),
     [failed, setFailed] = useState(false),
     [attempt, retry] = useState(0),
     [forceRelay, useRelay] = useState("");
+  const cover = useProviderPoster(safeMedia(poster));
+  probe.current = startup;
   callback.current = onProgress;
   resumeRef.current = resume;
   seekRef.current = seek;
@@ -76,6 +87,7 @@ export default function Media({
       ready = false,
       lastSave = 0;
     setFailed(false);
+    el.autoplay = playIntent.current;
     function save(force = false) {
       if (
         !el ||
@@ -103,33 +115,71 @@ export default function Media({
       relayTime.current = undefined;
       ready = true;
       applied.current?.();
+      if (relayPlay.current && playIntent.current) {
+        relayPlay.current = false;
+        void el.play().catch((err: unknown) => {
+          if (
+            active &&
+            err instanceof DOMException &&
+            err.name === "NotAllowedError" &&
+            playIntent.current
+          ) {
+            el.muted = true;
+            void el.play().catch(() => {});
+          }
+        });
+      }
     }
     const timeUpdate = () => save();
-    const pause = () => save(true);
+    const playing = () => {
+      playIntent.current = true;
+    };
+    const pause = () => {
+      if (
+        !el.error &&
+        el.paused &&
+        (ready || !relayPlay.current)
+      )
+        playIntent.current = el.autoplay = false;
+      save(true);
+    };
+    const pageHide = () => save(true);
     const error = () => {
       if (!active) return;
       if (fallback && src !== fallback) {
+        relayPlay.current = playIntent.current || !el.paused;
         relayTime.current =
           el.currentTime || seekRef.current || resumeRef.current;
         useRelay(url);
       } else setFailed(true);
     };
+    const canRelay = !!fallback && src !== fallback;
+    // A failed initial manifest can leave Hls without a level for startLoad() to resume.
+    // Give the same source's signed transport a chance before the aggregate deadline.
+    const directDeadline =
+      canRelay && !live
+        ? window.setTimeout(() => {
+            if (el.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) error();
+          }, 4200)
+        : undefined;
     const hide = () => {
       if (document.hidden) save(true);
     };
     el.addEventListener("timeupdate", timeUpdate);
     el.addEventListener("loadedmetadata", loaded);
+    el.addEventListener("play", playing);
     el.addEventListener("pause", pause);
     el.addEventListener("error", error);
-    window.addEventListener("pagehide", pause);
+    window.addEventListener("pagehide", pageHide);
     document.addEventListener("visibilitychange", hide);
     const isHls = /\.m3u8(?:$|[?#/])/i.test(src);
-    if (isHls && !el.canPlayType("application/vnd.apple.mpegurl")) {
+    if (isHls && (preferMse || !el.canPlayType("application/vnd.apple.mpegurl"))) {
       void import("hls.js")
         .then(({ default: Hls }) => {
           if (!active) return;
           if (!Hls.isSupported()) {
-            error();
+            if (el.canPlayType("application/vnd.apple.mpegurl")) el.src = src;
+            else error();
             return;
           }
           engine = new Hls({
@@ -140,8 +190,29 @@ export default function Media({
             backBufferLength: 30,
             lowLatencyMode: false,
           });
+          bindHlsAudio(el, engine);
           engine.on(Hls.Events.ERROR, (_, data) => {
+            const status = data.response?.code;
+            if (
+              canRelay &&
+              ((status !== undefined && status >= 400) ||
+                (data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+                  (data.fatal ||
+                    /(?:LoadError|ParsingError|LoadTimeOut)$/i.test(
+                      data.details,
+                    ))))
+            ) {
+              error();
+              return;
+            }
             if (!data.fatal) return;
+            if (
+              data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
+              data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR
+            ) {
+              error();
+              return;
+            }
             if (
               data.type === Hls.ErrorTypes.NETWORK_ERROR &&
               networkRetries++ < 1
@@ -182,20 +253,81 @@ export default function Media({
         .catch(error);
     } else el.src = src;
     return () => {
+      window.clearTimeout(directDeadline);
       save(true);
       active = false;
       el.removeEventListener("timeupdate", timeUpdate);
       el.removeEventListener("loadedmetadata", loaded);
+      el.removeEventListener("play", playing);
       el.removeEventListener("pause", pause);
       el.removeEventListener("error", error);
-      window.removeEventListener("pagehide", pause);
+      window.removeEventListener("pagehide", pageHide);
       document.removeEventListener("visibilitychange", hide);
+      if (el.currentTime > 0) relayTime.current = el.currentTime;
+      relayPlay.current = playIntent.current;
       engine?.destroy();
       transport?.destroy();
       el.removeAttribute("src");
       el.load();
     };
-  }, [url, relay, forceRelay, attempt, live]);
+  }, [url, relay, forceRelay, attempt, live, preferMse]);
+  useEffect(() => {
+    if (failed) probe.current?.onFailure();
+  }, [failed]);
+  useEffect(() => {
+    if (!startup || !ref.current) return;
+    const el = ref.current;
+    let active = true,
+      requested = false;
+    function ready() {
+      if (!active) return;
+      active = false;
+      probe.current?.onReady();
+    }
+    async function playable() {
+      if (!active || requested) return;
+      if (!playIntent.current) {
+        ready();
+        return;
+      }
+      requested = true;
+      try {
+        await el.play();
+      } catch (error) {
+        if (!active) return;
+        if (
+          !(error instanceof DOMException) ||
+          error.name !== "NotAllowedError"
+        ) {
+          requested = false; // A relay retry can interrupt the original play request.
+          return;
+        }
+        // Browsers that require a gesture for sound can still start inline muted.
+        el.muted = true;
+        try {
+          await el.play();
+        } catch (again) {
+          if (again instanceof DOMException && again.name === "NotAllowedError")
+            ready();
+          else requested = false;
+        }
+      }
+    }
+    function paused() {
+      if (!el.error && el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA)
+        ready();
+    }
+    el.addEventListener("canplay", playable);
+    el.addEventListener("playing", ready);
+    el.addEventListener("pause", paused);
+    if (el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) void playable();
+    return () => {
+      active = false;
+      el.removeEventListener("canplay", playable);
+      el.removeEventListener("playing", ready);
+      el.removeEventListener("pause", paused);
+    };
+  }, [!!startup, autoplay]);
   useEffect(() => {
     if (ref.current) ref.current.playbackRate = speed;
   }, [speed, url]);
@@ -205,10 +337,9 @@ export default function Media({
         ref={ref}
         aria-label={title}
         controls
-        autoPlay={autoplay}
         playsInline
-        preload={live ? "none" : "metadata"}
-        poster={safeMedia(poster) || undefined}
+        preload={live ? "none" : startup ? "auto" : "metadata"}
+        poster={cover || undefined}
         onEnded={onEnd}
       />
       {failed && (

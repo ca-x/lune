@@ -13,6 +13,13 @@ export function localizedSiteName(name?: string, lang: Lang = currentLang()) {
 type Pair = readonly [zh: string, en: string];
 type Message = readonly [zh: string, en: string, ...aliases: string[]];
 const pairs: Message[] = [
+  ["请输入当前密码", "Enter your current password"],
+  ["当前密码不正确", "Current password is incorrect"],
+  ["新密码须与当前密码不同", "Choose a password different from your current one"],
+  ["昵称最多 40 个字符，不能包含控制字符", "Use up to 40 characters without control characters for your nickname"],
+  ["头像文件最多 1 MiB", "Choose an image of 1 MiB or less"],
+  ["请选择完整的 PNG 或 JPEG 图片，最长边不超过 1024 像素", "Choose a valid PNG or JPEG up to 1024 × 1024 pixels"],
+  ["图片处理中，请稍后重试", "Image processing is busy. Try again shortly."],
   ["用户名或密码无效", "Invalid username or password"],
   [
     "用户名只能包含字母、数字和下划线，长度3-20位",

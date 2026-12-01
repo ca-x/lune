@@ -1,0 +1,453 @@
+import {
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { ChevronDown, Radio } from "lucide-react";
+import { api, client, query, safeMedia, type Session, type Film } from "./api";
+import { usePluginEnabled, useEnabledSourceKeys } from "./plugins";
+import {
+  preferredSources,
+  probeMode,
+  probeBudget,
+  rememberSource,
+  sampleLabel,
+  selectSmart,
+  type Probe,
+} from "./smartSources";
+import {
+  setParallelSources,
+  useParallelSources,
+} from "./player-tools/parallel";
+import { useText } from "./preferences";
+import {
+  candidateHints,
+  candidateKey,
+  matchesTitle,
+  matchingCandidates,
+  type SourceCandidate,
+} from "./sourceCandidates";
+import { useSourceSearch } from "./useSourceSearch";
+import { Button, Problem } from "./ui";
+
+const MAX_ATTEMPTS = 8;
+type Round = {
+  tried: string[];
+  current?: SourceCandidate;
+  film?: Film;
+  ready?: number;
+  manual?: boolean;
+};
+type Action =
+  | { type: "try"; candidate: SourceCandidate; manual?: boolean }
+  | { type: "loaded"; candidate: SourceCandidate; film: Film }
+  | { type: "failed"; candidate: SourceCandidate }
+  | { type: "ready"; candidate: SourceCandidate; episode: number }
+  | { type: "retry" }
+  | { type: "revoked" };
+function advance(round: Round, action: Action): Round {
+  if (action.type === "revoked") return { tried: round.tried };
+  if (action.type === "retry") return { tried: [] };
+  if (round.ready) return round;
+  if (action.type === "try") {
+    const key = candidateKey(action.candidate);
+    return {
+      current: action.candidate,
+      manual: action.manual,
+      tried: [...new Set([...round.tried, key])],
+    };
+  }
+  // Ignore late network and media callbacks belonging to a previous attempt.
+  if (round.current !== action.candidate) return round;
+  if (action.type === "loaded") return { ...round, film: action.film };
+  if (action.type === "ready") return { ...round, ready: action.episode };
+  return { tried: round.tried, manual: round.manual };
+}
+export type AggregatePlayback = {
+  autoplay: boolean;
+  onReady: (episode: number) => void;
+  onFailure: () => void;
+};
+export type AggregateMatches = ReturnType<typeof useSourceSearch> & {
+  candidates: SourceCandidate[];
+  samples?: Map<string, Probe>;
+};
+
+type Props = {
+  title: string;
+  term: string;
+  year?: string;
+  back: ReactNode;
+  children: (
+    film: Film,
+    matches: AggregateMatches,
+    startup?: AggregatePlayback,
+  ) => ReactNode;
+};
+export default function AggregatePlayer({
+  title,
+  term,
+  year,
+  back,
+  children,
+}: Props) {
+  const t = useText();
+  const loc = useLocation();
+  const [params, setParams] = useSearchParams();
+  const parallel = useParallelSources();
+  const smart = usePluginEnabled("smart-source") === true;
+  const permitted = useEnabledSourceKeys("playback");
+  const [manualSearch, setManualSearch] = useState(false);
+  const user = client.getQueryData<Session>(["/api/session"])!.username;
+  const preferred = useMemo(() => preferredSources(user), [user]);
+  const samples = useRef(new Map<string, Probe>());
+  const budget = useRef({ remaining: probeBudget() });
+  const [order, setOrder] = useState<string[]>([]);
+  const [rankError, setRankError] = useState(false);
+  const search = useSourceSearch(
+    permitted && (smart || manualSearch) ? term : "",
+    true,
+  );
+  const { progress } = search;
+  const hints = useMemo(
+    () => [
+      ...candidateHints([loc.state?.resolvedSource]),
+      ...candidateHints(loc.state?.candidates),
+    ],
+    [loc.state?.resolvedSource, loc.state?.candidates],
+  );
+  const candidates = useMemo(
+    () =>
+      matchingCandidates(
+        [...hints, ...preferred, ...progress.results],
+        title,
+        term,
+        year,
+      ).filter((c) => permitted?.has(c.source)),
+    [hints, preferred, permitted, progress.results, title, term, year],
+  );
+  const [round, dispatch] = useReducer(advance, { tried: [] });
+  const { current, film, ready, tried } = round;
+  const eligible = candidates.filter((c) => !tried.includes(candidateKey(c)));
+  const pending = useRef(eligible);
+  pending.current = eligible;
+  const hasNext = eligible.length > 0 && tried.length < MAX_ATTEMPTS;
+  const allowed =
+    current &&
+    permitted?.has(current.source) &&
+    (ready || smart || round.manual);
+  const automatic = smart && !rankError && !round.manual && !current && hasNext;
+  const episode = Math.max(
+    1,
+    Number(params.get("episode") || Number(params.get("index") || 0) + 1) || 1,
+  );
+  useEffect(() => {
+    if (current && !allowed) dispatch({ type: "revoked" });
+  }, [current, allowed]);
+  useEffect(() => {
+    if (!smart) {
+      samples.current.clear();
+      setOrder([]);
+      budget.current.remaining = probeBudget();
+    }
+  }, [smart]);
+  useEffect(() => {
+    if (!automatic) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(
+      () => {
+        controller.abort();
+        setRankError(true);
+      },
+      parallel ? 5000 : 14500,
+    );
+    async function choose() {
+      const options = pending.current;
+      const pinned = [
+        ...candidateHints([loc.state?.resolvedSource]),
+        ...preferred,
+      ]
+        .map((c) => options.find((o) => candidateKey(o) === candidateKey(c)))
+        .find(Boolean);
+      try {
+        const ranked = pinned
+          ? [pinned]
+          : await selectSmart(
+              options,
+              episode,
+              samples.current,
+              budget.current,
+              controller.signal,
+              parallel,
+            );
+        if (controller.signal.aborted) return;
+        const selected = ranked[0];
+        if (selected) {
+          setOrder(ranked.map(candidateKey));
+          dispatch({ type: "try", candidate: selected });
+        } else setRankError(true);
+      } catch {
+        if (!controller.signal.aborted) setRankError(true);
+      } finally {
+        window.clearTimeout(timer);
+      }
+    }
+    void choose();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [
+    automatic,
+    parallel,
+    permitted,
+    episode,
+    preferred,
+    loc.state?.resolvedSource,
+    tried,
+  ]);
+  useEffect(() => {
+    if (!current || !allowed) return;
+    const candidate = current;
+    const controller = new AbortController();
+    const deadline = window.setTimeout(() => {
+      controller.abort();
+      dispatch({ type: "failed", candidate });
+    }, 6500);
+    const url = query("/api/detail", {
+      source: candidate.source,
+      id: candidate.id,
+    });
+    const tested = samples.current.get(candidateKey(candidate))?.film;
+    void (
+      tested
+        ? Promise.resolve(tested)
+        : api<Film>(url, { signal: controller.signal })
+    )
+      .then((film) => {
+        if (controller.signal.aborted) return;
+        if (
+          film.source !== candidate.source ||
+          film.id !== candidate.id ||
+          !(
+            matchesTitle(film, title, year) || matchesTitle(film, term, year)
+          ) ||
+          !film.episodes?.some((url) => safeMedia(url))
+        ) {
+          dispatch({ type: "failed", candidate });
+          return;
+        }
+        client.setQueryData([url], film);
+        dispatch({ type: "loaded", candidate, film });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) dispatch({ type: "failed", candidate });
+      })
+      .finally(() => window.clearTimeout(deadline));
+    return () => {
+      window.clearTimeout(deadline);
+      controller.abort();
+    };
+  }, [current, !!allowed, title, term, year]);
+  useEffect(() => {
+    if (!current || !film || ready) return;
+    const timer = window.setTimeout(
+      () => dispatch({ type: "failed", candidate: current }),
+      12_000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [current, film, ready]);
+
+  useEffect(() => {
+    if (
+      !ready ||
+      !film ||
+      (params.get("source") === film.source && params.get("id") === film.id)
+    )
+      return;
+    const updated = new URLSearchParams(params);
+    updated.set("source", film.source);
+    updated.set("id", film.id);
+    if (["index", "t", "time"].some((name) => updated.has(name))) {
+      for (const name of ["index", "t", "time"]) updated.delete(name);
+      updated.set("episode", String(ready));
+    }
+    setParams(updated, {
+      replace: true,
+      preventScrollReset: true,
+      state: {
+        ...loc.state,
+        resolvedSource: {
+          source: film.source,
+          id: film.id,
+          title,
+          source_name: film.source_name,
+          year: film.year,
+        },
+      },
+    });
+  }, [ready, film, params, setParams, loc.state, title]);
+  const sourceCount = new Set(candidates.map((item) => item.source)).size;
+  const exhausted =
+    !current && !hasNext && (progress.finished || tried.length >= MAX_ATTEMPTS);
+  const status = current
+    ? t(
+        `正在连接 ${current.source_name}`,
+        `Connecting to ${current.source_name}`,
+      )
+    : t("正在查找可播放的片源", "Finding a playable source");
+  const manual = !smart || rankError || !!round.manual;
+  const presented = order.length
+    ? [...candidates].sort((a, b) => {
+        const index = (c: SourceCandidate) => {
+          const n = order.indexOf(candidateKey(c));
+          return n < 0 ? order.length : n;
+        };
+        return index(a) - index(b);
+      })
+    : candidates;
+  function retry() {
+    setRankError(false);
+    samples.current.clear();
+    budget.current.remaining = probeBudget();
+    dispatch({ type: "retry" });
+    search.retry();
+  }
+  return (
+    <>
+      {!ready && (
+        <section
+          className="aggregate-lookup"
+          aria-label={t("片源匹配", "Source matching")}
+        >
+          {!film && (
+            <>
+              {back}
+              <h1>{title}</h1>
+            </>
+          )}
+          {manual && !current ? (
+            <div className="aggregate-status" role="status">
+              <strong>{t("请选择播放片源", "Choose a source to play")}</strong>
+              {(!manualSearch || progress.finished) && (
+                <Button
+                  className="text-action"
+                  onPress={() => {
+                    setManualSearch(true);
+                    if (manualSearch) search.retry();
+                  }}
+                >
+                  {t("查找片源", "Find sources")}
+                </Button>
+              )}
+              {manualSearch && progress.finished && !candidates.length && (
+                <span>{t("没有匹配的片源", "No matching sources")}</span>
+              )}
+            </div>
+          ) : exhausted ? (
+            <Problem retry={retry}>
+              {t(
+                "未能连接可播放的片源。",
+                "No playable source could be reached.",
+              )}
+            </Problem>
+          ) : (
+            <div className="aggregate-status" role="status">
+              <Radio size={19} aria-hidden="true" />
+              <strong>{status}</strong>
+              <span>
+                {progress.total > 0 &&
+                  t(
+                    `已搜索 ${progress.done}/${progress.total} · `,
+                    `Searched ${progress.done}/${progress.total} · `,
+                  )}
+                {t(
+                  `已匹配 ${sourceCount} 个片源`,
+                  `${sourceCount} matching ${sourceCount === 1 ? "source" : "sources"}`,
+                )}
+              </span>
+            </div>
+          )}
+          {candidates.length > 0 && (
+            <details className="aggregate-options" open={manual || undefined}>
+              <summary>
+                {t("选择片源", "Choose a source")}
+                <ChevronDown size={16} aria-hidden="true" />
+              </summary>
+              <div>
+                {presented.map((item) => {
+                  const key = candidateKey(item),
+                    selected = current && key === candidateKey(current);
+                  return (
+                    <Button
+                      key={key}
+                      disabled={!!selected}
+                      onPress={() => {
+                        rememberSource(user, item);
+                        dispatch({
+                          type: "try",
+                          candidate: item,
+                          manual: true,
+                        });
+                      }}
+                    >
+                      {item.source_name}
+                      {smart && samples.current.has(key) && (
+                        <small>
+                          {sampleLabel(samples.current.get(key)!.sample, t)}
+                        </small>
+                      )}
+                      {tried.includes(key) && !selected && (
+                        <small>{t("再试一次", "Try again")}</small>
+                      )}
+                    </Button>
+                  );
+                })}
+              </div>
+            </details>
+          )}
+          {smart && !manual && probeMode() === "desktop" && (
+            <label className="aggregate-parallel">
+              <input
+                type="checkbox"
+                checked={parallel}
+                onChange={(e) => setParallelSources(e.target.checked)}
+              />
+              {t("并行选源", "Prepare sources in parallel")}
+            </label>
+          )}
+          {exhausted && (
+            <Link className="text-action" to={query("/search", { q: term })}>
+              {t("查看全部搜索结果", "See all search results")}
+            </Link>
+          )}
+        </section>
+      )}
+      {film &&
+        allowed &&
+        current &&
+        children(
+          film,
+          {
+            ...search,
+            candidates: presented,
+            samples: smart ? samples.current : undefined,
+          },
+          ready
+            ? undefined
+            : {
+                autoplay: loc.state?.autoplay !== false,
+                onFailure: () =>
+                  dispatch({ type: "failed", candidate: current }),
+                onReady: (episode) => {
+                  dispatch({ type: "ready", candidate: current, episode });
+                },
+              },
+        )}
+    </>
+  );
+}

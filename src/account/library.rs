@@ -196,6 +196,22 @@ pub(super) async fn save_media(
         return Ok(true);
     }
     value["save_time"] = json!(stamp);
+    if matches!(kind, Collection::Record | Collection::Favorite)
+        && old["title"] == value["title"]
+        && !value["cover"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+        && let Some(cover) = ["cover", "poster"]
+            .iter()
+            .find_map(|key| old[*key].as_str().filter(|s| !s.trim().is_empty()))
+    {
+        value["cover"] = json!(cover);
+        if let Some(source) = old.get("cover_source") {
+            value["cover_source"] = source.clone();
+        } else if let Some(fields) = value.as_object_mut() {
+            fields.remove("cover_source");
+        }
+    }
     if matches!(kind, Collection::Record) {
         value["original_episodes"] = old
             .get("original_episodes")

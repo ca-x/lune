@@ -1,0 +1,271 @@
+import {
+  createContext,
+  createElement,
+  useContext,
+  useEffect,
+  useMemo,
+  type ReactNode,
+} from "react";
+import { useQuery, type QueryKey } from "@tanstack/react-query";
+import { api, ApiError, client, query, type Session, type Source } from "./api";
+import { isChangedDownloadAccount, recordDownloadAccountChange } from "./downloadAccount";
+
+export type PluginKind = "playback" | "metadata" | "iptv" | "tool";
+export type Plugin = {
+  id: string;
+  kind: PluginKind;
+  name?: string;
+  enabled: boolean;
+};
+type Catalog = { plugins: Plugin[] };
+type Change = Pick<Plugin, "id" | "enabled">;
+type SourceKind = "playback" | "iptv" | "emby";
+const endpoint = "/api/plugins";
+const syncKey = "lune.plugins.changed";
+const listKey = (user: string) => [endpoint, user];
+const activeUser = () =>
+  client.getQueryData<Session>(["/api/session"])?.username;
+const channel =
+  typeof BroadcastChannel !== "undefined"
+    ? new BroadcastChannel(syncKey)
+    : undefined;
+
+function related(key: QueryKey, id: string, user: string) {
+  const [group, second, third] = key;
+  if (typeof group !== "string") return false;
+  if (id === "remote-backup") return group === "/api/admin/remote-backups" && second === user;
+  if (id === "qbittorrent") return second === user && (group === "download-providers" || group === "download-instances");
+  if (id === "resource-search") return second === user && (group === "resource-search" || (group === "download-providers" && third === "resource-search"));
+  if (id === "magnet-player") return second === user && group === "magnet-player";
+  if (id === "nas-library") return second === user && (group === "nas-library" ||
+    (group === "provider-catalogue" && (key.includes("nas-metadata") || key.includes("nas-detail"))));
+  if (id === "douban-catalog") return (
+    (group === "provider-catalogue" && second === user && third === "douban") ||
+    (group === "/api/home/douban" && second === user) ||
+    (group === "nas-library" && second === user && third === "items")
+  );
+  if (id.startsWith("cms:")) {
+    if (
+      [
+        "source-search",
+        "viewed-search-titles",
+        "search-return",
+      ].includes(group)
+    )
+      return true;
+    const path = group === "catalog-page" ? third :
+      group === "discovery" || group === "integrations" ? second : group;
+    if (typeof path !== "string" || !path.startsWith("/api/")) return false;
+    const { pathname, searchParams } = new URL(path, location.origin);
+    if (["/api/sources", "/api/tracking", "/api/source-test/sources", "/api/source-weights",
+      "/api/discovery/providers", "/api/shortdrama/list", "/api/shortdrama/search",
+      "/api/tvbox/status"].includes(pathname)) return true;
+    if (!/^\/api\/(?:detail|search|source-browser|source-test|tvbox\/search)(?:\/|$)/.test(pathname)) return false;
+    const source = searchParams.get("source");
+    return source === null || source === id.slice(4);
+  }
+  if (id.startsWith("iptv:"))
+    return (
+      group === "/api/live/sources" ||
+      (group.startsWith("/api/live/") &&
+        new URL(group, location.origin).searchParams.get("source") ===
+          id.slice(5))
+    );
+  if (id.startsWith("emby:"))
+    return (
+      group === "integrations" &&
+      typeof second === "string" &&
+      second.startsWith("/api/emby/")
+    );
+  if (id === "smart-source") return group.includes("smart-source");
+  return false; // ProviderRouteSettings owns its provider-specific queries.
+}
+
+function applyChange(user: string, change: Change, local: boolean) {
+  if (activeUser() !== user) return;
+  const queryKey = listKey(user);
+  void client.cancelQueries({ queryKey }, { revert: false });
+  // A remote enable is verified against the server before it grants access.
+  if (local || !change.enabled)
+    client.setQueryData<Catalog>(
+      queryKey,
+      (previous) =>
+        previous && {
+          plugins: previous.plugins.map((p) =>
+            p.id === change.id ? { ...p, enabled: change.enabled } : p,
+          ),
+        },
+    );
+  const predicate = (q: { queryKey: QueryKey }) =>
+    related(q.queryKey, change.id, user);
+  if (["nas-library", "douban-catalog", "remote-backup", "qbittorrent", "resource-search", "magnet-player"].includes(change.id)) {
+    void client.cancelQueries({ predicate }, { revert: false });
+    client.removeQueries({ predicate });
+    if (change.id === "douban-catalog") void client.resetQueries({queryKey: ["/api/discovery/providers"]});
+  } else if (change.id.startsWith("cms:")) {
+    // Invalidation leaves old rows visible while a refetch is pending or offline.
+    client.removeQueries({ predicate: q => !q.getObserversCount() && predicate(q) });
+    void client.resetQueries({ predicate });
+  } else {
+    void client.cancelQueries({ predicate });
+    client.removeQueries({ predicate, type: "inactive" });
+    void client.invalidateQueries({ predicate, refetchType: "none" });
+  }
+  // Tool plugins can add download providers, including ones absent from a prior discovery.
+  if (client.getQueryData<Catalog>(queryKey)?.plugins.some(p => p.id === change.id && p.kind === "tool"))
+    void client.invalidateQueries({ queryKey: ["download-providers", user] });
+  void client.invalidateQueries({ queryKey });
+}
+
+function useCatalog(user: string) {
+  const list = useQuery({
+    queryKey: listKey(user),
+    queryFn: ({ signal }) => fetchForUser<Catalog>(user, { signal }),
+    refetchOnWindowFocus: true,
+    networkMode: "always",
+  });
+  useEffect(() => {
+    function receive(data: unknown) {
+      if (
+        !data ||
+        typeof data !== "object" ||
+        !("user" in data) ||
+        data.user !== user ||
+        !("id" in data) ||
+        typeof data.id !== "string" ||
+        !("enabled" in data) ||
+        typeof data.enabled !== "boolean"
+      )
+        return;
+      applyChange(user, { id: data.id, enabled: data.enabled }, false);
+    }
+    const broadcast = (event: MessageEvent) => receive(event.data);
+    function storage(event: StorageEvent) {
+      if (event.key !== syncKey || !event.newValue) return;
+      try {
+        receive(JSON.parse(event.newValue));
+      } catch {
+        /* Ignore malformed notifications. */
+      }
+    }
+    channel?.addEventListener("message", broadcast);
+    window.addEventListener("storage", storage);
+    return () => {
+      channel?.removeEventListener("message", broadcast);
+      window.removeEventListener("storage", storage);
+    };
+  }, [user]);
+  const catalog = list.isSuccess ? list.data.plugins : undefined;
+  const permissions = useMemo(() => {
+    if (!catalog) return;
+    const enabled = new Set(catalog.filter((p) => p.enabled).map((p) => p.id));
+    const rows = (prefix: string) =>
+      catalog.filter((p) => p.id.startsWith(prefix));
+    const sourceGroup = (prefix: string) => {
+      const plugins = rows(prefix);
+      const sources: Source[] = plugins
+        .filter((p) => p.enabled)
+        .map((p) => ({
+          key: p.id.slice(prefix.length),
+          name: p.name || p.id.slice(prefix.length),
+        }));
+      return {
+        sources,
+        keys: new Set(sources.map((s) => s.key)),
+        available: plugins.length,
+      };
+    };
+    return {
+      enabled,
+      playback: sourceGroup("cms:"),
+      iptv: sourceGroup("iptv:"),
+      emby: sourceGroup("emby:"),
+    };
+  }, [catalog]);
+  return { list, permissions, user };
+}
+const Context = createContext<ReturnType<typeof useCatalog> | null>(null);
+export function PluginSettings({
+  username,
+  children,
+}: {
+  username: string;
+  children: ReactNode;
+}) {
+  const value = useCatalog(username);
+  return createElement(Context.Provider, { value }, children);
+}
+export function usePlugins() {
+  const context = useContext(Context);
+  if (!context) throw new Error("Plugin settings are unavailable");
+  return context;
+}
+export function usePluginEnabled(id: string): boolean | undefined {
+  return useContext(Context)?.permissions?.enabled.has(id);
+}
+export function useEnabledSourceKeys(
+  kind: SourceKind,
+): ReadonlySet<string> | undefined {
+  return useContext(Context)?.permissions?.[kind].keys;
+}
+export function usePluginSources(kind: SourceKind) {
+  const { list, permissions } = usePlugins();
+  return {
+    data: permissions?.[kind].sources,
+    available: permissions?.[kind].available || 0,
+    isPending: list.isPending,
+    isSuccess: list.isSuccess,
+    isError: list.isError,
+    error: list.error,
+    refetch: list.refetch,
+  };
+}
+
+async function fetchForUser<T>(user: string, options: RequestInit) {
+  try {
+    return await api<T>(query(endpoint, { expectedUser: user }), options);
+  } catch (error) {
+    // Another tab may have replaced the shared cookie. Remount with fresh account data.
+    if (
+      error instanceof ApiError &&
+      error.status === 409 &&
+      activeUser() === user
+    ) {
+      if (/^\/(downloads|resources)\/?$/.test(location.pathname) && isChangedDownloadAccount(error)) {
+        recordDownloadAccountChange(user);
+      } else {
+        location.reload();
+      }
+    }
+    throw error;
+  }
+}
+export async function setPluginEnabled(
+  user: string,
+  id: string,
+  enabled: boolean,
+) {
+  let change: Change;
+  try {
+    change = await fetchForUser<Change>(user, {
+      method: "PUT",
+      body: JSON.stringify({ id, enabled }),
+    });
+  } catch (error) {
+    // If a response was lost after commit, refresh before the viewer retries.
+    if (activeUser() === user)
+      void client.invalidateQueries({ queryKey: listKey(user) });
+    throw error;
+  }
+  if (change.id !== id || change.enabled !== enabled) throw new SyntaxError();
+  applyChange(user, change, true);
+  const data = { user, ...change };
+  if (channel) channel.postMessage(data);
+  else
+    try {
+      localStorage.setItem(syncKey, JSON.stringify(data));
+      localStorage.removeItem(syncKey);
+    } catch {
+      /* Optional when this browser disallows local storage. */
+    }
+}

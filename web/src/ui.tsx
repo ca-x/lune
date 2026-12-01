@@ -1,3 +1,6 @@
+import { useEnabledSourceKeys, usePluginEnabled } from "./plugins";
+import type { Catalogue } from "./providerRoutes";
+import { useProviderPoster } from "./useProviderPoster";
 import { useState, type ReactNode, type ComponentProps } from "react";
 import { Link } from "react-router-dom";
 import { Button as AriaButton, Input } from "react-aria-components";
@@ -124,24 +127,29 @@ export function Grid({
 }
 export function Poster({
   film,
+  provider,
 }: {
-  film: Pick<Film, "poster"> & { title?: string };
+  provider?: Catalogue;
+  film: Pick<Film, "poster"> & Partial<Pick<Film, "title" | "source" | "poster_source">>;
 }) {
   const [failed, setFailed] = useState("");
-  const src = safeMedia(film.poster);
+  const allowed = useEnabledSourceKeys("playback");
+  const visible = (!film.source || allowed?.has(film.source)) && (!film.poster_source || allowed?.has(film.poster_source));
+  const src = useProviderPoster(visible ? safeMedia(film.poster) : "", provider);
   return (
     <span className="poster">
       {src && failed !== src ? (
         <img
           src={src}
+          referrerPolicy="no-referrer"
           onError={() => setFailed(src)}
           loading="lazy"
           decoding="async"
           alt=""
         />
       ) : (
-        <span className="poster-monogram" aria-hidden>
-          {Array.from(film.title || "")[0] || <Clapperboard size={28} />}
+        <span className="poster-placeholder" aria-hidden="true">
+          <Clapperboard size={28} strokeWidth={1.4} />
         </span>
       )}
       <span className="poster-play" aria-hidden>
@@ -157,6 +165,11 @@ export function Card({
   film: Film;
   searchFrom?: string;
 }) {
+  const enabled = usePluginEnabled(`cms:${film.source}`);
+  const t = useText();
+  if (enabled !== true)
+    return <div className="film-card unavailable-film"><Poster film={film} /><strong>{film.title}</strong>
+      <small>{enabled === false ? t("片源不可用", "Source unavailable") : film.source_name}</small></div>;
   return (
     <Link
       className="film-card"

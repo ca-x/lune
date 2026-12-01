@@ -12,6 +12,9 @@ import {
   seekStep,
   storeValue,
 } from "./playback";
+import { usePluginEnabled } from "../plugins";
+import { probeMode } from "../smartSources";
+import { setParallelSources, useParallelSources } from "./parallel";
 import { audioChoices, selectAudio, watchAudio } from "./audio";
 
 function initialFit() {
@@ -20,6 +23,7 @@ function initialFit() {
 }
 export function PlaybackPanel({
   video,
+  mirror,
   id,
   source,
   episode,
@@ -29,6 +33,8 @@ export function PlaybackPanel({
   const [step, setStep] = useState(() =>
     seekStep(savedValue("lune.seekStep") ?? savedValue("seek_time")),
   );
+  const parallel = useParallelSources();
+  const smart = usePluginEnabled("smart-source");
   const [fit, setFit] = useState(initialFit);
   const [tracks, setTracks] = useState<{ labels: string[]; selected: number }>({
     labels: [],
@@ -148,6 +154,42 @@ export function PlaybackPanel({
               </option>
             ))}
           </select>
+        </label>
+      )}
+      {smart === true && probeMode() === "desktop" && (
+        <label className="pt-option">
+          <span>
+            <input
+              type="checkbox"
+              checked={parallel}
+              onChange={(e) => setParallelSources(e.target.checked)}
+            />{" "}
+            {t("并行选源", "Prepare sources in parallel")}
+          </span>
+          <small>
+            {t(
+              "前一片源较慢时，提前检测后续候选，可能多用流量。关闭后逐个检测。",
+              "Check other candidates when a source is slow. This can use more data. Turn off to check one at a time.",
+            )}
+          </small>
+        </label>
+      )}
+      {mirror && (
+        <label className="pt-option">
+          <span>
+            <input
+              type="checkbox"
+              checked={mirror.enabled}
+              onChange={(e) => mirror.setEnabled(e.target.checked)}
+            />{" "}
+            {t("已验证分段镜像", "Verified segment mirrors")}
+          </span>
+          <small>
+            {t(
+              "本集的分段读取较慢时，可从已校验的镜像读取相同内容。",
+              "If a segment is slow, this episode can use a verified copy of the same segment.",
+            )}
+          </small>
         </label>
       )}
       <details className="pt-presets">

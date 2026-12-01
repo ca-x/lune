@@ -1,4 +1,5 @@
 //! Session-bound media grants. Only the server can mint a URL for a stream or manifest child.
+use super::mirrors;
 use super::{
     AppState, Failure, Result, Source, Sources, StatusCode, UPSTREAM, Url, http_failure, url,
 };
@@ -40,6 +41,8 @@ pub(super) enum Feed {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Grant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mirror: Option<mirrors::Scope>,
     u: String,
     s: String,
     v: String,
@@ -101,39 +104,87 @@ fn internet(ip: IpAddr) -> bool {
         }
     }
 }
+// Only an operator-configured origin may delegate destination DNS to an egress proxy.
+// Each redirect is classified again before any connection or request headers are sent.
+struct OriginClients {
+    configured: Client,
+    local: Client,
+    public: Client,
+}
+impl OriginClients {
+    fn new(media: bool) -> reqwest::Result<Self> {
+        let builder = || {
+            let builder = Client::builder()
+                .redirect(Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .read_timeout(Duration::from_secs(20))
+                .pool_idle_timeout(Duration::from_secs(45));
+            if media {
+                builder.no_gzip().no_brotli().no_zstd().no_deflate()
+            } else {
+                builder
+            }
+        };
+        Ok(Self {
+            configured: builder().build()?,
+            local: builder().no_proxy().build()?,
+            public: builder()
+                .no_proxy()
+                .dns_resolver(Arc::new(PublicDns))
+                .build()?,
+        })
+    }
+    fn for_hop(&self, configured: &Url, target: &Url) -> Result<&Client> {
+        let host = target.host().ok_or(DENIED)?;
+        let local = match host {
+            url::Host::Ipv4(ip) => !internet(ip.into()),
+            url::Host::Ipv6(ip) => !internet(ip.into()),
+            url::Host::Domain(name) => {
+                let name = name.trim_end_matches('.');
+                !name.contains('.')
+                    || name.ends_with(".localhost")
+                    || name.ends_with(".local")
+                    || name.ends_with(".lan")
+                    || name.ends_with(".internal")
+                    || name == "home.arpa"
+                    || name.ends_with(".home.arpa")
+            }
+        };
+        if configured.origin() == target.origin() {
+            return Ok(if local { &self.local } else { &self.configured });
+        }
+        if local {
+            return Err(DENIED);
+        }
+        Ok(&self.public)
+    }
+}
+struct Clients {
+    documents: OriginClients,
+    media: OriginClients,
+}
 pub(super) struct Relay {
+    pub(super) segment_slots: Arc<tokio::sync::Semaphore>,
     key: [u8; 32],
-    clients: std::sync::OnceLock<std::result::Result<(Client, Client), String>>,
+    clients: std::sync::OnceLock<reqwest::Result<Clients>>,
 }
 impl Default for Relay {
     fn default() -> Self {
         Self {
+            segment_slots: Arc::new(tokio::sync::Semaphore::new(mirrors::SLOTS)),
             key: rand::random(),
             clients: Default::default(),
         }
     }
 }
 impl Relay {
-    fn clients(&self) -> Result<&(Client, Client)> {
+    fn clients(&self) -> Result<&Clients> {
         self.clients
             .get_or_init(|| {
-                let builder = || {
-                    Client::builder()
-                        .no_proxy()
-                        .redirect(Policy::none())
-                        .no_gzip()
-                        .no_brotli()
-                        .connect_timeout(Duration::from_secs(5))
-                        .read_timeout(Duration::from_secs(20))
-                        .pool_idle_timeout(Duration::from_secs(45))
-                };
-                Ok((
-                    builder()
-                        .dns_resolver(Arc::new(PublicDns))
-                        .build()
-                        .map_err(|e| e.to_string())?,
-                    builder().build().map_err(|e| e.to_string())?,
-                ))
+                Ok(Clients {
+                    documents: OriginClients::new(false)?,
+                    media: OriginClients::new(true)?,
+                })
             })
             .as_ref()
             .map_err(|_| UPSTREAM)
@@ -173,18 +224,41 @@ impl Relay {
         mac.verify_slice(&tag).map_err(|_| DENIED)?;
         Ok(payload)
     }
-    fn mint(&self, cfg: &Sources, source: &Source, f: Feed, address: &str) -> String {
-        self.sign(&Grant {
+    fn grant(&self, cfg: &Sources, source: &Source, f: Feed, address: &str) -> Grant {
+        Grant {
+            mirror: None,
             u: cfg.username.clone(),
             s: source.key.clone(),
             v: fingerprint(source),
             f,
             a: address.to_owned(),
             e: now() + 12 * 60 * 60,
-        })
-        .unwrap_or_default()
+        }
+    }
+    fn mint(&self, cfg: &Sources, source: &Source, f: Feed, address: &str) -> String {
+        self.sign(&self.grant(cfg, source, f, address))
+            .unwrap_or_default()
     }
     pub(super) fn vod(&self, cfg: &Sources, site: &Source, mut video: Value) -> Value {
+        if let Some(policy) = &site.mirrors {
+            let urls: Vec<_> = video["episodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|episode| {
+                    let address = episode.as_str()?;
+                    if !policy.offers_mirror(address) {
+                        return None;
+                    }
+                    let mut grant = self.grant(cfg, site, Feed::Vod, address);
+                    grant.mirror = Some(mirrors::Scope::Playlist(address.to_owned()));
+                    self.sign(&grant).ok()
+                })
+                .collect();
+            if urls.iter().any(Option::is_some) {
+                video["verified_mirror_urls"] = json!(urls);
+            }
+        }
         video["playback_urls"] = json!(
             video["episodes"]
                 .as_array()
@@ -198,14 +272,27 @@ impl Relay {
     pub(super) fn live(&self, cfg: &Sources, site: &Source, address: &str) -> String {
         self.mint(cfg, site, Feed::Live, address)
     }
-    pub(super) async fn response(
+    pub(super) async fn document(
+        &self,
+        configured: &Url,
+        ua: &str,
+        target: Url,
+    ) -> Result<(Url, reqwest::Response)> {
+        self.response(configured, ua, target, None).await
+    }
+    async fn response(
         &self,
         configured: &Url,
         ua: &str,
         mut target: Url,
-        headers: &HeaderMap,
+        media_headers: Option<&HeaderMap>,
     ) -> Result<(Url, reqwest::Response)> {
         let clients = self.clients()?;
+        let origins = if media_headers.is_some() {
+            &clients.media
+        } else {
+            &clients.documents
+        };
 
         for _ in 0..=4 {
             if target.password().is_some()
@@ -214,26 +301,20 @@ impl Relay {
             {
                 return Err(DENIED);
             }
-            let client = if configured.origin() == target.origin() {
-                &clients.1
-            } else {
-                match target.host() {
-                    Some(url::Host::Ipv4(v)) if !internet(v.into()) => return Err(DENIED),
-                    Some(url::Host::Ipv6(v)) if !internet(v.into()) => return Err(DENIED),
-                    None => return Err(DENIED),
-                    _ => {}
-                }
-                &clients.0
-            };
-            let mut request = client
-                .get(target.clone())
-                .header(header::ACCEPT_ENCODING, "identity");
+            let mut request = origins.for_hop(configured, &target)?.get(target.clone());
             if !ua.is_empty() {
                 request = request.header(header::USER_AGENT, ua);
             }
-            for key in [header::RANGE, header::IF_RANGE] {
-                if let Some(value) = headers.get(&key) {
-                    request = request.header(key, value);
+            if let Some(headers) = media_headers {
+                request = request.header(header::ACCEPT_ENCODING, "identity");
+                // Rewriting playlist links changes the byte offsets. Ranges only apply to
+                // the selected representation; the upstream playlist is read in full.
+                if !playlist_path(&target) {
+                    for key in [header::RANGE, header::IF_RANGE] {
+                        if let Some(value) = headers.get(&key) {
+                            request = request.header(key, value);
+                        }
+                    }
                 }
             }
             let response = request.send().await.map_err(http_failure)?;
@@ -250,32 +331,88 @@ impl Relay {
         }
         Err(UPSTREAM)
     }
-    fn manifest(&self, raw: &str, base: &Url, grant: &Grant) -> Result<String> {
+    // A verified segment attempt is exactly one GET, including failures and redirects.
+    pub(super) async fn segment_response(
+        &self,
+        configured: &Url,
+        target: &Url,
+        ua: &str,
+        range: Option<String>,
+    ) -> Result<reqwest::Response> {
+        let mut request = self
+            .clients()?
+            .media
+            .for_hop(configured, target)?
+            .get(target.clone())
+            .header(header::ACCEPT_ENCODING, "identity");
+        if let Some(range) = range {
+            request = request.header(header::RANGE, range);
+        }
+        if !ua.is_empty() {
+            request = request.header(header::USER_AGENT, ua);
+        }
+        request.send().await.map_err(http_failure)
+    }
+    fn manifest(
+        &self,
+        raw: &str,
+        base: &Url,
+        grant: &Grant,
+        policy: Option<&mirrors::Policy>,
+    ) -> Result<String> {
         let raw = raw.trim_start_matches('\u{feff}');
         if !raw.starts_with("#EXTM3U") {
             return Err(UPSTREAM);
         }
-        let link = |relative: &str| -> Result<String> {
+        let active = match (&grant.mirror, policy) {
+            (Some(mirrors::Scope::Playlist(root)), Some(policy)) if policy.configured(root) => {
+                Some((root, policy))
+            }
+            _ => None,
+        };
+        let complete_media = active.is_some() && mirrors::Policy::accepts_media(raw);
+        let link = |relative: &str, playlist: bool, segment: bool| -> Result<String> {
             let resolved = base.join(relative).map_err(|_| UPSTREAM)?;
             self.sign(&Grant {
+                mirror: active.and_then(|(root, policy)| {
+                    if playlist {
+                        Some(mirrors::Scope::Playlist(root.clone()))
+                    } else if segment && complete_media {
+                        policy.scope(root, &resolved)
+                    } else {
+                        None
+                    }
+                }),
                 a: resolved.into(),
                 ..grant.clone()
             })
         };
         let mut out = String::with_capacity(raw.len());
+        let mut segment = false;
+        let mut variant = false;
         for line in raw.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with('#') {
+                if trimmed.starts_with("#EXTINF:") {
+                    segment = true;
+                }
+                if trimmed.starts_with("#EXT-X-STREAM-INF:") {
+                    variant = true;
+                }
+                let rendition = trimmed.starts_with("#EXT-X-MEDIA:")
+                    || trimmed.starts_with("#EXT-X-I-FRAME-STREAM-INF:");
                 let mut pos = 0;
                 for capture in URI.captures_iter(line) {
                     let matched = capture.get(2).ok_or(UPSTREAM)?;
                     out.push_str(&line[pos..matched.start()]);
-                    out.push_str(&link(matched.as_str())?);
+                    out.push_str(&link(matched.as_str(), rendition, false)?);
                     pos = matched.end();
                 }
                 out.push_str(&line[pos..]);
             } else if !trimmed.is_empty() {
-                out.push_str(&link(trimmed)?)
+                out.push_str(&link(trimmed, variant, segment)?);
+                variant = false;
+                segment = false;
             }
             out.push('\n');
             if out.len() > MAX_RENDERED_MANIFEST {
@@ -285,10 +422,37 @@ impl Relay {
         Ok(out)
     }
 }
+fn playlist_path(target: &Url) -> bool {
+    target
+        .path()
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("m3u8"))
+}
+fn media_type(origin: &reqwest::Response) -> String {
+    origin
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+fn is_playlist(target: &Url, media_type: &str) -> bool {
+    playlist_path(target)
+        || matches!(
+            media_type,
+            "application/vnd.apple.mpegurl"
+                | "application/x-mpegurl"
+                | "audio/mpegurl"
+                | "audio/x-mpegurl"
+        )
+}
 pub(super) async fn serve(
     State(state): State<AppState>,
     cfg: Sources,
     Path((token, _)): Path<(String, String)>,
+    method: axum::http::Method,
     headers: HeaderMap,
 ) -> Result<Response> {
     let relay = &state.catalog.relay;
@@ -307,38 +471,49 @@ pub(super) async fn serve(
     if grant.v != fingerprint(source) {
         return Err(EXPIRED);
     }
-    let (target, mut origin) = relay
-        .response(&url(&source.address)?, &source.ua, url(&grant.a)?, &headers)
+    let configured = url(&source.address)?;
+    if method == axum::http::Method::GET
+        && !headers.contains_key(header::RANGE)
+        && !headers.contains_key(header::IF_RANGE)
+        && let Some(mirrors::Scope::Segment { playlist, sha256 }) = &grant.mirror
+    {
+        return mirrors::serve(
+            relay,
+            source.mirrors.as_deref(),
+            (playlist, sha256),
+            &configured,
+            &url(&grant.a)?,
+            &source.ua,
+            &headers,
+        )
+        .await;
+    }
+    let (mut target, mut origin) = relay
+        .response(&configured, &source.ua, url(&grant.a)?, Some(&headers))
         .await?;
+    let mut content_type = media_type(&origin);
+    if headers.contains_key(header::RANGE)
+        && matches!(
+            origin.status(),
+            StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE
+        )
+        && is_playlist(&target, &content_type)
+    {
+        // Extensionless endpoints disclose their type only after the first response.
+        // Reclassify every redirect on the retry and never parse a fragment of a playlist.
+        drop(origin);
+        (target, origin) = relay
+            .response(&configured, &source.ua, target, Some(&HeaderMap::new()))
+            .await?;
+        content_type = media_type(&origin);
+    }
     let status = origin.status();
     if !status.is_success() && status != StatusCode::RANGE_NOT_SATISFIABLE {
         return Err(Failure(status, "媒体源请求失败"));
     }
-    let content_type = origin
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|s| s.to_str().ok())
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let manifest = status.is_success()
-        && (target.path().to_lowercase().ends_with(".m3u8")
-            || matches!(
-                &*content_type,
-                "application/vnd.apple.mpegurl"
-                    | "application/x-mpegurl"
-                    | "audio/mpegurl"
-                    | "audio/x-mpegurl"
-            ));
-    let mut response = if manifest {
+    let mut response = if status.is_success() && is_playlist(&target, &content_type) {
         if status == StatusCode::PARTIAL_CONTENT {
-            return Err(Failure(
-                StatusCode::RANGE_NOT_SATISFIABLE,
-                "播放列表不支持分段读取",
-            ));
+            return Err(UPSTREAM);
         }
         let mut data = Vec::new();
         while let Some(chunk) = origin.chunk().await.map_err(http_failure)? {
@@ -351,9 +526,11 @@ pub(super) async fn serve(
             std::str::from_utf8(&data).map_err(|_| UPSTREAM)?,
             &target,
             &grant,
+            source.mirrors.as_deref(),
         )?;
         Response::builder()
             .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+            .header(header::CONTENT_LENGTH, manifest.len())
             .body(Body::from(manifest))
             .map_err(|_| UPSTREAM)?
     } else {
@@ -368,6 +545,9 @@ pub(super) async fn serve(
         let mut response = Response::builder()
             .status(status)
             .header(header::CONTENT_TYPE, allowed);
+        for encoding in origin.headers().get_all(header::CONTENT_ENCODING) {
+            response = response.header(header::CONTENT_ENCODING, encoding);
+        }
         for key in [
             header::CONTENT_LENGTH,
             header::CONTENT_RANGE,
@@ -383,10 +563,10 @@ pub(super) async fn serve(
             .body(Body::from_stream(origin.bytes_stream()))
             .map_err(|_| UPSTREAM)?
     };
-    response.headers_mut().insert(
-        header::CONTENT_ENCODING,
-        HeaderValue::from_static("identity"),
-    );
+    response
+        .headers_mut()
+        .entry(header::CONTENT_ENCODING)
+        .or_insert(HeaderValue::from_static("identity"));
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; sandbox"),
@@ -397,6 +577,9 @@ pub(super) async fn serve(
     );
     Ok(response)
 }
+
+#[cfg(test)]
+mod transport_tests;
 
 #[cfg(test)]
 mod tests {
@@ -473,6 +656,7 @@ mod tests {
             http: Client::new(),
             owner: "root".into(),
             rooms: Default::default(),
+            plugins: crate::plugins::Runtime::start().await.unwrap(),
             catalog: Default::default(),
         };
         let router = super::super::routes().with_state(state.clone());
@@ -504,6 +688,7 @@ mod tests {
         let cfg = Sources::new(&config, "viewer");
         let source = cfg.site("a").unwrap();
         let grant = Grant {
+            mirror: None,
             u: "viewer".into(),
             s: "a".into(),
             v: fingerprint(source),

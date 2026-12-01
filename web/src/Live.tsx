@@ -11,7 +11,8 @@ import {
   Radio,
   Search,
 } from "lucide-react";
-import { query, useApi, message, safeMedia, type Source } from "./api";
+import { usePluginSources } from "./plugins";
+import { query, useApi, message, safeMedia } from "./api";
 import { Button, Empty, More, Problem, Waiting } from "./ui";
 import { useLang, useText } from "./preferences";
 import Media from "./media";
@@ -181,10 +182,10 @@ export default function Live({ admin }: { admin: boolean }) {
   const setMedia = useCallback((element: HTMLVideoElement | null) => {
     media.current = element;
   }, []);
-  const sources = useApi<{ data: Source[] }>("/api/live/sources"),
+  const sources = usePluginSources("iptv"),
     source =
-      sources.data?.data.find((s) => s.key === params.get("source")) ||
-      sources.data?.data[0];
+      sources.data?.find((s) => s.key === params.get("source")) ||
+      sources.data?.[0];
   const listing = useApi<{ data: Channel[] }>(
       query("/api/live/channels", { source: source?.key }),
       !!source,
@@ -282,7 +283,7 @@ export default function Live({ admin }: { admin: boolean }) {
                 setParams({ source: e.target.value });
               }}
             >
-              {sources.data?.data.map((s) => (
+              {sources.data?.map((s) => (
                 <option key={s.key} value={s.key}>
                   {s.name}
                 </option>
@@ -297,6 +298,8 @@ export default function Live({ admin }: { admin: boolean }) {
         <Problem retry={() => sources.refetch()}>
           {message(sources.error)}
         </Problem>
+      ) : !source && sources.available ? (
+        <Empty title={t("直播源均已停用", "All live TV sources are off")} action={<More to="/plugins">{t("管理插件", "Manage plugins")}</More>} />
       ) : !source ? (
         <Empty
           title={t("暂无直播源", "No live sources")}

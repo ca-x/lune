@@ -2,20 +2,20 @@
 
 [简体中文](README.md)
 
-Lune is a self-hosted video server for your own catalog sources, live TV subscriptions and Emby libraries. Sign in from a phone or desktop to save a title, choose an episode and resume playback. The Rust executable embeds the React application and stores accounts, configuration and viewing history in SQLite by default.
+LUNE is a self-hosted video server for your own catalog sources, live TV subscriptions and Emby libraries. Sign in from a phone or desktop to save a title, choose an episode and resume playback. The Rust executable embeds the React application and stores accounts, configuration and viewing history in SQLite by default.
 
-![Lune on desktop in English](docs/screenshots/desktop-en.webp)
+![LUNE on desktop in English](docs/screenshots/desktop-en.webp)
 
 <details open>
 <summary>Mobile</summary>
-<img src="docs/screenshots/mobile-en.webp" width="300" alt="Lune on a phone in English">
+<img src="docs/screenshots/mobile-en.webp" width="300" alt="LUNE on a phone in English">
 </details>
 
 The screenshots show a local demo collection of photo essays made from [NASA archive imagery](https://images.nasa.gov/).
 
 ## Start with Docker
 
-Run these commands from the project root. Set `PASSWORD` in `.env` and choose an owner `USERNAME`. If you serve Lune on a public domain, set `SITE_BASE` to the HTTPS origin visitors will use.
+Run these commands from the project root. Set `PASSWORD` in `.env` and choose an owner `USERNAME`. If you serve LUNE on a public domain, set `SITE_BASE` to the HTTPS origin visitors will use.
 
 ```sh
 cp .env.example .env
@@ -25,9 +25,15 @@ docker compose up -d --build
 
 Open `http://localhost:3000` and sign in with the owner credentials. Compose persists the database in the `lune-data` volume. Set `LUNE_PORT` to change the host port.
 
-To use the published image, add `LUNE_IMAGE=ghcr.io/ca-x/lune:0.1.0` to `.env`, then run `docker compose pull` and `docker compose up -d --no-build`. Images are available for Linux amd64 and arm64.
+To use the published image, add `LUNE_IMAGE=ghcr.io/ca-x/lune:0.2.0` to `.env`, then run `docker compose pull` and `docker compose up -d --no-build`. Images are available for Linux amd64 and arm64.
 
 The LazyCat MicroServer package, installation guide and release history are available in the [LazyCat packaging repository](https://github.com/lazycat-contrib/lune-lzcapp).
+
+### LazyCat sign-in and local accounts
+
+The LazyCat package gets its OIDC issuer, client ID and secret from the platform and enables automatic sign-in. On a fresh installation with registration open, the first user created through OIDC becomes an administrator. Subsequent users join as members. Existing installations keep their roles. The local deployment owner can sign in at `/login?method=local`. Explicit sign-out returns to that page.
+
+Members with an existing account can sign in with their password, open **Profile → Account settings** and link or unlink an identity. Linking requires authorization at the identity provider. For a manual platform integration, set `LUNE_OIDC_ISSUER`, `LUNE_OIDC_CLIENT_ID` and `LUNE_OIDC_CLIENT_SECRET`, and register `SITE_BASE/api/auth/oidc/callback/lazycat` at the provider. Set `LUNE_OIDC_AUTO_LOGIN=true` to enable automatic redirection. For a private CA, add its root certificate to the trust store in the LUNE runtime environment.
 
 ### Run the binary
 
@@ -46,13 +52,31 @@ cargo build --release --locked
 
 Search displays each source as soon as it responds. Playback supports HLS, progressive video and browser-decodable FLV/MPEG-TS streams. You can retry a failed stream or look for the same title on another source. Live TV can display each channel's XMLTV schedule. When you switch sources, LUNE matches the episode and resumes at your position. If the episode lists differ and there is no clear match, you can pick an episode to play from the beginning. Returning to search restores the results, filters and scroll position.
 
-In Appearance, choose Moonlight, Tide or Amber. Each palette supports light, dark and system appearance. The browser saves your preferences and synchronizes them across open tabs.
+The sign-in page displays the bundled Earthrise photograph while the daily Bing image loads. In Appearance, choose Moonlight, Tide or Amber. Each palette supports light, dark and system appearance. The browser saves your preferences and synchronizes them across open tabs.
+
+### Manage your plugins
+
+Open **Plugins** from the account menu to switch individual video sources, Emby servers and IPTV subscriptions on or off. Douban and Bangumi have separate data and image acceleration switches. Turning off acceleration uses the official endpoints and preserves your selected routes. Smart source selection is on by default and uses the site’s weights and available network measurements. You can still change sources manually. Enable the NAS library and the magnet player explicitly when you need them. Preferences follow your account and apply to the sources the administrator allows you to access.
+
+### Browse a NAS and choose home lists
+
+Enable **NAS library** and open NAS from the navigation. The site owner can add a WebDAV or SMB share, enter its credentials, test the connection and scan its folders. Enter an SMB address such as `smb://nas.example/media/Movies`. LUNE reads it directly using the Rust `smb` library. SMB requires a NAS account with read access to the share. Credentials can be left blank for an anonymous WebDAV share. For a directory already mounted on the host, bind-mount it read-only and point `LUNE_NAS_ROOT` at its absolute path inside the container. After a successful scan, members who enable the plugin can browse folders, search and play files their browsers can decode.
+
+With Douban lists enabled, choose and reorder the movie, TV, animation and variety sections on the home page. The owner can correct a match in NAS movie details. NAS playback remains available during a metadata service outage.
+
+### Resource search, magnet playback and remote downloads
+
+- Open **Resource search** from the account menu to look up movies, magnets or music albums. Movie results include available quality variants. **Magnet player** opens a separate page where you can load metadata and choose a video file. The server needs access to peers that have the file, and the browser must support its codecs.
+- Open **Remote downloads** to add qBittorrent Web UI instances. The owner can test each connection and share selected instances with members. Search discovers the download targets available to the signed-in account. With one target, Download submits the task immediately. With multiple targets, choose an instance before submitting. You can also paste a magnet directly on the downloads page.
+- The Docker image and Linux release archives include `lune-qbittorrent`. For a source build, run `cargo build --release --locked --manifest-path plugins/qbittorrent/Cargo.toml --target-dir target` and keep the adapter beside `lune`. The adapter and its modified `qbittorrent_api` dependency are distributed under AGPL-3.0-only with their corresponding source in the release archive.
+
+Desktop users can enable **Prepare sources in parallel** to prepare up to four candidates when a source is slow. It is off by default. **Verified segment mirrors** is available only for episodes with an operator-supplied mirror manifest, segment lengths and SHA-256 digests. Switching between different edits selects the whole source. Households sharing a bandwidth bottleneck can keep the defaults.
 
 ## Deployment settings
 
 | Variable | Purpose |
 | --- | --- |
-| `USERNAME`, `PASSWORD` | Owner login. A nonempty password is required. Rotating the same owner's password at startup revokes their previous sessions. |
+| `USERNAME`, `PASSWORD` | Owner login and required deployment password. Changes in **Profile → Account settings** survive restarts with the same deployment value. Changing `PASSWORD` resets the owner’s password and revokes all owner sessions at the next startup. |
 | `HOST`, `PORT` | The binary listens on `0.0.0.0:3000` by default. |
 | `DATA_DIR` | Directory for `lune.sqlite3`. Defaults to `data` on the host and `/app/data` in the container. |
 | `DATABASE_URL` | Optional PostgreSQL connection string, for example `postgresql://lune@db/lune`. Provision the database and role first. |
@@ -63,9 +87,17 @@ In Appearance, choose Moonlight, Tide or Amber. Each palette supports light, dar
 
 Preserve `Host` when reverse proxying. Forward WebSocket upgrades under `/api/watch-room/`, turn off response buffering on `/api/search/ws` and support media Range requests. Fly.io and Render templates are included. Configure credentials, a public origin and a persistent disk when deploying. Use a local filesystem for SQLite and one active application instance. Rooms, media signatures and portions of external sign-in use process memory.
 
+### Enable the Redis cache
+
+Choose one cache backend. Set `REDIS_URL` for an existing Redis or Valkey server, or `KVROCKS_URL` for Apache Kvrocks. All three use the same cache interface. Both `redis://` and certificate-verified `rediss://` are supported. `REDIS_URL` takes precedence. `REDIS_KEY_PREFIX` defaults to `lune`. To run the bundled Valkey service, set both `COMPOSE_PROFILES=cache` and `REDIS_URL=redis://cache:6379/0`, then run `docker compose up -d`. Compose keeps the cache port on its internal network.
+
+The cache holds catalog and search results, live playlists and programme guides. The application uses its local memory cache and the upstream source during a Redis outage. Restarting against the same SQL database reuses unexpired Redis entries. The site administrator can inspect local usage and remote hits or clear one category. Accounts, sessions, favorites and watch history stay in SQL.
+
 ## Backups and migration
 
-Open **Backups**, enter a separate encryption password and save the downloaded snapshot on another disk. Restoring a snapshot replaces application data and revokes existing sessions. Restore to a separate instance first and verify accounts, favorites, recent playback and permissions before switching traffic. Lune reads its own encrypted backups and supported LunaTV `.dat` snapshots. Stop writes on the source before making the final export for a SQLite/PostgreSQL migration. Earlier backups can still contain subsequently deleted records.
+Open **Backups**, enter a separate encryption password and save the downloaded snapshot on another disk. Restoring a snapshot replaces application data and revokes existing sessions. Restore to a separate instance first and verify accounts, avatars, nicknames, favorites, recent playback and permissions before switching traffic. Restore preserves the destination owner’s current sign-in password. LUNE reads its own encrypted backups and supported LunaTV `.dat` snapshots. Stop writes on the source before making the final export for a SQLite/PostgreSQL migration. Earlier backups can still contain subsequently deleted records.
+
+Owners can enable **Remote backup and restore** and add WebDAV or S3-compatible destinations in the backup page. Set an archive passphrase and a schedule for each destination. Test the connection, then run a backup immediately or enable the schedule. To restore, select a remote object and confirm its filename, time and size. Keep the archive passphrase and destination credentials separately so you can restore on a fresh instance.
 
 ## Development and builds
 
@@ -78,6 +110,6 @@ python3 scripts/data-review.py target/release/lune
 python3 scripts/browser-smoke.py target/release/lune
 ```
 
-For frontend development, run `cd web && npm ci && npm run dev` alongside Lune on port 3000. GitHub Actions checks formatting, Clippy, tests and desktop/mobile Chromium playback, builds Linux amd64 and arm64 binaries, and packages GHCR images. A `v*` tag triggers a GitHub release with SHA256 checksums.
+For frontend development, run `cd web && npm ci && npm run dev` alongside LUNE on port 3000. GitHub Actions checks formatting, Clippy, tests and desktop/mobile Chromium playback, builds Linux amd64 and arm64 binaries, and packages GHCR images. A `v*` tag triggers a GitHub release with SHA256 checksums.
 
 See the [porting and acceptance notes](docs/PORTING.md) for integration settings and compatibility limits, and the [data consistency review](docs/DATA.md) for persistence, recovery and concurrency checks.

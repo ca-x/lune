@@ -2,10 +2,15 @@
 
 mod admin;
 mod backup;
+pub(crate) mod remote_backup;
+mod credentials;
+pub(crate) use credentials::{lock_live_session, require_live_session};
 mod federation;
+mod home_douban;
 mod library;
 mod library_revision;
 mod permissions;
+mod profile;
 mod stats;
 #[cfg(test)]
 mod tests;
@@ -15,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     extract::{Request, State},
     http::{
         HeaderMap, HeaderValue,
@@ -74,15 +79,18 @@ pub(crate) fn public_routes() -> Router<AppState> {
 }
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/change-password", post(change_secret))
+        .route("/api/change-password", post(credentials::change))
+        .merge(profile::routes())
+        .merge(home_douban::routes())
         .merge(library::routes())
         .merge(admin::routes())
         .merge(backup::routes())
+        .merge(remote_backup::routes())
         .merge(stats::routes())
         .merge(tracking::routes())
 }
 
-async fn read_snapshot(
+pub(crate) async fn read_snapshot(
     db: &sea_orm::DatabaseConnection,
 ) -> Result<sea_orm::DatabaseTransaction, sea_orm::DbErr> {
     use sea_orm::{AccessMode, DbBackend, IsolationLevel};
@@ -115,33 +123,7 @@ pub(crate) fn validate_owner_credentials(owner: &str, secret: &str) -> anyhow::R
     Ok(())
 }
 
-/// Re-read the deployment credentials at startup, revoking old sessions upon rotation.
-pub(crate) async fn initialize(state: &AppState, secret: &str) -> anyhow::Result<()> {
-    validate_owner_credentials(&state.owner, secret)?;
-    let existing = viewer::Entity::find_by_id(&state.owner)
-        .one(&state.db)
-        .await?;
-    if let Some(ref user) = existing
-        && verify(secret.to_owned(), user.hash.clone()).await?
-        && !user.banned
-    {
-        return Ok(());
-    }
-    let hash = hash_secret(secret.to_owned()).await?;
-    let tx = state.db.begin().await?;
-    if let Some(user) = existing {
-        let mut updated: viewer::ActiveModel = user.into();
-        updated.hash = Set(hash);
-        updated.banned = Set(false);
-        updated.admin = Set(false);
-        updated.update(&tx).await?;
-        revoke(&tx, &state.owner).await?;
-    } else {
-        create(&tx, &state.owner, hash).await?;
-    }
-    tx.commit().await?;
-    Ok(())
-}
+pub(crate) use credentials::initialize;
 
 async fn kdf<T: Send + 'static>(
     operation: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
@@ -227,9 +209,10 @@ fn cookie_token(headers: &HeaderMap) -> Option<&str> {
         .flat_map(|s| s.split(';'))
         .filter_map(|s| s.trim().split_once('='))
         .find_map(|(name, token)| {
+            let random = token.strip_prefix("f.").unwrap_or(token);
             (name == "user_auth"
-                && token.len() == 64
-                && token.bytes().all(|b| b.is_ascii_hexdigit()))
+                && random.len() == 64
+                && random.bytes().all(|b| b.is_ascii_hexdigit()))
             .then_some(token)
         })
 }
@@ -252,9 +235,19 @@ fn with_cookie(value: Value, token: &str, seconds: i64) -> Result<Response, Erro
     Ok(response)
 }
 async fn issue(db: &impl ConnectionTrait, name: &str) -> Result<String, Error> {
+    issue_session(db, name, "").await
+}
+
+async fn issue_session(
+    db: &impl ConnectionTrait,
+    name: &str,
+    prefix: &str,
+) -> Result<String, Error> {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
     let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    // The database authenticates the entire opaque cookie, including its sign-in method.
+    let token = format!("{prefix}{token}");
     let timestamp = now();
     session::Entity::delete_many()
         .filter(session::Column::Expires.lte(timestamp))
@@ -324,7 +317,12 @@ pub(crate) async fn guard_restore(
     next: Next,
 ) -> Result<Response, Error> {
     let path = request.uri().path();
-    if request.method() == axum::http::Method::POST && path == "/api/admin/data_migration/import" {
+    if request.method() == axum::http::Method::POST
+        && matches!(
+            path,
+            "/api/admin/data_migration/import" | "/api/admin/remote-backups/restore"
+        )
+    {
         if authenticate(&state, request.headers()).await?.username != state.owner {
             return Err(Error::forbidden());
         }
@@ -385,6 +383,8 @@ async fn login(
             .exec(&tx)
             .await?;
     }
+    federation::bootstrap::close(&tx).await?;
+    credentials::mark_local(&tx, &current.username).await?;
     let token = issue(&tx, &current.username).await?;
     stats::note_login(&tx, &current.username, now()).await?;
     tx.commit().await?;
@@ -452,27 +452,4 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Res
             .await?;
     }
     with_cookie(json!({"ok":true}), "", 0)
-}
-async fn change_secret(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Json(body): Json<Value>,
-) -> Reply {
-    if user.username == state.owner {
-        return Err(Error::bad("请通过环境变量修改站长密码"));
-    }
-    let secret = body["newPassword"]
-        .as_str()
-        .ok_or_else(|| Error::bad("缺少新密码"))?;
-    validate_secret(secret)?;
-    let hash = hash_secret(secret.into()).await.map_err(kdf_error)?;
-    let tx = state.db.begin().await?;
-    viewer::Entity::update_many()
-        .col_expr(viewer::Column::Hash, sea_orm::sea_query::Expr::value(hash))
-        .filter(viewer::Column::Username.eq(&user.username))
-        .exec(&tx)
-        .await?;
-    revoke(&tx, &user.username).await?;
-    tx.commit().await?;
-    Ok(Json(json!({"ok":true,"success":true})))
 }

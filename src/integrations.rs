@@ -1,13 +1,20 @@
 //! Optional media integrations configured through the owner's raw site configuration.
 
+mod checks;
 mod emby;
 #[cfg(test)]
 mod tests;
 mod tvbox;
 
+pub(crate) use emby::{EmbyProviders, mask_emby_keys, restore_emby_keys};
+
 use std::{sync::LazyLock, time::Duration};
 
-use axum::{Router, http::StatusCode, routing::get};
+use axum::{
+    Router,
+    http::StatusCode,
+    routing::{get, post},
+};
 use reqwest::{Client, RequestBuilder};
 use serde_json::Value;
 use url::Url;
@@ -19,6 +26,8 @@ type Result<T> = std::result::Result<T, Error>;
 /// Session middleware guards every route in this router, including media GET/HEAD.
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/admin/discovery/test", post(checks::test_draft))
+        .route("/api/emby/admin/test", post(emby::test_draft))
         .route("/api/emby/sources", get(emby::sources))
         .route("/api/emby/{source}/views", get(emby::views))
         .route("/api/emby/{source}/items", get(emby::list))
@@ -55,7 +64,7 @@ static CLIENT: LazyLock<std::result::Result<Client, reqwest::Error>> = LazyLock:
         .build()
 });
 
-fn client() -> Result<&'static Client> {
+pub(crate) fn client() -> Result<&'static Client> {
     CLIENT.as_ref().map_err(Error::internal)
 }
 
@@ -77,12 +86,15 @@ fn identifier(value: &str) -> bool {
 }
 
 async fn fetch_json(request: RequestBuilder) -> Result<Value> {
-    const LIMIT: usize = 8 * 1024 * 1024;
-    let mut response = request
+    let response = request
         .timeout(Duration::from_secs(20))
         .send()
         .await
         .map_err(|_| upstream_error())?;
+    read_json_response(response).await
+}
+async fn read_json_response(mut response: reqwest::Response) -> Result<Value> {
+    const LIMIT: usize = 8 * 1024 * 1024;
     if !response.status().is_success()
         || response.content_length().is_some_and(|n| n > LIMIT as u64)
     {

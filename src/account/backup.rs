@@ -1,4 +1,4 @@
-//! Owner-only encrypted snapshots. The environment supplies the destination owner's credentials.
+//! Owner-only encrypted snapshots. Restores keep the destination owner’s active credential.
 
 use super::{Reply, User, now};
 use crate::{
@@ -13,7 +13,7 @@ use argon2::{Argon2, PasswordHash};
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Multipart, State},
-    http::header,
+    http::{HeaderMap, header},
     response::{IntoResponse, Response},
     routing::post,
 };
@@ -34,7 +34,7 @@ use std::{collections::BTreeSet, io::Read};
 use subtle::ConstantTimeEq;
 
 const MAGIC: &[u8; 8] = b"LUNEDAT1";
-const LIMIT: usize = 32 * 1024 * 1024;
+pub(super) const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
@@ -45,6 +45,8 @@ struct Snapshot {
     users: Vec<viewer::Model>,
     entries: Vec<entry::Model>,
     invites: Vec<invite::Model>,
+    #[serde(default, skip_serializing_if = "crate::nas::index::Archive::is_empty")]
+    nas: crate::nas::index::Archive,
 }
 
 pub(super) fn routes() -> Router<AppState> {
@@ -93,6 +95,7 @@ async fn snapshot(db: &DatabaseConnection, owner: String) -> Result<Snapshot, Er
         users,
         entries: entry::Entity::find().all(&tx).await?,
         invites: invite::Entity::find().all(&tx).await?,
+        nas: crate::nas::index::export(&tx).await?,
     };
     tx.commit().await?;
     Ok(result)
@@ -132,12 +135,8 @@ async fn export(
 ) -> Result<Response, Error> {
     owner(&s, &user)?;
     let secret = input["password"].as_str().unwrap_or_default().to_owned();
-    phrase(&secret)?;
-    let data = snapshot(&s.db, s.owner).await?;
-    let filename = format!("attachment; filename=\"lune-{}.dat\"", data.created);
-    let bytes = super::kdf(move || seal(&secret, &data))
-        .await
-        .map_err(|_| Error::bad("加密失败或备份过大"))?;
+    let (created, bytes) = export_encrypted(&s, secret).await?;
+    let filename = format!("attachment; filename=\"lune-{created}.dat\"");
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
@@ -148,9 +147,38 @@ async fn export(
     )
         .into_response())
 }
+pub(super) async fn export_encrypted(
+    s: &AppState,
+    secret: String,
+) -> Result<(i64, Vec<u8>), Error> {
+    phrase(&secret)?;
+    let data = snapshot(&s.db, s.owner.clone()).await?;
+    let created = data.created;
+    let bytes = super::kdf(move || seal(&secret, &data))
+        .await
+        .map_err(|_| Error::bad("加密失败或备份过大"))?;
+    Ok((created, bytes))
+}
+
+// Remote archives use the authenticated native format. The route's middleware owns RESTORE_GATE.
+pub(super) async fn import_encrypted(
+    s: &AppState,
+    secret: String,
+    file: Vec<u8>,
+    headers: &HeaderMap,
+    target: (&str, &str),
+) -> Reply {
+    phrase(&secret)?;
+    let data = super::kdf(move || open(&secret, &file))
+        .await
+        .map_err(|_| Error::bad("备份格式或密码错误"))?;
+    finish_import(s, data, headers, Some(target)).await
+}
+
 async fn import(
     State(s): State<AppState>,
     Extension(user): Extension<User>,
+    headers: HeaderMap,
     mut form: Multipart,
 ) -> Reply {
     owner(&s, &user)?;
@@ -191,11 +219,36 @@ async fn import(
             .map_err(|_| Error::bad("LunaTV 备份格式或密码错误"))?;
         legacy_snapshot(legacy, &s.owner).await?
     };
+    finish_import(&s, data, &headers, None).await
+}
+
+async fn finish_import(
+    s: &AppState,
+    data: Snapshot,
+    headers: &HeaderMap,
+    target: Option<(&str, &str)>,
+) -> Reply {
     let imported = data.users.len();
     let timestamp = data.created;
-    restore(&s.db, &s.owner, data).await?;
+    let magnet = s.plugins.service::<crate::magnet::MagnetPlayer>()?;
+    {
+        let _cache_guard = s.catalog.fence_restore(&s.db).await?;
+        restore_checked(&s.db, &s.owner, data, Some((headers, target))).await?;
+    }
+    // The transaction is committed. Each job also checks its session on access and on a timer.
+    let cleanup_pending = !matches!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            magnet.purge_revoked(s, None)
+        )
+        .await,
+        Ok(Ok(()))
+    );
+    if cleanup_pending {
+        tracing::warn!("restore committed; magnet job cleanup awaits the session monitor");
+    }
     Ok(Json(
-        json!({"message":"数据导入成功，请重新登录","importedUsers":imported,"timestamp":timestamp,"serverVersion":env!("CARGO_PKG_VERSION")}),
+        json!({"message":"数据导入成功，请重新登录","importedUsers":imported,"cleanupPending":cleanup_pending,"timestamp":timestamp,"serverVersion":env!("CARGO_PKG_VERSION")}),
     ))
 }
 
@@ -214,26 +267,71 @@ fn valid_hash(hash: &str) -> bool {
         && hash.salt.is_some()
         && hash.hash.is_some()
 }
-async fn restore(db: &DatabaseConnection, owner: &str, mut data: Snapshot) -> Result<(), Error> {
+
+fn remap_device_owner(config: &mut Value, from: &str, to: &str) {
+    if from != to
+        && let Some(binding) = config.pointer_mut("/tvbox/username")
+        && binding.as_str().is_some_and(|user| user.trim() == from)
+    {
+        *binding = Value::from(to);
+    }
+}
+
+#[cfg(test)]
+async fn restore(db: &DatabaseConnection, owner: &str, data: Snapshot) -> Result<(), Error> {
+    restore_checked(db, owner, data, None).await
+}
+
+type Authority<'a> = (&'a HeaderMap, Option<(&'a str, &'a str)>);
+async fn restore_checked(
+    db: &DatabaseConnection,
+    owner: &str,
+    mut data: Snapshot,
+    authority: Option<Authority<'_>>,
+) -> Result<(), Error> {
     if data.version != 1
         || !data.users.iter().any(|u| u.username == data.owner)
         || (data.owner != owner && data.users.iter().any(|u| u.username == owner))
     {
         return Err(Error::bad("备份版本或站长账号冲突"));
     }
+    super::federation::validate_backup(&data.entries, &data.owner, owner)?;
     crate::config::validate(&data.config)?;
+    data = tokio::task::spawn_blocking(move || {
+        super::profile::normalize_backup(&mut data.entries)?;
+        Ok::<_, Error>(data)
+    })
+    .await
+    .map_err(Error::internal)??;
     let tx = db.begin().await?;
     use sea_orm::{ConnectionTrait, DbBackend};
     if tx.get_database_backend() == DbBackend::Postgres {
         tx.execute_unprepared(
-            "LOCK TABLE viewers, library_entries, sessions, invites, settings IN EXCLUSIVE MODE",
+            "LOCK TABLE viewers, library_entries, sessions, invites, settings, nas_sources, nas_items IN EXCLUSIVE MODE",
         )
         .await?;
+    }
+    // Reserve the SQLite writer before checking the authorization snapshot. On PostgreSQL the
+    // table locks above already order this check with logout, plugin edits and other restores.
+    if tx.get_database_backend() == DbBackend::Sqlite && authority.is_some() {
+        tx.execute_unprepared("UPDATE viewers SET username=username WHERE 0")
+            .await?;
     }
     let owner_model = viewer::Entity::find_by_id(owner)
         .one(&tx)
         .await?
         .ok_or_else(Error::unauthorized)?;
+    if let Some((headers, target)) = authority {
+        if owner_model.banned {
+            return Err(Error::forbidden());
+        }
+        super::lock_live_session(&tx, owner, headers).await?;
+        if let Some((id, rev)) = target {
+            super::remote_backup::authorize_restore(&tx, owner, id, rev).await?;
+        }
+    }
+    super::federation::bootstrap::close(&tx).await?;
+    crate::nas::index::restore(&tx, data.nas).await?;
     session::Entity::delete_many().exec(&tx).await?;
     entry::Entity::delete_many().exec(&tx).await?;
     invite::Entity::delete_many().exec(&tx).await?;
@@ -258,6 +356,14 @@ async fn restore(db: &DatabaseConnection, owner: &str, mut data: Snapshot) -> Re
             item.username = owner.into();
         }
         let valid = match item.kind.as_str() {
+            crate::qbittorrent::instances::KIND => {
+                item.username == owner
+                    && crate::qbittorrent::instances::valid_backup_entry(&item.key, &item.value)
+            }
+            super::home_douban::KIND => super::home_douban::valid_backup(&item.key, &item.value),
+            crate::plugins::preferences::KIND | crate::plugins::preferences::OPT_IN => {
+                crate::plugins::preferences::valid_backup_entry(&item.kind, &item.key, &item.value)
+            }
             "stats" | "favorite" | "record" | "skip" | "episode_skip" | "reminder" => {
                 item.value.is_object()
             }
@@ -286,7 +392,7 @@ async fn restore(db: &DatabaseConnection, owner: &str, mut data: Snapshot) -> Re
         }
         code.into_active_model().reset_all().insert(&tx).await?;
     }
-    // Credentials of the deployment owner always come from the environment.
+    // Keep the destination owner’s current credential and deployment verifier.
     if let Some(users) = data
         .config
         .pointer_mut("/UserConfig/Users")
@@ -301,6 +407,7 @@ async fn restore(db: &DatabaseConnection, owner: &str, mut data: Snapshot) -> Re
             }
         }
     }
+    remap_device_owner(&mut data.config, &data.owner, owner);
     storage::save_config(&tx, &data.config).await?;
     tx.commit().await?;
     Ok(())
@@ -459,6 +566,7 @@ async fn legacy_snapshot(value: Value, owner: &str) -> Result<Snapshot, Error> {
         users,
         entries,
         invites: Vec::new(),
+        nas: Default::default(),
     })
 }
 
@@ -475,6 +583,20 @@ pub(super) mod tests {
         seal(secret, &data).unwrap()
     }
 
+    #[test]
+    fn restoring_under_a_new_owner_preserves_other_and_shared_device_bindings() {
+        for expected in [
+            json!({}),
+            json!({"tvbox":{}}),
+            json!({"tvbox":{"username":null}}),
+            json!({"tvbox":{"username":"regular"}}),
+        ] {
+            let mut config = expected.clone();
+            remap_device_owner(&mut config, "owner", "new-owner");
+            assert_eq!(config, expected);
+        }
+    }
+
     #[tokio::test]
     async fn encrypted_restore_changes_owner_name_revokes_sessions_and_rolls_back_errors() {
         let db = storage::connect("sqlite::memory:").await.expect("database");
@@ -485,9 +607,15 @@ pub(super) mod tests {
         storage::put(&db, "owner", "record", "source+1", json!({"title":"星辰"}))
             .await
             .expect("record");
+        let plugin = "iptv:星辰:高清";
+        let plugin_key = format!("{:x}", sha2::Sha256::digest(plugin.as_bytes()));
+        let kind = crate::plugins::preferences::KIND;
+        storage::put(&db, "owner", kind, &plugin_key, json!(plugin))
+            .await
+            .unwrap();
         storage::save_config(
             &db,
-            &json!({"UserConfig":{"Users":[{"username":"owner","password":"legacy-credential"}]}}),
+            &json!({"tvbox":{"username":" owner "},"UserConfig":{"Users":[{"username":"owner","password":"legacy-credential"}]}}),
         )
         .await
         .unwrap();
@@ -515,11 +643,36 @@ pub(super) mod tests {
                 .expect("read record")
                 .is_some()
         );
+        let mut invalid_plugin = open("备份口令", &bytes).unwrap();
+        invalid_plugin
+            .entries
+            .iter_mut()
+            .find(|entry| entry.kind == kind)
+            .unwrap()
+            .value = json!("different-plugin");
+        assert!(restore(&db, "owner", invalid_plugin).await.is_err());
+        assert_eq!(
+            storage::item(&db, "owner", kind, &plugin_key)
+                .await
+                .unwrap(),
+            Some(json!(plugin))
+        );
         super::super::create(&db, "new-owner", "another-credential".into())
             .await
             .expect("new owner");
         let data = open("备份口令", &bytes).expect("decrypted snapshot");
         restore(&db, "new-owner", data).await.expect("restore");
+        assert_eq!(
+            storage::config(&db).await.unwrap().unwrap()["tvbox"]["username"],
+            "new-owner"
+        );
+        assert_eq!(
+            storage::item(&db, "new-owner", kind, &plugin_key)
+                .await
+                .unwrap(),
+            Some(json!(plugin))
+        );
+        assert!(storage::items(&db, "owner", kind).await.unwrap().is_empty());
         assert!(
             session::Entity::find()
                 .one(&db)

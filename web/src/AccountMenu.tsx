@@ -1,0 +1,357 @@
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { Dialog, DialogTrigger, Heading, Popover } from "react-aria-components";
+import { usePluginEnabled } from "./plugins";
+import { Link, useLocation } from "react-router-dom";
+import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  Download,
+  Languages,
+  LogOut,
+  Magnet,
+  Network,
+  Palette as PaletteIcon,
+  Puzzle,
+  Search,
+  Settings2,
+  SlidersHorizontal,
+  Tv,
+  Users,
+  X,
+} from "lucide-react";
+import {
+  setPreference,
+  useLang,
+  useMode,
+  usePalette,
+  useText,
+  type Palette,
+  type ThemeMode,
+} from "./preferences";
+import { Button, Problem } from "./ui";
+import type { Session } from "./api";
+import { ProfileAvatar, ProfileName } from "./ProfileIdentity";
+
+function AppearanceChoices() {
+  const t = useText(),
+    mode = useMode(),
+    palette = usePalette(),
+    id = useId();
+  const modes: [ThemeMode, string][] = [
+    ["system", t("跟随系统", "System")],
+    ["light", t("浅色", "Light")],
+    ["dark", t("深色", "Dark")],
+  ];
+  const colors: [Palette, string][] = [
+    ["moon", t("月光", "Moonlight")],
+    ["tide", t("潮汐", "Tide")],
+    ["amber", t("琥珀", "Amber")],
+  ];
+  return (
+    <>
+      <fieldset>
+        <legend>{t("显示模式", "Display mode")}</legend>
+        <div className="mode-options">
+          {modes.map(([key, label]) => (
+            <label key={key}>
+              <input
+                type="radio"
+                name={`${id}-mode`}
+                checked={key === mode}
+                onChange={() => setPreference("theme", key)}
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>{t("配色", "Color palette")}</legend>
+        <div className="color-options">
+          {colors.map(([key, label]) => (
+            <label key={key}>
+              <input
+                type="radio"
+                name={`${id}-palette`}
+                checked={key === palette}
+                onChange={() => setPreference("palette", key)}
+              />
+              <i data-swatch={key} aria-hidden />
+              <span>{label}</span>
+              {key === palette && <Check size={17} aria-hidden />}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    </>
+  );
+}
+
+function LanguageButton({ labeled = false }: { labeled?: boolean }) {
+  const lang = useLang(),
+    t = useText();
+  const switchLabel = t("切换至英文", "Switch to Chinese");
+  return (
+    <button
+      type="button"
+      className={labeled ? "account-action" : "icon-btn"}
+      title={switchLabel}
+      aria-label={switchLabel}
+      onClick={() => setPreference("language", lang === "zh" ? "en" : "zh")}
+    >
+      <Languages size={18} aria-hidden />
+      {labeled && switchLabel}
+    </button>
+  );
+}
+
+export function Preferences() {
+  const t = useText(),
+    [pointer, setPointer] = useState(false);
+  return (
+    <div className="preferences">
+      <LanguageButton />
+      <DialogTrigger>
+        <Button
+          className="icon-btn"
+          aria-label={t("外观", "Appearance")}
+          onPress={(event) =>
+            setPointer(
+              event.pointerType !== "keyboard" &&
+                event.pointerType !== "virtual",
+            )
+          }
+        >
+          <PaletteIcon size={18} aria-hidden />
+        </Button>
+        <Popover className="settings-popover" placement="bottom end" offset={6}>
+          <Dialog
+            className="appearance-panel"
+            data-motion={pointer || undefined}
+          >
+            {({ close }) => (
+              <>
+                <header className="appearance-title">
+                  <Heading slot="title">{t("外观", "Appearance")}</Heading>
+                  <Button
+                    className="icon-btn"
+                    onPress={close}
+                    aria-label={t("关闭外观", "Close appearance")}
+                  >
+                    <X size={17} aria-hidden />
+                  </Button>
+                </header>
+                <AppearanceChoices />
+              </>
+            )}
+          </Dialog>
+        </Popover>
+      </DialogTrigger>
+    </div>
+  );
+}
+
+function AccountGroup({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div className="account-group" role="group" aria-labelledby={id}>
+      <h3 id={id}>{title}</h3>
+      {children}
+    </div>
+  );
+}
+
+type AccountProps = { user: Session; logout: () => void; error: string };
+
+function AccountPanel({
+  user,
+  logout,
+  error,
+  pointer,
+}: AccountProps & { pointer: boolean }) {
+  const t = useText(),
+    [appearance, setAppearance] = useState(false);
+  const nas = usePluginEnabled("nas-library");
+  const resourceSearch = usePluginEnabled("resource-search");
+  const magnet = usePluginEnabled("magnet-player");
+  const downloads = usePluginEnabled("qbittorrent");
+  const location = useLocation();
+  const localSettings = new URLSearchParams(location.search).get("section") === "settings";
+  function current(path: string, settings = false) {
+    return location.pathname === path && (path !== "/play-stats" || settings === localSettings) ? "page" : undefined;
+  }
+  const back = useRef<HTMLButtonElement>(null),
+    open = useRef<HTMLButtonElement>(null);
+  const focusAfterSwitch = useRef(false);
+  function switchView(next: boolean) {
+    focusAfterSwitch.current = true;
+    setAppearance(next);
+  }
+  useLayoutEffect(() => {
+    if (focusAfterSwitch.current) {
+      (appearance ? back : open).current?.focus();
+      focusAfterSwitch.current = false;
+    }
+  }, [appearance]);
+  return (
+    <Dialog
+      className={appearance ? "appearance-panel" : "account-panel"}
+      aria-label={
+        appearance ? t("外观", "Appearance") : t("账户菜单", "Account menu")
+      }
+      data-motion={pointer || undefined}
+    >
+      {({ close }) =>
+        appearance ? (
+          <div
+            onKeyDownCapture={(event) => {
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                event.preventDefault();
+                switchView(false);
+              }
+            }}
+          >
+            <header className="appearance-title appearance-back">
+              <button
+                className="icon-btn"
+                ref={back}
+                onClick={() => switchView(false)}
+                aria-label={t("返回账户菜单", "Back to account menu")}
+              >
+                <ArrowLeft size={18} aria-hidden />
+              </button>
+              <Heading slot="title">{t("外观", "Appearance")}</Heading>
+            </header>
+            <AppearanceChoices />
+          </div>
+        ) : (
+          <>
+            <Link
+              className="account-profile-link"
+              to="/play-stats" aria-current={current("/play-stats")}
+              onClick={close}
+            >
+              <ProfileAvatar user={user} size={34} />
+              <span>
+                <strong>
+                  <ProfileName user={user} />
+                </strong>
+                <small>{t("个人资料", "Profile")}</small>
+              </span>
+              <ChevronRight
+                size={16}
+                className="account-trailing"
+                aria-hidden
+              />
+            </Link>
+            <AccountGroup title={t("偏好设置", "Preferences")}>
+              <LanguageButton labeled />
+              <button
+                type="button"
+                className="account-action"
+                ref={open}
+                onClick={() => switchView(true)}
+              >
+                <PaletteIcon size={18} aria-hidden />
+                {t("外观", "Appearance")}
+                <ChevronRight
+                  size={16}
+                  className="account-trailing"
+                  aria-hidden
+                />
+              </button>
+              <Link
+                className="account-action"
+                to="/play-stats?section=settings" aria-current={current("/play-stats", true)}
+                onClick={close}
+              >
+                <SlidersHorizontal size={18} aria-hidden />
+                {t("数据与图片线路", "Data and image routes")}
+              </Link>
+            </AccountGroup>
+            <AccountGroup title={t("播放与扩展", "Playback and extensions")}>
+              {resourceSearch && <Link className="account-action" to="/resources" aria-current={current("/resources")} onClick={close}>
+                <Search size={18} aria-hidden />{t("资源搜索", "Resource search")}
+              </Link>}
+              {magnet && <Link className="account-action" to="/magnet" aria-current={current("/magnet")} onClick={close}>
+                <Magnet size={18} aria-hidden />{t("磁力播放", "Magnet player")}
+              </Link>}
+              {downloads && <Link className="account-action" to="/downloads" aria-current={current("/downloads")} onClick={close}>
+                <Download size={18} aria-hidden />{t("远程下载", "Remote downloads")}
+              </Link>}
+              <Link className="account-action" to="/watch-room" aria-current={current("/watch-room")} onClick={close}>
+                <Users size={18} aria-hidden />
+                {t("一起看", "Watch together")}
+              </Link>
+              {nas && <Link className="account-action" to="/nas" aria-current={current("/nas")} onClick={close}>
+                <Network size={18} aria-hidden />{t("局域网媒体库", "NAS library")}
+              </Link>}
+              <Link className="account-action" to="/emby" aria-current={current("/emby")} onClick={close}>
+                <Network size={18} aria-hidden />
+                {t("媒体服务器", "Media servers")}
+              </Link>
+              <Link className="account-action" to="/tvbox" aria-current={current("/tvbox")} onClick={close}>
+                <Tv size={18} aria-hidden />
+                {t("电视订阅", "TV subscriptions")}
+              </Link>
+              <Link className="account-action" to="/plugins" aria-current={current("/plugins")} onClick={close}>
+                <Puzzle size={18} aria-hidden />
+                {t("插件", "Plugins")}
+              </Link>
+            </AccountGroup>
+            <div className="account-session">
+              {user.admin && (
+                <Link className="account-action" to="/admin" aria-current={current("/admin")} onClick={close}>
+                  <Settings2 size={18} aria-hidden />
+                  {t("站点管理", "Administration")}
+                </Link>
+              )}
+              <button type="button" className="account-action" onClick={logout}>
+                <LogOut size={18} aria-hidden />
+                {t("退出登录", "Sign out")}
+              </button>
+            </div>
+            {error && <Problem>{error}</Problem>}
+          </>
+        )
+      }
+    </Dialog>
+  );
+}
+
+export function AccountMenu(props: AccountProps) {
+  const t = useText(),
+    [pointer, setPointer] = useState(false);
+  return (
+    <DialogTrigger>
+      <Button
+        className="icon-btn"
+        aria-label={t("账户菜单", "Account menu")}
+        onPress={(event) =>
+          setPointer(
+            event.pointerType !== "keyboard" && event.pointerType !== "virtual",
+          )
+        }
+      >
+        <ProfileAvatar user={props.user} size={24} />
+      </Button>
+      <Popover className="settings-popover" placement="bottom end" offset={6}>
+        <AccountPanel {...props} pointer={pointer} />
+      </Popover>
+    </DialogTrigger>
+  );
+}

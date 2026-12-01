@@ -4,12 +4,19 @@ mod assets;
 mod catalog;
 mod config;
 mod discovery;
+mod downloads;
 mod integrations;
+mod magnet;
 mod metrics;
+mod nas;
 mod player_tools;
+mod plugins;
+mod qbittorrent;
 mod request_origin;
+mod resource_search;
 mod rooms;
 mod storage;
+mod wallpaper;
 
 use std::{env, path::PathBuf, time::Duration};
 
@@ -33,6 +40,7 @@ struct AppState {
     owner: String,
     catalog: catalog::Catalog,
     rooms: rooms::Rooms,
+    plugins: plugins::Runtime,
 }
 
 #[derive(Debug)]
@@ -104,12 +112,19 @@ fn app(state: AppState) -> Router {
         .merge(integrations::routes())
         .merge(rooms::routes())
         .merge(player_tools::routes())
+        .merge(plugins::routes())
+        .merge(nas::routes())
+        .merge(magnet::routes())
+        .merge(downloads::routes())
+        .merge(qbittorrent::routes())
+        .merge(resource_search::routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             account::require_user,
         ));
     let api = private
         .merge(account::public_routes())
+        .merge(wallpaper::routes())
         .merge(integrations::public_routes())
         .route("/api/health", get(health))
         .route("/api/server-config", get(config::public))
@@ -156,6 +171,7 @@ async fn main() -> anyhow::Result<()> {
     let secret = env::var("PASSWORD")
         .context("set PASSWORD for the site owner in the environment or .env")?;
     account::validate_owner_credentials(&owner, &secret)?;
+    let redis = catalog::RedisCache::from_env()?;
     let port: u16 = env::var("PORT")
         .unwrap_or_else(|_| "3000".into())
         .parse()
@@ -182,16 +198,20 @@ async fn main() -> anyhow::Result<()> {
         .connect_timeout(Duration::from_secs(5))
         .read_timeout(Duration::from_secs(20))
         .build()?;
+    let catalog = catalog::Catalog::initialize(&db, redis).await?;
+    let plugins = plugins::Runtime::start().await?;
     let state = AppState {
+        plugins: plugins.clone(),
         db,
         http,
         owner,
-        catalog: Default::default(),
+        catalog,
         rooms: Default::default(),
     };
     config::initialize(&state).await?;
     account::initialize(&state, &secret).await?;
     let tracking = account::tracking::start(state.clone());
+    let backups = account::remote_backup::start(state.clone());
     let subscriptions = tokio::spawn(config::refresh_subscriptions(state.clone()));
     tracing::info!(address=%listener.local_addr()?, "listening");
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -205,6 +225,7 @@ async fn main() -> anyhow::Result<()> {
         result = &mut server => result?,
         () = shutdown() => {
             tracking.abort();
+            backups.abort();
             subscriptions.abort();
             let _ = stop.send(());
             // Live streams can be open indefinitely. Give ordinary writes a chance to finish.
@@ -214,6 +235,7 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     }
+    plugins.shutdown().await?;
     Ok(())
 }
 

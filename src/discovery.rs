@@ -1,7 +1,12 @@
 //! Authenticated discovery adapters for optional, administrator-controlled providers.
 
 mod catalogues;
+mod library;
+pub(crate) use library::DoubanCatalog;
+pub(crate) use provider_routes::{Route as DataRoute, douban_suggestions, read_suggestions};
 mod feeds;
+mod provider_routes;
+pub(crate) use provider_routes::{Acceleration, public_defaults as provider_defaults};
 mod services;
 mod settings;
 #[cfg(test)]
@@ -35,6 +40,12 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/bilibili/popular", get(videos::bilibili_popular))
         .route("/api/bilibili/video", get(videos::bilibili_video))
         .route("/api/bilibili/search", get(videos::bilibili_search))
+        .route(
+            "/api/provider-image/{provider}",
+            get(provider_routes::image),
+        )
+        .route("/api/bangumi/details", get(catalogues::bangumi_detail))
+        .route("/api/douban/details", get(catalogues::douban_detail))
         .route("/api/bangumi/calendar", get(catalogues::bangumi))
         .route("/api/douban", get(catalogues::douban_list))
         .route("/api/douban/categories", get(catalogues::douban_categories))

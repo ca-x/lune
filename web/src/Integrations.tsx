@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject, type FormEvent } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import './integrations.css';
 import { Problem, Waiting } from './ui';
 import { useQuery } from '@tanstack/react-query';
@@ -18,6 +18,7 @@ import {
   Search,
 } from 'lucide-react';
 import { useText } from './preferences';
+import { useEnabledSourceKeys, usePlugins } from './plugins';
 
 type Site = { id: string; name: string };
 type Item = Site & {
@@ -74,9 +75,10 @@ async function read<T>(path: string, signal?: AbortSignal, token?: string): Prom
   }
 }
 
-function useResource<T>(path: string) {
+function useResource<T>(path: string, sourceKeys?: readonly string[]) {
+  const { user } = usePlugins();
   return useQuery({
-    queryKey: ['integrations', path],
+    queryKey: ['integrations', path, user, sourceKeys],
     queryFn: ({ signal }) => read<T>(path, signal),
     retry: false,
     networkMode: 'always',
@@ -195,6 +197,17 @@ function Player({ base, item }: { base: string; item: Item }) {
   const [waiting, setWaiting] = useState(false);
   const media = useRef<HTMLMediaElement | null>(null);
   const resume = useRef<{ time: number; playing: boolean } | null>(null);
+  const stream = `${base}/stream${track ? `?audio=${track}` : ''}`;
+  useEffect(() => {
+    const element = media.current;
+    if (!element) return;
+    element.src = stream;
+    return () => {
+      element.pause();
+      element.removeAttribute('src');
+      element.load();
+    };
+  }, [stream]);
   function savePosition() {
     if (media.current)
       resume.current = { time: media.current.currentTime, playing: !media.current.paused };
@@ -223,7 +236,6 @@ function Player({ base, item }: { base: string; item: Item }) {
         playsInline
         preload="metadata"
         aria-label={item.name}
-        src={`${base}/stream${track ? `?audio=${track}` : ''}`}
         onLoadedMetadata={(e) => loadTrack(e.currentTarget)}
         onWaiting={() => setWaiting(true)}
         onCanPlay={() => setWaiting(false)}
@@ -458,28 +470,63 @@ function Browser({
 
 function Emby() {
   const t = useText();
-  const list = useResource<Site[]>('/api/emby/sources');
+  const allowed = useEnabledSourceKeys('emby');
+  const { list, permissions, user } = usePlugins();
+  if (list.isError)
+    return (
+      <Problem retry={list.refetch}>
+        {t('未能获取可用的 Emby 服务器，请重试。', 'Could not load your Emby servers. Try again.')}
+      </Problem>
+    );
+  if (!allowed)
+    return <Waiting>{t('正在确认可用的 Emby 服务器…', 'Checking available Emby servers…')}</Waiting>;
+  if (!allowed.size && permissions?.emby.available)
+    return (
+      <section className="int-section">
+        <Empty title={t('Emby 服务器均已停用', 'All Emby servers are off')} />
+        <Link className="text-action" to="/plugins">
+          {t('查看插件设置', 'View plugin settings')}
+        </Link>
+      </section>
+    );
+  if (!allowed.size) return <NoEmbyServers />;
+  return <EmbyServers key={user} user={user} allowed={allowed} />;
+}
+
+function NoEmbyServers() {
+  const t = useText();
+  return (
+    <Empty
+      title={t('尚未连接 Emby', 'No Emby servers connected')}
+      hint={t(
+        '请管理员在站点配置中添加 Emby 服务器、用户 ID 和 API 密钥。',
+        'Ask your administrator to add an Emby server, user ID and API key in site settings.',
+      )}
+    />
+  );
+}
+
+function EmbyServers({ user, allowed }: { user: string; allowed: ReadonlySet<string> }) {
+  const t = useText();
+  const list = useResource<Site[]>('/api/emby/sources', [...allowed].sort());
   const location = useLocation();
   const navigate = useNavigate();
-  const saved = location.state?.emby as BrowsePosition | undefined;
+  const saved: BrowsePosition | undefined =
+    location.state?.embyUser === user ? location.state.emby : undefined;
   function go(position: BrowsePosition, replace = false) {
     navigate(
       { pathname: location.pathname, search: location.search },
-      { state: { ...location.state, emby: position }, replace, preventScrollReset: true },
+      {
+        state: { ...location.state, embyUser: user, emby: position },
+        replace,
+        preventScrollReset: true,
+      },
     );
   }
   if (!list.data) return <Feedback error={list.error} retry={list.refetch} />;
-  if (!list.data.length)
-    return (
-      <Empty
-        title={t('尚未连接 Emby', 'No Emby servers connected')}
-        hint={t(
-          '请管理员在站点配置中添加 Emby 服务器、用户 ID 和 API 密钥。',
-          'Ask your administrator to add an Emby server, user ID and API key in site settings.',
-        )}
-      />
-    );
-  const source = list.data.find((s) => s.id === saved?.source)?.id ?? list.data[0].id;
+  const visible = list.data.filter((server) => allowed.has(server.id));
+  if (!visible.length) return <NoEmbyServers />;
+  const source = visible.find((s) => s.id === saved?.source)?.id ?? visible[0].id;
   return (
     <>
       <label className="int-server int-label">
@@ -491,7 +538,7 @@ function Emby() {
           value={source}
           onChange={(e) => go({ source: e.target.value, folders: [], term: '', page: 0 })}
         >
-          {list.data.map((s) => (
+          {visible.map((s) => (
             <option key={s.id} value={s.id}>
               {s.name}
             </option>
@@ -592,9 +639,15 @@ function Preview({ sites, token }: { sites: Site[]; token: string }) {
   );
 }
 
-function Pairing({ status }: { status: Status }) {
+function TVBox() {
   const t = useText();
-  const [token, setToken] = useState('');
+  const { list: plugins, permissions } = usePlugins();
+  const allowed = permissions?.playback.keys;
+  const result = useResource<Status>('/api/tvbox/status', allowed && [...allowed].sort());
+  const status = result.data;
+  const config = status?.config_url ?? status?.config_path;
+  const [pair, setPair] = useState<{ token: string; config: string }>();
+  const token = pair && pair.config === config ? pair.token : '';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'manual'>('idle');
@@ -602,10 +655,11 @@ function Pairing({ status }: { status: Status }) {
   const verification = useRef<AbortController | null>(null);
   useEffect(() => () => verification.current?.abort(), []);
   useEffect(() => {
-    if (token) link.current?.focus({ preventScroll: true });
-  }, [token]);
+    if (pair) link.current?.focus({ preventScroll: true });
+  }, [pair]);
   async function verify(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (!config) return;
     const submitted = String(new FormData(e.currentTarget).get('token') || '').trim();
     verification.current?.abort();
     const request = new AbortController();
@@ -614,14 +668,28 @@ function Pairing({ status }: { status: Status }) {
     setBusy(true);
     try {
       await read('/api/tvbox/config', request.signal, submitted);
-      if (!request.signal.aborted) setToken(submitted);
+      if (!request.signal.aborted) setPair({ token: submitted, config });
     } catch (err) {
       if (!request.signal.aborted) setError(err);
     } finally {
       if (!request.signal.aborted) setBusy(false);
     }
   }
-  const url = new URL(status.config_url ?? status.config_path, location.origin);
+  if (!allowed) return <Feedback error={plugins.error} retry={plugins.refetch} />;
+  if (!status || result.isError) return <Feedback error={result.error} retry={result.refetch} />;
+  if (!status.enabled || !config)
+    return (
+      <Empty
+        device
+        title={t('TVBox 尚未启用', 'TVBox is not configured')}
+        hint={t(
+          '请管理员启用 TVBox，并设置设备令牌和设备可访问的站点地址。',
+          'Ask your administrator to enable TVBox and set a device token and a site URL your device can reach.',
+        )}
+      />
+    );
+  const sites = status.sites.filter(site => allowed.has(site.id));
+  const url = new URL(config, location.origin);
   if (token) url.searchParams.set('token', token);
   async function copy() {
     try {
@@ -709,7 +777,7 @@ function Pairing({ status }: { status: Status }) {
             <button
               className="text-action int-back"
               onClick={() => {
-                setToken('');
+                setPair(undefined);
                 setCopyState('idle');
               }}
             >
@@ -718,11 +786,11 @@ function Pairing({ status }: { status: Status }) {
           </>
         )}
       </section>
-      {!!status.sites.length && !token && (
+      {!!sites.length && !token && (
         <section className="int-sources">
           <h2>{t('可用来源', 'Available sources')}</h2>
           <ul>
-            {status.sites.map((site) => (
+            {sites.map((site) => (
               <li key={site.id}>
                 <RadioTower size={15} aria-hidden />
                 {site.name}
@@ -731,27 +799,9 @@ function Pairing({ status }: { status: Status }) {
           </ul>
         </section>
       )}
-      {token && <Preview sites={status.sites} token={token} />}
+      {token && <Preview key={JSON.stringify(sites.map(site => site.id))} sites={sites} token={token} />}
     </>
   );
-}
-
-function TVBox() {
-  const t = useText();
-  const status = useResource<Status>('/api/tvbox/status');
-  if (!status.data) return <Feedback error={status.error} retry={status.refetch} />;
-  if (!status.data.enabled)
-    return (
-      <Empty
-        device
-        title={t('TVBox 尚未启用', 'TVBox is not configured')}
-        hint={t(
-          '请管理员启用 TVBox，并设置设备令牌和设备可访问的站点地址。',
-          'Ask your administrator to enable TVBox and set a device token and a site URL your device can reach.',
-        )}
-      />
-    );
-  return <Pairing status={status.data} />;
 }
 
 export default function Integrations() {

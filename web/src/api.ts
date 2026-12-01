@@ -4,6 +4,7 @@ import { QueryClient, useQuery } from "@tanstack/react-query";
 
 export type Source = { key: string; name: string };
 export type Site = {
+  providerRoutes?: Partial<import("./providerRoutes").SiteRoutes>;
   SiteName?: string;
   Announcement?: string;
   AllowRegister?: boolean;
@@ -17,6 +18,7 @@ export type Film = {
   id: string;
   title: string;
   poster: string;
+  poster_source?: string;
   source: string;
   source_name: string;
   year?: string;
@@ -26,11 +28,14 @@ export type Film = {
   episodes?: string[];
   episodes_titles?: string[];
   playback_urls?: string[];
+  verified_mirror_urls?: (string | null)[];
 };
 export type Saved = {
   revision?: string;
   title: string;
   cover: string;
+  cover_source?: string;
+  poster?: string;
   source_name: string;
   year: string;
   save_time: number;
@@ -65,6 +70,13 @@ export const client = new QueryClient({
     },
   },
 });
+export function clearAuthenticatedSession() {
+  // Keep the live session query attached to the app while notifying its observers.
+  void client.cancelQueries();
+  client.setQueryData(["/api/session"], null);
+  client.removeQueries({ predicate: q => q.queryKey[0] !== "/api/session" });
+  client.getMutationCache().clear();
+}
 export function query(
   path: string,
   values: Record<string, string | number | undefined>,
@@ -73,6 +85,9 @@ export function query(
   for (const [key, value] of Object.entries(values))
     if (value !== undefined && value !== "") params.set(key, String(value));
   return params.size ? `${path}?${params}` : path;
+}
+function isProviderRequest(url: string) {
+  return /^\/api\/(?:(?:douban|bangumi)(?:[/?]|$)|nas\/items\/[^/]+\/metadata(?:[?]|$))/.test(url);
 }
 export async function api<T>(
   url: string,
@@ -90,11 +105,11 @@ export async function api<T>(
     const data = await res.json().catch(() => ({}));
     if (
       res.status === 401 &&
+      !(isProviderRequest(url) && data?.error === "Provider returned HTTP 401") &&
       client.getQueryData<Session>(["/api/session"]) &&
       !url.startsWith("/api/login")
     ) {
-      client.clear();
-      client.setQueryData(["/api/session"], null);
+      clearAuthenticatedSession();
     }
     const detail =
       url === "/api/login" && res.status === 401
@@ -154,7 +169,8 @@ export function savedFilms(data?: Collection): Film[] {
         id: key.slice(sep + 1),
         source_name: record.source_name,
         title: record.title,
-        poster: record.cover,
+        poster: record.cover || record.poster || "",
+        poster_source: record.cover_source,
         year: record.year,
         remarks: record.index
           ? text(`第 ${record.index} 集`, `Episode ${record.index}`)

@@ -1,0 +1,436 @@
+:root {
+  --popover-shadow:
+    0 12px 36px -10px rgb(24 20 16 / 22%), 0 2px 6px rgb(24 20 16 / 8%);
+  --settings-wash: linear-gradient(
+    120deg,
+    var(--panel),
+    color-mix(in srgb, var(--panel) 70%, var(--soft))
+  );
+}
+:root[data-theme="dark"] {
+  --popover-shadow:
+    0 14px 40px -8px rgb(0 0 0 / 48%), 0 2px 8px rgb(0 0 0 / 20%);
+}
+.settings-popover {
+  z-index: 31;
+  max-inline-size: calc(100vw - 1.5rem);
+  max-block-size: var(--available-height, calc(100dvh - 2rem));
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  box-shadow: var(--popover-shadow);
+}
+@supports (backdrop-filter: blur(1px)) {
+  :root:not([data-save-data]) .settings-popover {
+    background: color-mix(in srgb, var(--panel) 94%, transparent);
+    backdrop-filter: blur(10px);
+  }
+}
+.account-panel,
+.appearance-panel {
+  inline-size: min(17.5rem, calc(100vw - 2rem));
+  padding: 0.5rem;
+  color: var(--text);
+  outline: none;
+}
+.account-profile-link,
+.account-action,
+.appearance-title,
+.color-options label {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-block-size: 44px;
+}
+.account-profile-link,
+.account-action {
+  inline-size: 100%;
+  padding: 0.45rem 0.75rem;
+  border-radius: 0.55rem;
+  text-align: start;
+  font-size: 0.9375rem;
+  line-height: 1.4;
+}
+.account-profile-link {
+  padding-block: 0.65rem;
+}
+.account-profile-link span {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.account-profile-link small {
+  display: block;
+  font-size: 0.8125rem;
+}
+.account-profile-link strong {
+  font-size: 1.05rem;
+}
+.account-trailing {
+  margin-inline-start: auto;
+}
+.account-action svg,
+.account-profile-link > svg {
+  color: var(--accent);
+}
+.account-session,
+.account-group {
+  border-block-start: 1px solid var(--line);
+  margin-block-start: 0.25rem;
+  padding-block-start: 0.25rem;
+}
+.account-group h3 {
+  color: var(--muted);
+  margin: 0.35rem 0.75rem 0.1rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.appearance-panel {
+  padding: 0.65rem 1rem 1rem;
+}
+.appearance-title {
+  justify-content: space-between;
+  margin-block-end: 0.5rem;
+}
+.appearance-title h2 {
+  font-size: 1.12rem;
+}
+.appearance-title button {
+  margin-inline-end: -0.5rem;
+}
+.appearance-panel fieldset,
+.page-filters,
+.site-preferences fieldset,
+.discovery-filter-set {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.appearance-panel legend,
+.site-preferences legend,
+.catalog-filters :is(h3, legend),
+.discovery-filter-set legend {
+  padding: 0;
+  margin-block-end: 0.6rem;
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+.appearance-panel fieldset + fieldset {
+  margin-block-start: 1rem;
+}
+.appearance-panel label {
+  cursor: pointer;
+  position: relative;
+  font-size: 0.875rem;
+}
+.appearance-panel input {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.mode-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-radius: 0.65rem;
+  padding: 3px;
+  background: var(--soft);
+}
+.mode-options span {
+  display: grid;
+  place-items: center;
+  min-block-size: 44px;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  color: var(--muted);
+}
+.mode-options input:checked + span {
+  background: var(--panel);
+  border-color: var(--muted);
+  color: var(--text);
+  font-weight: 700;
+}
+.color-options label {
+  padding: 0.35rem 0.65rem;
+  border-radius: 0.55rem;
+}
+.color-options label:has(:checked) {
+  background: var(--soft);
+}
+.color-options svg {
+  margin-inline-start: auto;
+  color: var(--accent);
+}
+.color-options i {
+  inline-size: 1.35rem;
+  block-size: 1.35rem;
+  border-radius: 50%;
+  border: 1px solid rgb(0 0 0 / 20%);
+  background: linear-gradient(135deg, #eeece8 50%, #39383a 50%);
+}
+.color-options [data-swatch="tide"] {
+  background: linear-gradient(135deg, #a4d4c9 50%, #245550 50%);
+}
+.color-options [data-swatch="amber"] {
+  background: linear-gradient(135deg, #ecd2a7 50%, #86572a 50%);
+}
+.appearance-panel label:has(input:focus-visible),
+.account-panel :is(a, button):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.site-preference-groups,
+.catalog-filters,
+.discovery-form:has(.discovery-filter-set) {
+  min-inline-size: 0;
+  background-color: var(--panel);
+  background-image: var(--settings-wash);
+  border: 1px solid var(--line);
+  border-radius: 0.85rem;
+  padding: clamp(0.9rem, 1.8vw, 1.45rem);
+  box-shadow: 0 2px 5px rgb(0 0 0 / 4%);
+}
+.site-preferences fieldset,
+.page-filters,
+.discovery-filter-set {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 0.65rem 1rem;
+}
+.site-preferences fieldset + fieldset {
+  margin-block-start: 1rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--line);
+}
+/* Use the full row for the divider, with the legend inside it. */
+.site-preferences legend {
+  float: inline-start;
+  inline-size: 100%;
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.site-preferences .check-label {
+  min-block-size: 44px;
+  align-self: end;
+  margin: 0;
+}
+.site-preferences :is(input:not([type="checkbox"]), textarea),
+.catalog-filters :is(input, select) {
+  inline-size: 100%;
+  min-inline-size: 0;
+  font-size: 1rem;
+}
+.catalog-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: end;
+  gap: 1rem 1.5rem;
+  margin-block: 0.65rem 1rem;
+}
+.catalog-filters form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0 0.6rem;
+}
+.catalog-filters h3 {
+  grid-column: 1 / -1;
+}
+.catalog-filters :is(form, fieldset) label,
+.discovery-filter-set label {
+  min-inline-size: 0;
+}
+.catalog-filters .page-filters {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 1.5rem;
+}
+.catalog-filters .page-filters legend {
+  float: inline-start;
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.discovery-form:has(.discovery-filter-set) {
+  align-items: end;
+  gap: 1rem 1.5rem;
+}
+.discovery-filter-set {
+  flex: 1 1 17rem;
+}
+.discovery-filter-set label {
+  grid-template-columns: minmax(0, 1fr);
+}
+.discovery-filter-set:has(input[type="date"]) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+}
+.discovery-filter-set input[type="date"] {
+  min-inline-size: 0;
+  padding-inline: 0.45rem;
+}
+.discovery-filter-set label:only-of-type {
+  grid-column: 1 / -1;
+}
+.catalog-section .filter-row button {
+  min-block-size: 44px;
+}
+
+.source-current {
+  margin: 0;
+  padding: 0.75rem 0.875rem;
+  border-radius: 0.65rem;
+  background: var(--soft);
+}
+.source-current dt,
+.source-picker .source-alternatives {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.source-current dd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0.2rem 0 0;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.source-picker .source-alternatives {
+  margin: 1rem 0 0.15rem;
+  padding-inline: 0.875rem;
+}
+.source-options {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.source-options .picker-row {
+  padding-inline: 0.875rem;
+}
+.source-options .picker-row:focus-visible {
+  outline-offset: -3px;
+}
+.source-options li:last-child button {
+  border-block-end: 0;
+}
+
+@media (max-width: 48rem) {
+  .catalog-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .catalog-filters .page-filters {
+    border: 0;
+    padding: 0;
+    border-block-start: 1px solid var(--line);
+    padding-block-start: 0.85rem;
+  }
+}
+@media (max-width: 36rem) {
+  .site-preferences fieldset {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .discovery-form:has(.discovery-filter-set) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .discovery-form .discovery-filter-set + .discovery-filter-set {
+    border-block-start: 1px solid var(--line);
+    padding-block-start: 0.75rem;
+  }
+  .discovery-form .discovery-filter-set legend {
+    float: inline-start;
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .account-panel :is(button, a):hover,
+  .appearance-panel label:hover {
+    background-color: var(--soft);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .settings-popover:has([data-motion]) {
+    transform-origin: var(--trigger-anchor-point, top right);
+    transition:
+      opacity 140ms ease-out,
+      transform 140ms var(--ease-out);
+  }
+  @starting-style {
+    .settings-popover:has([data-motion]) {
+      opacity: 0;
+      transform: scale(0.98);
+    }
+  }
+  .account-action:active:not(:focus-visible) {
+    transform: scale(0.985);
+  }
+}
+@media (prefers-reduced-transparency: reduce),
+  (prefers-reduced-data: reduce),
+  (forced-colors: active) {
+  :root:not([data-save-data]) .settings-popover {
+    backdrop-filter: none;
+    background: var(--panel);
+  }
+}
+@media (forced-colors: active) {
+  .settings-popover,
+  .source-sheet {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .mode-options input:checked + span,
+  .color-options label:has(:checked),
+  .catalog-section .filter-row [aria-pressed="true"],
+  .identity-admin .admin-tabs [aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .appearance-panel label:has(input:focus-visible) {
+    outline: 2px dashed CanvasText;
+    outline-offset: -4px;
+  }
+  .source-current {
+    border: 1px solid CanvasText;
+  }
+}
+.appearance-back {
+  justify-content: start;
+  gap: 0.4rem;
+}
+.appearance-back button {
+  margin-inline: -0.5rem 0;
+}
+.identity-dialog .provider-detail-content {
+  padding: 0;
+}
+@media (min-width: 651px) {
+  @supports (grid-template-rows: subgrid) {
+    .local-route-grid:has(.local-route-official) .local-route-field {
+      display: grid;
+      grid-row: span 4;
+      grid-template-rows: subgrid;
+      row-gap: 0;
+    }
+    .local-route-grid:has(.local-route-official) select {
+      grid-row: 3;
+    }
+    .local-route-grid:has(.local-route-official) .local-route-field > :is(form, .local-route-actions) {
+      grid-row: 4;
+      align-self: start;
+    }
+  }
+}
+.identity-dialog:has(.provider-detail-content) {
+  box-shadow: var(--popover-shadow);
+}
+.discovery-results .discovery-action + .discovery-action {
+  margin-inline-start: 0.75rem;
+}

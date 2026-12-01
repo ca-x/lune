@@ -52,36 +52,29 @@ pub(super) fn region_code(s: &str) -> bool {
     s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
-pub(super) struct DramaSource<'a> {
-    pub key: &'a str,
-    pub name: &'a str,
+pub(super) struct DramaSource {
+    pub key: String,
+    pub name: String,
     pub url: Url,
 }
-pub(super) fn drama_sources<'a>(config: &'a Value, username: &str) -> Vec<DramaSource<'a>> {
-    let access = crate::catalog::SourceAccess::new(config, username);
-    let mut sources = Vec::new();
-    let source = |key: &'a str, v: &'a Value| -> Option<DramaSource<'a>> {
-        if key.is_empty()
-            || v["type"] != "shortdrama"
-            || flag(v, "disabled", false)
-            || !access.permits(key, flag(v, "is_adult", false))
-        {
-            return None;
-        }
-        Some(DramaSource {
-            key,
-            name: v["name"].as_str().unwrap_or(key),
-            url: web_url(string(v, "api"))?,
+
+pub(super) async fn drama_sources(
+    state: &AppState,
+    config: &Value,
+    username: &str,
+) -> Result<Vec<DramaSource>> {
+    Ok(crate::catalog::cms_for_user(state, config, username)
+        .await?
+        .into_iter()
+        .filter(|s| s.short_drama)
+        .filter_map(|s| {
+            Some(DramaSource {
+                url: web_url(&s.address)?,
+                key: s.key,
+                name: s.name,
+            })
         })
-    };
-    let entries = config.get("SourceConfig").unwrap_or(&config["api_site"]);
-    if let Some(list) = entries.as_array() {
-        sources.extend(list.iter().filter_map(|v| source(string(v, "key"), v)));
-    }
-    if let Some(map) = entries.as_object() {
-        sources.extend(map.iter().filter_map(|(key, v)| source(key, v)));
-    }
-    sources
+        .collect())
 }
 
 impl Provider {
@@ -98,7 +91,7 @@ impl Provider {
             Shortdrama => "ShortDramaConfig",
         }
     }
-    fn reason(self, config: &Value) -> Option<&'static str> {
+    pub(super) fn reason(self, config: &Value) -> Option<&'static str> {
         let v = &config[self.block()];
         let default = !matches!(self, Youtube | Netdisk | Ai);
         if !matches!(self, Tmdb) && !flag(v, "enabled", default) {
@@ -142,14 +135,13 @@ pub(super) struct Providers {
     youtube_regions: Vec<String>,
 }
 impl Providers {
-    pub(super) fn from_config(config: &Value, username: &str) -> Self {
+    pub(super) fn from_config(config: &Value, has_drama: bool) -> Self {
         let providers = ALL
             .into_iter()
             .map(|id| {
-                let reason = id.reason(config).or_else(|| {
-                    (matches!(id, Shortdrama) && drama_sources(config, username).is_empty())
-                        .then_some("unconfigured")
-                });
+                let reason = id
+                    .reason(config)
+                    .or_else(|| (matches!(id, Shortdrama) && !has_drama).then_some("unconfigured"));
                 Status {
                     id,
                     available: reason.is_none(),
@@ -171,8 +163,19 @@ pub(super) async fn providers(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
 ) -> Result<Json<Providers>> {
-    Ok(Json(Providers::from_config(
-        &state.config().await?,
-        &user.username,
-    )))
+    let config = state.config().await?;
+    let has_drama = !drama_sources(&state, &config, &user.username)
+        .await?
+        .is_empty();
+    let mut providers = Providers::from_config(&config, has_drama);
+    if !crate::plugins::enabled(&state, &user.username, "douban-catalog").await?
+        && let Some(douban) = providers
+            .providers
+            .iter_mut()
+            .find(|p| matches!(p.id, Douban))
+    {
+        douban.available = false;
+        douban.reason = Some("disabled");
+    }
+    Ok(Json(providers))
 }

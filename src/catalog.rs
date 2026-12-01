@@ -4,12 +4,18 @@ mod cache;
 mod cms;
 mod diagnostics;
 mod live;
+mod mirrors;
+mod plugins;
 mod relay;
 mod search;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use self::cache::RedisCache;
 use self::cache::{CacheKind, CatalogCache};
+pub(crate) use self::plugins::{
+    CmsProviders, IptvProviders, cms_for_user, device_sites, plugin_entries, smart_weights,
+};
 use crate::AppState;
 use axum::{
     Json, Router,
@@ -21,7 +27,11 @@ use axum::{
 #[cfg(test)]
 use reqwest::Client;
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::{Mutex, Semaphore};
 use url::Url;
 
@@ -29,6 +39,11 @@ type Params = HashMap<String, String>;
 type Result<T> = std::result::Result<T, Failure>;
 #[derive(Debug, Clone, Copy)]
 struct Failure(StatusCode, &'static str);
+impl From<Failure> for crate::Error {
+    fn from(error: Failure) -> Self {
+        Self(error.0, error.1.into())
+    }
+}
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         (self.0, Json(json!({"error":self.1}))).into_response()
@@ -52,16 +67,18 @@ fn url(value: &str) -> Result<Url> {
 }
 
 #[derive(Default, Clone)]
-struct Source {
-    key: String,
+pub(crate) struct Source {
+    mirrors: Option<Arc<mirrors::Policy>>,
+    pub(crate) key: String,
     disabled: bool,
     adult: bool,
+    pub(crate) short_drama: bool,
     weight: u64,
-    name: String,
-    address: String,
+    pub(crate) name: String,
+    pub(crate) address: String,
     detail: String,
     epg: String,
-    ua: String,
+    pub(crate) ua: String,
 }
 impl Source {
     fn load(value: &Value, names: &[&str], address: &str) -> Vec<Self> {
@@ -82,9 +99,11 @@ impl Source {
             };
             let attr = |k: &str| v[k].as_str().unwrap_or_default().trim().to_owned();
             sources.push(Source {
+                mirrors: None,
                 key: key.into(),
                 disabled: v["disabled"] == true,
                 adult: v["is_adult"] == true,
+                short_drama: v["type"] == "shortdrama",
                 weight: v["weight"].as_u64().unwrap_or(50).min(100),
                 name: v["name"].as_str().unwrap_or(key).to_string(),
                 address: endpoint.trim().into(),
@@ -112,6 +131,17 @@ impl Source {
     }
     fn endpoint(&self, params: &[(&str, &str)]) -> Result<Url> {
         let mut endpoint = url(&self.address)?;
+        if endpoint
+            .query_pairs()
+            .any(|(key, _)| params.iter().any(|(name, _)| *name == key))
+        {
+            let retained: Vec<_> = endpoint
+                .query_pairs()
+                .into_owned()
+                .filter(|(key, _)| !params.iter().any(|(name, _)| *name == key))
+                .collect();
+            endpoint.query_pairs_mut().clear().extend_pairs(retained);
+        }
         endpoint
             .query_pairs_mut()
             .extend_pairs(params.iter().copied());
@@ -178,8 +208,52 @@ struct Sources {
     include_filtered: bool,
 }
 impl Sources {
+    #[cfg(test)]
     fn new(value: &Value, username: &str) -> Self {
         let access = SourceAccess::new(value, username);
+        Self::from_sources(
+            value,
+            username,
+            CmsProviders.visible(value, &access),
+            IptvProviders.visible(value, &access),
+        )
+    }
+    async fn for_user(
+        state: &AppState,
+        value: &Value,
+        username: &str,
+    ) -> std::result::Result<Self, crate::Error> {
+        let disabled = crate::plugins::disabled(state, username).await?;
+        Self::with_preferences(state, value, username, &disabled)
+    }
+    fn with_preferences(
+        state: &AppState,
+        value: &Value,
+        username: &str,
+        disabled: &HashSet<String>,
+    ) -> std::result::Result<Self, crate::Error> {
+        let access = SourceAccess::new(value, username);
+        let sites = state
+            .plugins
+            .service::<CmsProviders>()?
+            .enabled(value, &access, disabled);
+        let lives = state
+            .plugins
+            .service::<IptvProviders>()?
+            .enabled(value, &access, disabled);
+        Ok(Self::from_sources(value, username, sites, lives))
+    }
+    fn from_sources(
+        value: &Value,
+        username: &str,
+        mut sites: Vec<Source>,
+        lives: Vec<Source>,
+    ) -> Self {
+        if let Some(policies) = value["VerifiedHlsMirrors"].as_object() {
+            for source in &mut sites {
+                source.mirrors = policies.get(&source.key).and_then(mirrors::Policy::load);
+            }
+        }
         let site = &value["SiteConfig"];
         let pages = site["SearchDownstreamMaxPage"]
             .as_u64()
@@ -200,14 +274,8 @@ impl Sources {
             });
         Self {
             username: username.to_owned(),
-            sites: Source::load(value, &["SourceConfig", "api_site"], "api")
-                .into_iter()
-                .filter(|s| !s.disabled && access.permits(&s.key, s.adult))
-                .collect(),
-            lives: Source::load(value, &["LiveConfig", "live_sources", "lives"], "url")
-                .into_iter()
-                .filter(|s| !s.disabled)
-                .collect(),
+            sites,
+            lives,
             ttl: Duration::from_secs(
                 value["cache_time"]
                     .as_u64()
@@ -240,19 +308,23 @@ impl axum::extract::FromRequestParts<AppState> for Sources {
             .extensions
             .get::<crate::account::User>()
             .ok_or(Failure(StatusCode::UNAUTHORIZED, "Unauthorized"))?;
-        Ok(Self::new(
+        Self::for_user(
+            state,
             &state
                 .config()
                 .await
                 .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "读取配置失败"))?,
             &user.username,
-        ))
+        )
+        .await
+        .map_err(|err| Failure(err.0, "读取片源设置失败"))
     }
 }
 #[derive(Clone)]
 pub(crate) struct Catalog {
     pub(crate) metrics: crate::metrics::Metrics,
     cache: Arc<Mutex<CatalogCache>>,
+    redis: Option<Arc<RedisCache>>,
     slots: Arc<Semaphore>,
     request_budget: Arc<Semaphore>,
     relay: Arc<relay::Relay>,
@@ -261,6 +333,7 @@ impl Default for Catalog {
     fn default() -> Self {
         Self {
             cache: Default::default(),
+            redis: None,
             slots: Arc::new(Semaphore::new(24)),
             request_budget: Arc::new(Semaphore::new(256)),
             metrics: Default::default(),
@@ -324,16 +397,58 @@ pub(crate) async fn tracked_episode_count(
     source: &str,
     id: &str,
 ) -> std::result::Result<usize, crate::Error> {
-    let as_error = |f: Failure| crate::Error(f.0, f.1.into());
-    cms::validate_id(id).map_err(as_error)?;
-    let cfg = Sources::new(&state.config().await?, user);
-    let site = cfg.site(source).map_err(as_error)?;
-    let detail = cms::lookup_detail(state, site, cfg.ttl, id)
-        .await
-        .map_err(as_error)?;
+    cms::validate_id(id)?;
+    let cfg = Sources::for_user(state, &state.config().await?, user).await?;
+    let site = cfg.site(source)?;
+    let detail = cms::lookup_detail(state, site, cfg.ttl, id).await?;
     detail["episodes"]
         .as_array()
         .map(Vec::len)
         .filter(|&count| count > 0)
         .ok_or_else(|| crate::Error(StatusCode::NOT_FOUND, "暂无可播放剧集".into()))
+}
+
+pub(crate) async fn smart_detail(
+    state: &AppState,
+    user: &str,
+    source: &str,
+    id: &str,
+    session: &str,
+    slots: &Arc<Semaphore>,
+) -> std::result::Result<Value, crate::Error> {
+    cms::validate_id(id)?;
+    let access = || async {
+        let config = state.config().await?;
+        let disabled = crate::plugins::disabled(state, user).await?;
+        if disabled.contains("smart-source") {
+            return Err(crate::Error::forbidden());
+        }
+        Sources::with_preferences(state, &config, user, &disabled)
+    };
+    let cfg = access().await?;
+    let site = cfg.site(source)?;
+    let slot = slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| crate::Error(StatusCode::TOO_MANY_REQUESTS, "Busy".into()))?;
+    // A slow source may finish after logout, preference changes, or an operator edit.
+    let recheck = || async {
+        crate::account::session_user(state, session).await?;
+        let current = access().await?;
+        let allowed = current.site(source)?;
+        if site.address != allowed.address || site.detail != allowed.detail || site.ua != allowed.ua
+        {
+            return Err(BAD_SOURCE.into());
+        }
+        Ok::<_, crate::Error>(current)
+    };
+    let lookup = cms::lookup_detail_checked(state, site, cfg.ttl, id, async {
+        recheck().await.map(|_| ())
+    });
+    let detail = cache::PROBE_SLOT.scope(Arc::new(slot), lookup).await?;
+    let current = recheck().await?;
+    Ok(state
+        .catalog
+        .relay
+        .vod(&current, current.site(source)?, detail))
 }

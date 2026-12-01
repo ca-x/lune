@@ -8,14 +8,61 @@ use crate::{
 use axum::response::Response;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, TransactionTrait,
-    sea_query::OnConflict,
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseTransaction,
+    DbBackend, EntityTrait, QueryFilter, TransactionTrait,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-// A private library kind travels with its viewer through deletion and encrypted backup/restore.
-const KIND: &str = "federation_identity";
+pub(super) const KIND: &str = "federation_identity";
+pub(super) fn identifier(binding: &Value) -> String {
+    format!(
+        "ext-{}",
+        URL_SAFE_NO_PAD.encode(Sha256::digest(binding.to_string().as_bytes()))
+    )
+}
+
+// Explicit links use a digest of the full identity as their key. The original provider-created
+// accounts have the same digest as their username and keep the old `subject` row until unlinked.
+// Serialize resolving and assigning a subject across all PostgreSQL instances, including when
+// the identity has no row yet. SQLite uses a single connection with transactional writes.
+pub(super) async fn lock_links(tx: &DatabaseTransaction) -> Result<(), Error> {
+    if tx.get_database_backend() == DbBackend::Postgres {
+        tx.execute_unprepared("SELECT pg_advisory_xact_lock(1279413829, 3)")
+            .await?;
+    }
+    Ok(())
+}
+async fn assigned(
+    db: &impl ConnectionTrait,
+    key: &str,
+    binding: &Value,
+) -> Result<Option<String>, Error> {
+    let explicit = entry::Entity::find()
+        .filter(entry::Column::Kind.eq(KIND))
+        .filter(entry::Column::Key.eq(key))
+        .all(db)
+        .await?;
+    let legacy = storage::item(db, key, KIND, "subject").await?;
+    match (explicit.as_slice(), legacy) {
+        ([], None) => Ok(None),
+        ([], Some(v)) if &v == binding => Ok(Some(key.to_owned())),
+        ([row], None) if &row.value == binding => Ok(Some(row.username.clone())),
+        _ => Err(Error::forbidden()),
+    }
+}
+pub(super) async fn bind(
+    tx: &DatabaseTransaction,
+    name: &str,
+    binding: Value,
+) -> Result<(), Error> {
+    let key = identifier(&binding);
+    match assigned(tx, &key, &binding).await? {
+        Some(existing) if existing == name => Ok(()),
+        Some(_) => Err(Error::forbidden()),
+        None => Ok(storage::put(tx, name, KIND, &key, binding).await?),
+    }
+}
 
 pub(super) async fn sign_in(
     state: &AppState,
@@ -23,78 +70,109 @@ pub(super) async fn sign_in(
     registration: impl Fn(&Value) -> Result<bool, Error>,
 ) -> Result<Response, Error> {
     let binding = json!(identity);
-    let name = format!(
-        "ext-{}",
-        URL_SAFE_NO_PAD.encode(Sha256::digest(binding.to_string().as_bytes()))
-    );
-    if name == state.owner {
-        return Err(Error::forbidden());
-    }
-    let hash = if viewer::Entity::find_by_id(&name)
-        .one(&state.db)
-        .await?
-        .is_none()
+    let key = identifier(&binding);
+    // Hash a generated secret outside the write transaction. Re-resolve after locking, as a
+    // simultaneous link or provisioning request may already have assigned this subject.
+    let hash = if assigned(&state.db, &key, &binding).await?.is_none()
+        && registration(&state.config().await?)?
     {
-        if !registration(&state.config().await?)? {
-            return Err(Error::forbidden());
-        }
         Some(account::hash_secret(super::random()).await?)
     } else {
         None
     };
-
     let tx = state.db.begin().await?;
-    let created = if let Some(hash) = hash {
-        // A simultaneous registration may win. Only the successful insert may establish a binding.
-        viewer::Entity::insert(viewer::ActiveModel {
-            username: Set(name.clone()),
-            hash: Set(hash),
-            admin: Set(false),
-            banned: Set(false),
-            created: Set(account::now()),
-        })
-        .on_conflict(
-            OnConflict::column(viewer::Column::Username)
-                .do_nothing()
-                .to_owned(),
-        )
-        .exec_without_returning(&tx)
-        .await?
-            == 1
-    } else {
-        false
-    };
-    storage::lock_viewer(&tx, &name).await?;
-    // Serialize session issuance with owner changes, including provider disable and invite policy.
+    lock_links(&tx).await?;
+    let linked = assigned(&tx, &key, &binding).await?;
+    let name = linked.as_deref().unwrap_or(&key);
+    if name == state.owner {
+        return Err(Error::forbidden());
+    }
+    storage::lock_viewer(&tx, name).await?;
     let cfg = storage::locked_config(&tx).await?;
-    let can_register = registration(&cfg)?;
-    if created {
-        if !can_register
+    let allowed = registration(&cfg)?;
+    let row = viewer::Entity::find_by_id(name).one(&tx).await?;
+    if linked.is_some() {
+        if row.is_none_or(|v| v.banned) {
+            return Err(Error::forbidden());
+        }
+    } else {
+        if !allowed
+            || row.is_some()
             || cfg
                 .pointer("/UserConfig/Users")
                 .and_then(Value::as_array)
                 .is_some_and(|users| users.iter().any(|u| u["username"] == name))
             || entry::Entity::find()
-                .filter(entry::Column::Username.eq(&name))
+                .filter(entry::Column::Username.eq(name))
                 .one(&tx)
                 .await?
                 .is_some()
         {
             return Err(Error::forbidden());
         }
-        storage::put(&tx, &name, KIND, "subject", binding.clone()).await?;
-        account::permissions::new_viewer(&tx, &name, None).await?;
+        let admin = identity[0] == "oidc"
+            && super::bootstrap::claim(&tx, &state.owner, identity[1]).await?;
+        viewer::ActiveModel {
+            username: Set(name.into()),
+            hash: Set(hash.ok_or_else(Error::forbidden)?),
+            admin: Set(admin),
+            banned: Set(false),
+            created: Set(account::now()),
+        }
+        .insert(&tx)
+        .await?;
+        storage::put(&tx, name, KIND, "subject", binding).await?;
+        account::permissions::new_viewer(&tx, name, None).await?;
     }
-    let viewer = viewer::Entity::find_by_id(&name)
-        .one(&tx)
-        .await?
-        .ok_or_else(Error::unauthorized)?;
-    if viewer.banned || storage::item(&tx, &name, KIND, "subject").await?.as_ref() != Some(&binding)
-    {
-        return Err(Error::forbidden());
-    }
-    let token = account::issue(&tx, &name).await?;
-    account::stats::note_login(&tx, &name, account::now()).await?;
+    let token = account::issue_session(&tx, name, "f.").await?;
+    account::stats::note_login(&tx, name, account::now()).await?;
     tx.commit().await?;
     account::with_cookie(json!({"ok":true}), &token, account::SESSION_SECONDS)
+}
+
+pub(in crate::account) fn validate_backup(
+    entries: &[entry::Model],
+    source_owner: &str,
+    owner: &str,
+) -> Result<(), Error> {
+    let mut subjects = std::collections::HashSet::new();
+    let invalid = || Error::bad("Invalid or duplicate external identity in backup");
+    for row in entries.iter().filter(|r| r.kind == KIND) {
+        if row.key == account::credentials::LOCAL {
+            if row.value != true || !row.username.starts_with("ext-") {
+                return Err(invalid());
+            }
+            continue;
+        }
+        let fields: [String; 3] =
+            serde_json::from_value(row.value.clone()).map_err(|_| invalid())?;
+        let [method, issuer, subject] = &fields;
+        let valid = match method.as_str() {
+            "oidc" => {
+                super::config::https_url(issuer).is_some_and(|u| u.query().is_none())
+                    && subject.is_ascii()
+                    && !subject.is_empty()
+                    && subject.len() <= 255
+            }
+            "telegram" => [issuer, subject].iter().all(|v| {
+                v.parse::<u64>()
+                    .is_ok_and(|n| n > 0 && n.to_string() == v.as_str())
+            }),
+            _ => false,
+        };
+        let key = identifier(&row.value);
+        if !valid
+            || row.username == source_owner
+            || row.username == owner
+            || !subjects.insert(key.clone())
+            || if row.key == "subject" {
+                row.username != key
+            } else {
+                method != "oidc" || row.key != key
+            }
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }

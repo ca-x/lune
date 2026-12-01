@@ -14,6 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import './Discovery.css';
+import { providerListing, type Subjects } from './providerData';
+import { dataRoute, isCatalogue, useProviderRoutes } from './providerRoutes';
+import { useProviderPoster } from './useProviderPoster';
+import { usePlugins } from './plugins';
+import ProviderDetail, { RouteSettingsLink } from './ProviderDetail';
 import { api, ApiError, query } from './api';
 import { useLang, type Lang } from './preferences';
 import { TrackRelease } from './Tracking';
@@ -95,6 +100,7 @@ const feeds: Option[] = [
 
 function localizedError(error: unknown, t: Text) {
   if (error instanceof ApiError) {
+    if (error.message === `Provider returned HTTP ${error.status}`) return t('数据服务未能处理请求，请重试或切换线路。', 'The provider could not complete this request. Retry or choose another route.');
     if (error.status === 401) return t('请登录后再试。', 'Sign in to continue.');
     if (error.status === 403)
       return t(
@@ -341,6 +347,7 @@ function ResultCard({
   item,
   provider,
   play,
+  details,
   t,
   lang,
   layout,
@@ -349,6 +356,7 @@ function ResultCard({
   item: Item;
   provider: Provider;
   play: (item: Item, trigger: HTMLButtonElement) => void;
+  details: (item: Item) => void;
   t: Text;
   lang: Lang;
   layout: ArtworkLayout;
@@ -356,8 +364,8 @@ function ResultCard({
 }) {
   const [failed, setFailed] = useState('');
   const links = isVideo(provider) ? videoLinks(provider, item.id) : undefined;
-  const image =
-    item.image && /^https?:\/\//i.test(item.image) && item.image !== failed ? item.image : undefined;
+  const poster = useProviderPoster(item.image && /^https?:\/\//i.test(item.image) ? item.image : '', isCatalogue(provider) ? provider : undefined);
+  const image = poster && poster !== failed ? poster : undefined;
   const day = item.weekday ? weekdays[item.weekday - 1] : undefined;
   let date = item.date;
   if (date && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(date)) {
@@ -452,6 +460,9 @@ function ResultCard({
       ) : (
         <div className="discovery-card">{content}</div>
       )}
+      {isCatalogue(provider) && /^\d+$/.test(item.id) && (
+        <button type="button" className="discovery-action" onClick={() => details(item)}>{t('查看详情', 'View details')}</button>
+      )}
       {library && (
         <Link className="discovery-action" to={query('/search', { q: item.title })}>
           <SearchIcon size={15} aria-hidden="true" />
@@ -469,7 +480,13 @@ function ResultCard({
     </>
   );
 }
-type DiscoveryHistory = { provider: Provider; filters?: Filters; pages?: string[]; playerFrom?: string };
+type DiscoveryHistory = {
+  provider: Provider;
+  filters?: Filters;
+  pages?: string[];
+  playerFrom?: string;
+  detail?: { id: string; title: string; from: string };
+};
 function Browser({
   id,
   status,
@@ -493,6 +510,12 @@ function Browser({
   const listUrl = location.pathname + location.search;
   function openList(filters: Filters, pages: string[]) {
     void navigate(listUrl, { state: { discovery: { provider: id, filters, pages } } });
+  }
+  function openDetail({ id: subjectId, title }: Item) {
+    void navigate(listUrl, {
+      state: { discovery: { provider: id, filters: applied, pages, detail: { id: subjectId, title, from: location.key } } },
+      preventScrollReset: true,
+    });
   }
   function play(item: Item, trigger: HTMLButtonElement) {
     playButton.current = trigger;
@@ -534,10 +557,18 @@ function Browser({
     }));
   const path = listingPath(id, applied, pages.at(-1));
   const info = status.providers.find((p) => p.id === id);
-  const data = useQuery({
-    queryKey: ['discovery', path],
-    queryFn: ({ signal }) => api<Listing>(path, { signal }),
-    enabled: Boolean(path) && info?.available === true,
+  const { user, permissions, list: plugins } = usePlugins();
+  const cms = permissions?.playback.keys;
+  const douban = permissions?.enabled.has('douban-catalog');
+  const routes = useProviderRoutes();
+  const group = isCatalogue(id) ? `${id}Data` as const : undefined;
+  const catalogueRoute = isCatalogue(id) ? dataRoute(routes, id) : undefined;
+  const siteMode = group ? routes.site[group] : '';
+  const data = useQuery<Listing & Pick<Subjects, 'fallback'>>({
+    queryKey: catalogueRoute ? [...catalogueRoute.key, path]
+      : id === 'shortdrama' ? ['discovery', path, user, cms && [...cms].sort()] : ['discovery', path],
+    queryFn: ({ signal }) => isCatalogue(id) && catalogueRoute ? providerListing(id, path, catalogueRoute.choice, siteMode, signal) : api<Listing>(path, { signal }),
+    enabled: Boolean(path) && info?.available === true && (id !== 'shortdrama' || !!cms?.size) && (id !== 'douban' || douban === true),
     retry: false,
   });
   const actor = id === 'tmdb' && draft.mode === 'actor';
@@ -608,6 +639,13 @@ function Browser({
   if (status.tmdbReleases)
     views.push(['releases', '近期发行', 'Upcoming & on air'], ['calendar', '发行日历', 'Release calendar']);
   if (status.tmdbActor) views.push(['actor', '演员作品', 'Actor credits']);
+  if ((id === 'shortdrama' || id === 'douban') && !permissions) {
+    return plugins.isError ? <Problem retry={() => void plugins.refetch()}>{localizedError(plugins.error, t)}</Problem> : <Waiting />;
+  }
+  if (id === 'douban' && !douban) return <Empty title={t('豆瓣片单未启用', 'Douban catalog is off')} action={<Link className="text-action" to="/plugins">{t('打开插件页', 'Open plugins')}</Link>}/>;
+  if (id === 'shortdrama' && !cms?.size) {
+    return <Empty title={t('服务未启用', 'Provider unavailable')} hint={t('当前账号没有已启用的影视源。', 'This account has no enabled video sources.')} />;
+  }
   if (!info?.available) {
     const hint =
       info?.reason === 'demo'
@@ -637,10 +675,15 @@ function Browser({
   else if (data.isError)
     results = <Problem retry={() => void data.refetch()}>{localizedError(data.error, t)}</Problem>;
   else {
-    const layout = artworkLayout(id, data.data.items);
+    const items = id === 'shortdrama' ? data.data.items.filter(item => {
+      if (!item.url?.startsWith('/play?')) return false;
+      const source = new URLSearchParams(item.url.slice('/play?'.length)).get('source');
+      return source !== null && cms?.has(source);
+    }) : data.data.items;
+    const layout = artworkLayout(id, items);
     results = (
       <>
-        {data.data.items.length === 0 ? (
+        {items.length === 0 ? (
           <Empty
             title={t('没有找到结果', 'No results found')}
             hint={t('试试其他条件或关键词。', 'Try a different filter or search term.')}
@@ -652,12 +695,13 @@ function Browser({
             role="list"
             aria-label={t('发现结果', 'Discovery results')}
           >
-            {data.data.items.map((item, i) => (
+            {items.map((item, i) => (
               <li key={`${item.id}:${i}`}>
                 <ResultCard
                   item={item}
                   provider={id}
                   play={play}
+                  details={openDetail}
                   t={t}
                   lang={lang}
                   layout={layout}
@@ -682,19 +726,23 @@ function Browser({
       <div className="discovery-fields">
         <h2>{name}</h2>
         <form className="discovery-form" onSubmit={submit} aria-label={name}>
-          {id === 'tmdb' && select('mode', t('浏览方式', 'Browse by'), views)}
-          {id === 'douban' &&
-            select('mode', t('浏览方式', 'Browse by'), [
-              ['list', '标签片单', 'Tagged lists'],
-              ['categories', '分类榜单', 'Category charts'],
-            ])}
-          {(id === 'douban' || id === 'tmdb') && select('kind', t('类型', 'Type'), media)}
-          {id === 'douban' &&
-            (draft.mode === 'list' || draft.kind === 'movie') &&
-            select('tag', t('榜单', 'Chart'), tags)}
-          {id === 'douban' &&
-            draft.mode === 'categories' &&
-            select('category', t('地区', 'Region'), draft.kind === 'tv' ? tvRegions : movieRegions)}
+          {(id === 'tmdb' || id === 'douban') && (
+            <fieldset className="discovery-filter-set">
+              <legend>{t('片单', 'List selection')}</legend>
+              {select('mode', t('浏览方式', 'Browse by'), id === 'tmdb' ? views : [
+                ['list', '标签片单', 'Tagged lists'],
+                ['categories', '分类榜单', 'Category charts'],
+              ])}
+              {select('kind', t('类型', 'Type'), media)}
+            </fieldset>
+          )}
+          {id === 'douban' && (
+            <fieldset className="discovery-filter-set">
+              <legend>{t('榜单筛选', 'Chart filters')}</legend>
+              {(draft.mode === 'list' || draft.kind === 'movie') && select('tag', t('榜单', 'Chart'), tags)}
+              {draft.mode === 'categories' && select('category', t('地区', 'Region'), draft.kind === 'tv' ? tvRegions : movieRegions)}
+            </fieldset>
+          )}
           {id === 'acg' && select('feed', t('订阅源', 'Feed'), feeds)}
           {id === 'bangumi' &&
             select('weekday', t('播出日', 'Air day'), [
@@ -718,7 +766,8 @@ function Browser({
               </label>
             ))}
           {id === 'tmdb' && draft.mode === 'calendar' && (
-            <>
+            <fieldset className="discovery-filter-set">
+              <legend>{t('发行日期', 'Release dates')}</legend>
               <label>
                 {t('起始日期', 'From')}
                 <input
@@ -741,7 +790,7 @@ function Browser({
                   onChange={(e) => change('to', e.target.value)}
                 />
               </label>
-            </>
+            </fieldset>
           )}
           {showSearch && (
             <label className="discovery-wide">
@@ -798,7 +847,12 @@ function Browser({
           </button>
         </form>
       </div>
+      {data.data?.fallback && <p role="status" className="discovery-route-status">{t('官方线路暂时不可用，本次日历已通过 CMLiussss 加载。', 'The official route is unavailable. This calendar loaded via CMLiussss.')}</p>}
       {results}
+      {isCatalogue(id) && <RouteSettingsLink />}
+      {entry?.detail && isCatalogue(id) && (
+        <ProviderDetail provider={id} item={entry.detail} kind={applied.kind} close={() => void navigate(-1)} />
+      )}
       {data.isError && directLinks && isVideo(id) && (
         <ExternalVideo href={directLinks.watch} provider={id} t={t} />
       )}
@@ -875,7 +929,7 @@ export default function Discovery() {
         <Problem retry={() => void status.refetch()}>{localizedError(status.error, t)}</Problem>
       ) : (
         <Browser
-          key={`${id}:${entry?.playerFrom ?? location.key}`}
+          key={`${id}:${entry?.playerFrom ?? entry?.detail?.from ?? location.key}`}
           id={id}
           entry={entry}
           status={status.data}

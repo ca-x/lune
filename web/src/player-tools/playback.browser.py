@@ -55,10 +55,13 @@ def session(browser, origin, clip, hold_episode=None, locale="en-US"):
 
     def serve_api(route):
         url = urlsplit(route.request.url)
+        requested_source = parse_qs(url.query).get("source", [None])[0]
         values = {
             "/api/session": {"username": "browser-test", "role": "user"},
             "/api/server-config": {"SiteName": "Lune", "FluidSearch": False},
-            "/api/search": {"results": films},
+            "/api/plugins": {"plugins": [{"id": "cms:local", "kind":"playback", "name":"Fixture", "enabled":True}, {"id":"cms:archive", "kind":"playback", "name":"Archive", "enabled":True}, {"id":"smart-source", "kind":"tool", "enabled":True}]},
+            "/api/sources": [{"key": "local", "name": "Fixture"}, {"key": "archive", "name": "Archive"}],
+            "/api/search": {"results": [f for f in films if not requested_source or f["source"] == requested_source]},
             "/api/searchhistory": [],
             "/api/detail": {
                 "source": parse_qs(url.query).get("source", ["local"])[0],

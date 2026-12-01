@@ -12,6 +12,10 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 jobs:
   check:
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
     outputs:
       publish: ${{ steps.release-gate.outputs.publish }}
     runs-on: ubuntu-latest
@@ -24,6 +28,21 @@ jobs:
         ports:
           - 5432/tcp
         options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379/tcp
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 3s --health-retries 15
+      kvrocks:
+        image: apache/kvrocks:2.17.0@sha256:a1e99b3653fb900d5a17b80a9487f74079edc6d5e9b70e3103c01cbfc0d5146a
+        ports:
+          - 6666/tcp
+        options: --health-cmd "redis-cli -p 6666 ping" --health-interval 2s --health-timeout 3s --health-retries 15
+      valkey:
+        image: valkey/valkey:8.1-alpine
+        ports:
+          - 6379/tcp
+        options: --health-cmd "valkey-cli ping" --health-interval 2s --health-timeout 3s --health-retries 15
     steps:
       - uses: actions/checkout@v4
       - name: Check the release tag before uploading images
@@ -53,6 +72,13 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
+      - name: Verify the optional qBittorrent adapter
+        working-directory: plugins/qbittorrent
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked
       - working-directory: web
         run: |
           npm ci
@@ -65,11 +91,30 @@ jobs:
         run: |
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo test --locked
-          cargo test --locked postgres_access_retries_and_restore -- --ignored
+          cargo test --locked postgres_ -- --ignored --test-threads=1
           cargo build --locked
+          cp plugins/qbittorrent/target/debug/lune-qbittorrent target/debug/
           python3 scripts/smoke.py target/debug/lune
           python3 scripts/data-review.py target/debug/lune
           python3 scripts/metrics-smoke.py target/debug/lune
+      - name: Verify per-account Rutis plugins with SQLite
+        run: |
+          python3 scripts/plugins-smoke.py target/debug/lune
+          python3 scripts/resource-search-smoke.py target/debug/lune
+      - name: Exercise the catalog cache against Redis
+        env:
+          REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
+        run: python3 scripts/redis-cache-smoke.py target/debug/lune
+      - name: Exercise the catalog cache against Valkey
+        env:
+          REDIS_URL: redis://127.0.0.1:${{ job.services.valkey.ports['6379'] }}/0
+        run: python3 scripts/redis-cache-smoke.py target/debug/lune
+      - name: Verify cache persistence and plugin access with Apache Kvrocks
+        env:
+          KVROCKS_URL: redis://127.0.0.1:${{ job.services.kvrocks.ports['6666'] }}
+        run: |
+          python3 scripts/redis-cache-smoke.py target/debug/lune
+          python3 scripts/plugins-smoke.py target/debug/lune
       - name: Verify desktop and mobile playback in Chromium
         run: |
           sudo apt-get update -qq && sudo apt-get install -y ffmpeg
@@ -79,6 +124,9 @@ jobs:
           "$RUNNER_TEMP/lune-browser/bin/python" scripts/browser-smoke.py target/debug/lune
           "$RUNNER_TEMP/lune-browser/bin/python" scripts/source-switch-smoke.py target/debug/lune
           "$RUNNER_TEMP/lune-browser/bin/python" scripts/pwa-smoke.py target/debug/lune
+          "$RUNNER_TEMP/lune-browser/bin/python" scripts/profile-smoke.py target/debug/lune
+          "$RUNNER_TEMP/lune-browser/bin/python" scripts/provider-proxy-smoke.py target/debug/lune
+          "$RUNNER_TEMP/lune-browser/bin/python" scripts/home-douban-smoke.py target/debug/lune
   package:
     needs: check
     strategy:
@@ -119,7 +167,9 @@ jobs:
           curl -fsS "http://$endpoint/" -o index.html
           grep -q '<html' index.html
           docker cp lune-check:/usr/local/bin/lune ./lune
-          tar -czf "lune-linux-$ARCH.tar.gz" lune
+          docker cp lune-check:/usr/local/bin/lune-qbittorrent ./lune-qbittorrent
+          docker cp lune-check:/usr/share/lune/qbittorrent-source ./qbittorrent-source
+          tar -czf "lune-linux-$ARCH.tar.gz" lune lune-qbittorrent qbittorrent-source
       - uses: actions/upload-artifact@v4
         with:
           name: lune-linux-${{ matrix.arch }}

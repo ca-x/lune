@@ -9,6 +9,9 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { Tab, TabList, TabPanel, Tabs } from "react-aria-components";
 import Backup from "./Backup";
+import AdminEmby, { withEmbyTokens } from "./AdminEmby";
+import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
+import OidcDiagnostics from "./OidcDiagnostics";
 import { Check, Plus, Save, Trash2 } from "lucide-react";
 import {
   ApiError,
@@ -194,51 +197,57 @@ function SiteSettings({
     if (current) edit({ ...current, SiteConfig: { ...site, [k]: v } });
   }
   return (
-    <section className="identity-block">
+    <section className="identity-block site-preferences">
       <h2>{t("站点设置", "Site settings")}</h2>
-      <fieldset className="site-fields" disabled={!current}>
-        <label>
-          {t("站点名称", "Site name")}
-          <TextInput
-            value={typingIn === lang ? name : localizedSiteName(name, lang)}
-            onBlur={() => setTypingIn(null)}
-            onChange={(e) => {
-              setTypingIn(lang);
-              change("SiteName", e.target.value);
-            }}
-          />
-        </label>
-        <label>
-          {t("站点公告", "Announcement")}
-          <textarea
-            rows={2}
-            value={String(site?.Announcement ?? "")}
-            onChange={(e) => change("Announcement", e.target.value)}
-          />
-        </label>
-        <label>
-          {t("每个片源最多搜索页数", "Search pages per source")}
-          <TextInput
-            type="number"
-            min="1"
-            max="50"
-            value={String(site?.SearchDownstreamMaxPage ?? 5)}
-            onChange={(e) => {
-              const n = Number(e.target.value);
-              if (Number.isInteger(n) && n >= 1 && n <= 50)
-                change("SearchDownstreamMaxPage", n);
-            }}
-          />
-        </label>
-        <label className="check-label">
-          <input
-            type="checkbox"
-            checked={site?.FluidSearch !== false}
-            onChange={(e) => change("FluidSearch", e.target.checked)}
-          />
-          {t("逐源显示搜索结果", "Show search results as each source responds")}
-        </label>
-      </fieldset>
+      <div className="site-preference-groups">
+        <fieldset disabled={!current}>
+          <legend>{t("站点信息", "Site information")}</legend>
+          <label>
+            {t("站点名称", "Site name")}
+            <TextInput
+              value={typingIn === lang ? name : localizedSiteName(name, lang)}
+              onBlur={() => setTypingIn(null)}
+              onChange={(e) => {
+                setTypingIn(lang);
+                change("SiteName", e.target.value);
+              }}
+            />
+          </label>
+          <label>
+            {t("站点公告", "Announcement")}
+            <textarea
+              rows={2}
+              value={String(site?.Announcement ?? "")}
+              onChange={(e) => change("Announcement", e.target.value)}
+            />
+          </label>
+        </fieldset>
+        <fieldset disabled={!current}>
+          <legend>{t("片源搜索", "Source search")}</legend>
+          <label>
+            {t("每个片源最多搜索页数", "Search pages per source")}
+            <TextInput
+              type="number"
+              min="1"
+              max="50"
+              value={String(site?.SearchDownstreamMaxPage ?? 5)}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                if (Number.isInteger(n) && n >= 1 && n <= 50)
+                  change("SearchDownstreamMaxPage", n);
+              }}
+            />
+          </label>
+          <label className="check-label">
+            <input
+              type="checkbox"
+              checked={site?.FluidSearch !== false}
+              onChange={(e) => change("FluidSearch", e.target.checked)}
+            />
+            {t("逐源显示搜索结果", "Show search results as each source responds")}
+          </label>
+        </fieldset>
+      </div>
     </section>
   );
 }
@@ -649,6 +658,7 @@ export default function Admin() {
         };
       },
     }),
+    embyTokens = useRef(new Map<string,string>()),
     baseVersion = useRef<string | null>(null),
     [conflict, setConflict] = useState(false),
     [draft, setDraft] = useState(""),
@@ -689,11 +699,13 @@ export default function Admin() {
       for (const key of ["SiteConfig", "UserConfig"])
         if (!(key in obj) && config.data?.value[key])
           obj[key] = config.data.value[key];
+      if (!withEmbyTokens(obj,embyTokens.current)) throw Error(t("请重新输入 Emby 令牌。", "Re-enter the Emby token."));
       await api("/api/admin/config_file", {
         method: "PUT",
         headers: baseVersion.current ? { "If-Match": baseVersion.current } : {},
         body: JSON.stringify(obj),
       });
+      embyTokens.current.clear();
       await config.refetch();
       setConflict(false);
       setChanged(false);
@@ -701,7 +713,7 @@ export default function Admin() {
       await client.invalidateQueries({
         predicate: (q) =>
           typeof q.queryKey[0] === "string" &&
-          /^\/api\/(server-config|sources|source-browser|live|detail)/.test(
+          /^\/api\/(server-config|sources|source-browser|live|detail|plugins)/.test(
             q.queryKey[0],
           ),
       });
@@ -802,8 +814,11 @@ export default function Admin() {
                       editDraft(current);
                     }}
                   />
+                  <AdminEmby config={readDraft(draft)} edit={editDraft} secrets={embyTokens.current} />
                   <Subscription draft={draft} edit={editDraft} />
                 </section>
+                <OidcDiagnostics draft={draft} />
+                <AdminDiscoveryChecks draft={draft} />
                 <form onSubmit={save}>
                   <details className="identity-advanced">
                     <summary>

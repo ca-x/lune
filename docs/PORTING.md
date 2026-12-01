@@ -9,6 +9,9 @@
 | 播放 | 选集、换源、倍速、连续播放、收藏、断线进度补传、片头片尾、弹幕、离线导出 | 真实解码 MP4、HLS 和 FLV；检查当前时间和解码帧数；切源和刷新后核对集数、时间 |
 | 直播 | M3U、TXT、TVBox 播放列表，按需查看 XMLTV，支持 gzip 和节目时区 | 对照原版解析器的频道元数据；夹具覆盖断线、重试和跨日节目 |
 | 私有片库和设备 | Emby 目录、搜索、多音轨、Range；TVBox 使用专用设备凭证 | 模拟协议服务器和浏览器；尚未使用实体电视盒或生产 Emby 库验证 |
+| NAS | 挂载目录、WebDAV 和原生 SMB 共享，按源扫描和检索，播放支持 Range，豆瓣资料可校正 | 真实 Samba 双共享、590 项分页、5 GiB 稀疏文件 Range 和 Chromium 解码，双库撤权与失败重扫 |
+| 资源和下载 | 磁力播放独立页面；资源搜索发现当前账号可用的下载实例；支持多台 qBittorrent | 回环种子端、双实例 qBittorrent、两个账号和跨标签过时选择 |
+| 远程备份 | 站长配置 WebDAV 或兼容 S3 的存储目标，计划加密备份并按对象恢复 | 两种协议都实测上传、还原和会话撤销 |
 | 发现 | Bilibili、YouTube、Bangumi、豆瓣、TMDB、短剧、网盘、ACG 和 AI 推荐 | Bilibili 热门和搜索、豆瓣分类获取过真实结果；需密钥或区域可用性的服务使用本地夹具 |
 | 观影房 | 内建 WebSocket 同步播放、聊天，WebRTC 语音和屏幕共享 | 三个独立 Chromium 会话，同步、重连、音视频数据。公网 NAT、TURN、真机麦克风和 Safari 仍需部署方验证 |
 | 个人页 | 观看记录、续播、统计、剧集关注、上映提醒和站内通知 | 分账号存储，后台按当前片源访问权限读取；按业务键防止重复通知 |
@@ -18,10 +21,13 @@
 
 下列键位于「站点管理 → 站点配置」的 JSON 顶层。JSON 中的密钥由站长配置。浏览器通过同源 API 获取列表和状态。填写前确认服务端可以访问目标服务。
 
+`UserConfig.Users[].enabledApis` 和 `UserConfig.Tags[].enabledApis` 是 CMS 白名单。已有白名单的账号仍可访问 `LiveConfig` 中启用的普通直播。站方 `disabled` 对两类来源均生效，标为 `is_adult` 的来源遵循账号、用户组和站点的成人内容设置。个人插件设置使用 `cms:<key>` 和 `iptv:<key>`，即使两个来源的 key 相同，也可以单独开关。
+
 | 配置块 | 关键字段 |
 | --- | --- |
+| `HomePageConfig` | `showHotMovies`、`showHotTvShows`、`showNewAnime`、`showHotVariety` 依次控制热门电影、热门剧集、热门动漫、热门综艺，缺省全开。账号可在「片库 → 豆瓣推荐 → 选择分类」保存顺序、清空或恢复站点默认。动漫行使用豆瓣动漫榜，Bangumi 每日放送可在「发现」访问。 |
 | `emby` | `sources` 数组，每项含 `id`、`name`、`url`、`api_key` 和 `user_id`。`url` 指向 Emby API 基址。 |
-| `tvbox` | `enabled`、`public_url`、`device_token`。专用随机 token 使用字母、数字、`_`、`-`，长度 32 至 160 字符。 |
+| `tvbox` | `enabled`、`public_url`、`device_token`。专用随机 token 使用字母、数字、`_`、`-`，长度 32 至 160 字符。可选 `username` 将设备绑定至一个有效 Lune 账号并应用其 CMS 权限与插件选择。未绑定的设备独立使用配置。`enabledApis` 和 `showAdultContent` 可进一步限定设备可访问的 CMS。 |
 | `WatchRoomConfig` | `enabled` 启用内置房间，`publicOrigin` 可填写公网源站。需要跨 NAT 语音和共享时配置 `iceServers` 的 TURN 地址和凭证。 |
 | `OIDCProviders` | 数组项含 `id`、`name`、`enabled`、`issuer`、`clientId`、可选 `clientSecret` 和 `enableRegistration`。注册 `SITE_BASE/api/auth/oidc/callback/<id>`，提供商须支持 discovery、签名 ID Token 和 S256 PKCE。 |
 | `TelegramAuthConfig` | `enabled`、`botToken`、`botUsername`、`autoRegister`、`webhookSecret`。注册 `SITE_BASE/api/telegram/webhook`，将同一个随机 secret 配入 Telegram 的 `secret_token`。 |
@@ -44,7 +50,7 @@
 
 ## 与参考版的差异
 
-Lune 以常驻单实例、同源网页和 SQL 数据库为部署方式。原版的 Upstash、Kvrocks、纯浏览器存储、Vercel Functions 和 EdgeOne 静态发布方式不能直接运行这个二进制。外部网关可以反代常驻的 Lune。
+Lune 以常驻单实例、同源网页和 SQL 数据库为部署方式。Redis、Valkey 和 Apache Kvrocks 可通过 Redis 协议缓存可重建的目录数据。原版的 Upstash HTTP 存储、纯浏览器存储、Vercel Functions 和 EdgeOne 静态发布方式不能直接运行这个二进制。外部网关可以反代常驻的 Lune。
 
 内建房间使用 Lune 的 WebSocket 协议。原有 Socket.IO 房间可由独立部署的旧版客户端访问。Bilibili 使用公开目录与官方播放器；参考版的扫码登录、私有 Cookie 管理不在此实现中。内建 AI 使用配置的推荐服务；Tavily 搜索模式、可信网段免登录、TVBox 自定义 JAR、视频转码及 DRM 播放均未移植。健康检查在 `/healthz`，管理页可查看 HTTP 状态、响应时间、传出字节和上游按域缓存命中；指标覆盖当前进程的滚动窗口。第三方服务可能限制跨域、区域访问、编解码或嵌入播放。
 

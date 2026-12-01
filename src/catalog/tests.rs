@@ -46,6 +46,23 @@ fn handles_empty_results_and_generates_only_one_search_variant() {
 }
 
 #[test]
+fn request_overrides_a_subscription_action_but_keeps_source_parameters() {
+    let source = Source {
+        address: "https://source.test/api?ac=list&category=family%2Bfriends&ac=videolist".into(),
+        ..Default::default()
+    };
+    let url = source.endpoint(&[("ac", "detail"), ("ids", "93")]).unwrap();
+    assert_eq!(
+        url.query_pairs().into_owned().collect::<Vec<_>>(),
+        [
+            ("category".into(), "family+friends".into()),
+            ("ac".into(), "detail".into()),
+            ("ids".into(), "93".into())
+        ]
+    );
+}
+
+#[test]
 fn m3u_maps_channel_ids_and_resolves_relative_streams() {
     let raw = "\u{feff}#EXTM3U url-tvg=\"/tv.xml\"\r\n#EXTINF:-1 tvg-id=\"c1\" tvg-logo=\"/logo.png\" group-title=\"本地\",新闻\r\nstreams/1.m3u8\r\n#EXTINF:-1 tvg-name=\"体育\",\r\nhttps://cdn.test/2.m3u8\n";
     let list = live::playlist(
@@ -107,6 +124,7 @@ async fn search_serves_first_source_while_another_is_waiting_and_caches_success(
         owner: "admin".into(),
         catalog: Catalog::default(),
         rooms: Default::default(),
+        plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let router = routes()
         .layer(axum::Extension(crate::account::User {
@@ -205,6 +223,7 @@ async fn diagnostics_probe_bypasses_cache_and_only_owner_can_clear_it() {
         owner: "owner".into(),
         catalog: Default::default(),
         rooms: Default::default(),
+        plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let app = |name: &str, admin| {
         routes()
@@ -290,6 +309,7 @@ async fn tracking_uses_exact_id_and_warm_cache_but_rechecks_current_viewer_permi
         http: Client::new(),
         owner: "owner".into(),
         rooms: Default::default(),
+        plugins: crate::plugins::Runtime::start().await.unwrap(),
         catalog: Default::default(),
     };
     let mut cfg = json!({"api_site":{"a":{"api":format!("http://{addr}/cms")}}, "UserConfig":{"Users":[{"username":"viewer", "tags":["family"]}], "Tags":[{"name":"family", "enabledApis":["a"]}]}});

@@ -1,0 +1,76 @@
+.account-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 1.5rem 3rem;
+}
+.account-fields form,
+.avatar-field {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 0.65rem;
+  min-width: 0;
+}
+.account-fields label {
+  display: grid;
+  gap: 0.35rem;
+  width: 100%;
+}
+.account-fields input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 1rem;
+}
+.account-fields input[readonly],
+.account-fields small,
+.account-fields p {
+  color: var(--muted);
+}
+.account-fields p:empty {
+  margin: 0;
+}
+.avatar-field {
+  border: 0;
+  padding: 0;
+  margin: 0.5rem 0 0;
+}
+.avatar-field legend {
+  padding: 0 0 0.55rem;
+  font-weight: 600;
+}
+.avatar-choices {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.avatar-choices button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 50%;
+}
+.avatar-choices img {
+  border-radius: 50%;
+}
+.avatar-field .avatar-upload {
+  position: relative;
+  display: inline-flex;
+  width: fit-content;
+  cursor: pointer;
+}
+.avatar-upload input[type="file"] {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.avatar-upload:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}

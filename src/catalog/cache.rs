@@ -1,14 +1,24 @@
 //! Derived upstream bytes are shared only after the caller's current source policy is checked.
+mod redis;
 use super::{
     Catalog, Duration, Failure, Result, Source, StatusCode, TIMEOUT, UPSTREAM, Url, http_failure,
 };
+pub(crate) use redis::RedisCache;
+use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
+use std::sync::atomic::Ordering;
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
     time::Instant,
 };
-use tokio::sync::watch;
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, watch};
+
+tokio::task_local! {
+    // A probe starts one fill at a time. A new shared fill must retain its admission
+    // slot after the original HTTP caller times out or disconnects.
+    pub(super) static PROBE_SLOT: Arc<OwnedSemaphorePermit>;
+}
 
 const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 const CACHE_LIMIT: usize = 32 * 1024 * 1024;
@@ -19,6 +29,31 @@ pub(super) enum CacheKind {
     Vod,
     Search,
     Live,
+    Html,
+    Guide,
+}
+impl CacheKind {
+    fn group(self) -> usize {
+        match self {
+            Self::Vod | Self::Html => 0,
+            Self::Search => 1,
+            Self::Live | Self::Guide => 2,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Vod => "vod",
+            Self::Search => "search",
+            Self::Live => "live",
+            Self::Html => "html",
+            Self::Guide => "guide",
+        }
+    }
+}
+const EPOCH_SETTING: &str = "catalog_cache_epochs_v1";
+type Epochs = [String; 3];
+fn new_epoch() -> String {
+    format!("{:032x}", rand::random::<u128>())
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -32,7 +67,7 @@ struct Key {
 }
 struct Entry {
     key: Key,
-    at: Instant,
+    expires: Instant,
     document: Document,
 }
 // A redirected document carries its response URL even on cache hits or shared reads.
@@ -40,6 +75,13 @@ struct Entry {
 pub(super) struct Document {
     pub(super) url: Url,
     pub(super) bytes: Arc<[u8]>,
+    write: Option<Arc<PendingWrite>>,
+}
+#[derive(Debug)]
+struct PendingWrite {
+    key: String,
+    expires: Instant,
+    done: OnceCell<()>,
 }
 type Outcome = Result<Document>;
 
@@ -48,14 +90,15 @@ pub(super) struct CatalogCache {
     entries: VecDeque<Entry>,
     pending: HashMap<Key, watch::Receiver<Option<Outcome>>>,
     size: usize,
+    epochs: Epochs,
 }
 impl CatalogCache {
-    fn insert(&mut self, key: Key, document: Document) {
+    fn insert(&mut self, key: Key, document: Document, expires: Instant) {
         self.retain(|entry| entry.key != key);
         self.size += document.bytes.len();
         self.entries.push_back(Entry {
             key,
-            at: Instant::now(),
+            expires,
             document,
         });
         while self.size > CACHE_LIMIT || self.entries.len() > MAX_ENTRIES {
@@ -74,34 +117,126 @@ impl CatalogCache {
         self.retain(|e| !Arc::ptr_eq(&e.document.bytes, body));
     }
     pub(super) fn remove_expired(&mut self) -> usize {
-        self.retain(|e| e.at.elapsed() < e.key.ttl)
+        self.retain(|e| Instant::now() < e.expires)
     }
     pub(super) fn clear(&mut self, kind: Option<CacheKind>) -> usize {
         // Detach pending readers in the same critical section. An old worker can deliver
         // to its original callers, but cannot publish or replace a newer generation.
-        let matches = |key: &Key| kind.is_none_or(|kind| kind == key.kind);
+        let matches = |key: &Key| kind.is_none_or(|kind| kind.group() == key.kind.group());
         self.pending.retain(|key, _| !matches(key));
         self.retain(|entry| !matches(&entry.key))
     }
     pub(super) fn stats(&self) -> Value {
-        let count = |kind| self.entries.iter().filter(|e| e.key.kind == kind).count();
+        let count = |kind: CacheKind| {
+            self.entries
+                .iter()
+                .filter(|e| e.key.kind.group() == kind.group())
+                .count()
+        };
         json!({"total":self.entries.len(), "bytes":self.size, "maxBytes":CACHE_LIMIT,
             "search":count(CacheKind::Search), "live":count(CacheKind::Live), "vod":count(CacheKind::Vod),
-            "expired":self.entries.iter().filter(|e| e.at.elapsed() >= e.key.ttl).count()})
+            "expired":self.entries.iter().filter(|e| Instant::now() >= e.expires).count()})
     }
 }
 impl Catalog {
+    pub(crate) async fn initialize(
+        db: &DatabaseConnection,
+        redis: Option<Arc<RedisCache>>,
+    ) -> anyhow::Result<Self> {
+        let initial: Epochs = std::array::from_fn(|_| new_epoch());
+        crate::storage::seed_setting(db, EPOCH_SETTING, json!(initial)).await?;
+        let epochs: Epochs = serde_json::from_value(
+            crate::storage::setting_value(db, EPOCH_SETTING)
+                .await?
+                .unwrap_or_default(),
+        )?;
+        anyhow::ensure!(
+            epochs
+                .iter()
+                .all(|e| e.len() == 32 && e.bytes().all(|b| b.is_ascii_hexdigit())),
+            "invalid cache generation metadata"
+        );
+        Ok(Self {
+            redis,
+            cache: Arc::new(tokio::sync::Mutex::new(CatalogCache {
+                epochs,
+                ..Default::default()
+            })),
+            ..Default::default()
+        })
+    }
+    pub(super) async fn stats(&self) -> Value {
+        let mut value = self.cache.lock().await.stats();
+        value["backend"] = json!(if self.redis.is_some() {
+            "redis"
+        } else {
+            "memory"
+        });
+        if let Some(remote) = &self.redis {
+            value["remoteHits"] = json!(remote.hits.load(Ordering::Relaxed));
+            value["remoteErrors"] = json!(remote.errors.load(Ordering::Relaxed));
+        }
+        value
+    }
+    // Serialize generation changes with the registration of new fills. No Redis I/O under this lock.
+    pub(super) async fn clear_kind(
+        &self,
+        db: &DatabaseConnection,
+        kind: Option<CacheKind>,
+    ) -> std::result::Result<usize, sea_orm::DbErr> {
+        let mut cache = self.cache.lock().await;
+        Self::rotate(&mut cache, db, kind).await
+    }
+
+    // Keep new readers out until the restore commits. Aborting a restore only costs cache misses.
+    pub(crate) async fn fence_restore(
+        &self,
+        db: &DatabaseConnection,
+    ) -> std::result::Result<impl Drop + '_, sea_orm::DbErr> {
+        let mut cache = self.cache.lock().await;
+        Self::rotate(&mut cache, db, None).await?;
+        Ok(cache)
+    }
+
+    async fn rotate(
+        cache: &mut CatalogCache,
+        db: &DatabaseConnection,
+        kind: Option<CacheKind>,
+    ) -> std::result::Result<usize, sea_orm::DbErr> {
+        let count = cache.clear(kind);
+        for (index, epoch) in cache.epochs.iter_mut().enumerate() {
+            if kind.is_none_or(|k| k.group() == index) {
+                *epoch = new_epoch();
+            }
+        }
+        crate::storage::save_setting(db, EPOCH_SETTING, &json!(cache.epochs)).await?;
+        Ok(count)
+    }
+    /// Publish only after the consuming parser has accepted the response.
+    pub(super) async fn accepted(&self, document: &Document) {
+        if let (Some(remote), Some(write)) = (&self.redis, &document.write) {
+            write
+                .done
+                .get_or_init(|| remote.write(&write.key, document, write.expires))
+                .await;
+        }
+    }
+    pub(super) async fn discard(&self, document: &Document) {
+        self.cache.lock().await.discard(&document.bytes);
+        if let (Some(remote), Some(write)) = (&self.redis, &document.write)
+            && write.done.initialized()
+        {
+            remote.remove(&write.key).await;
+        }
+    }
     pub(super) async fn fetch(
         &self,
         source: &Source,
         target: Url,
         ttl: Duration,
         kind: CacheKind,
-    ) -> Result<Arc<[u8]>> {
-        Ok(self
-            .fetch_from(source, &target, &target, ttl, kind)
-            .await?
-            .bytes)
+    ) -> Outcome {
+        self.fetch_from(source, &target, &target, ttl, kind).await
     }
     pub(super) async fn fetch_from(
         &self,
@@ -125,7 +260,7 @@ impl Catalog {
                 .entries
                 .iter()
                 .rev()
-                .find(|e| e.key == key && e.at.elapsed() < ttl)
+                .find(|e| e.key == key && Instant::now() < e.expires)
             {
                 self.metrics.cache_read(target, false);
                 return Ok(entry.document.clone());
@@ -143,9 +278,15 @@ impl Catalog {
                 let (tx, rx) = watch::channel(None);
                 cache.pending.insert(key.clone(), rx.clone());
                 let catalog = self.clone();
+                let remote_key = catalog
+                    .redis
+                    .as_ref()
+                    .filter(|_| !ttl.is_zero())
+                    .map(|remote| remote.key(&key, &cache.epochs[kind.group()]));
+                let probe_slot = PROBE_SLOT.try_with(Arc::clone).ok();
                 tokio::spawn(async move {
-                    let _permit = permit;
-                    catalog.fill(key, tx).await;
+                    let _permits = (permit, probe_slot);
+                    catalog.fill(key, remote_key, tx).await;
                 });
                 rx
             }
@@ -153,10 +294,35 @@ impl Catalog {
         rx.changed().await.map_err(|_| UPSTREAM)?;
         rx.borrow().clone().unwrap_or(Err(UPSTREAM))
     }
-    async fn fill(self, key: Key, tx: watch::Sender<Option<Outcome>>) {
-        let result = tokio::time::timeout(Duration::from_secs(10), self.download(&key))
-            .await
-            .unwrap_or(Err(TIMEOUT));
+    async fn fill(self, key: Key, remote_key: Option<String>, tx: watch::Sender<Option<Outcome>>) {
+        let cached = match (&self.redis, &remote_key) {
+            (Some(remote), Some(address)) => remote.read(address, key.ttl).await,
+            _ => None,
+        };
+        let (result, expires) = if let Some((mut document, deadline)) = cached {
+            self.metrics.cache_read(&key.target, false);
+            document.write = remote_key.map(|key| {
+                Arc::new(PendingWrite {
+                    key,
+                    expires: deadline,
+                    done: OnceCell::new_with(Some(())),
+                })
+            });
+            (Ok(document), deadline)
+        } else {
+            let mut result = tokio::time::timeout(Duration::from_secs(10), self.download(&key))
+                .await
+                .unwrap_or(Err(TIMEOUT));
+            let expires = Instant::now() + key.ttl;
+            if let (Ok(doc), Some(key)) = (&mut result, remote_key) {
+                doc.write = Some(Arc::new(PendingWrite {
+                    key,
+                    expires,
+                    done: OnceCell::new(),
+                }));
+            }
+            (result, expires)
+        };
         let mut cache = self.cache.lock().await;
         if cache
             .pending
@@ -167,7 +333,7 @@ impl Catalog {
             if !key.ttl.is_zero()
                 && let Ok(body) = &result
             {
-                cache.insert(key, body.clone());
+                cache.insert(key, body.clone(), expires);
             }
         }
         tx.send_replace(Some(result));
@@ -177,12 +343,7 @@ impl Catalog {
         let mut measured = self.metrics.upstream(&key.target);
         let (url, response) = self
             .relay
-            .response(
-                &key.configured,
-                &key.ua,
-                key.target.clone(),
-                &axum::http::HeaderMap::new(),
-            )
+            .document(&key.configured, &key.ua, key.target.clone())
             .await?;
         let mut response = response.error_for_status().map_err(http_failure)?;
         if response
@@ -203,6 +364,7 @@ impl Catalog {
         Ok(Document {
             url,
             bytes: data.into(),
+            write: None,
         })
     }
 }
@@ -258,7 +420,9 @@ mod tests {
                 CacheKind::Live,
             )
         };
-        let mut first = Box::pin(fetch());
+        let probe_slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let slot = probe_slots.clone().try_acquire_owned().unwrap();
+        let mut first = Box::pin(PROBE_SLOT.scope(Arc::new(slot), fetch()));
         assert!(poll!(&mut first).is_pending());
         tokio::time::timeout(Duration::from_secs(2), started.notified())
             .await
@@ -269,6 +433,7 @@ mod tests {
         }
         drop(first);
         drop(readers.pop());
+        assert_eq!(probe_slots.available_permits(), 0);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         // A different category is independent of the active live request.
         let vod = catalog
@@ -280,7 +445,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(&*vod, b"revision-2");
+        assert_eq!(&*vod.bytes, b"revision-2");
         assert_eq!(catalog.cache.lock().await.clear(Some(CacheKind::Live)), 0);
         let mut fresh = Box::pin(fetch());
         assert!(poll!(&mut fresh).is_pending());
@@ -293,16 +458,17 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(&*original, b"revision-1");
+            assert_eq!(&*original.bytes, b"revision-1");
         }
+        assert_eq!(probe_slots.available_permits(), 1);
         // Finishing the old read while the replacement is pending must keep the new coordination intact.
         let mut after_old = Box::pin(fetch());
         assert!(poll!(&mut after_old).is_pending());
         release_new.notify_one();
         for reader in [fresh, after_old] {
-            assert_eq!(&*reader.await.unwrap(), b"revision-3");
+            assert_eq!(&*reader.await.unwrap().bytes, b"revision-3");
         }
-        assert_eq!(&*fetch().await.unwrap(), b"revision-3");
+        assert_eq!(&*fetch().await.unwrap().bytes, b"revision-3");
         let stats = catalog.cache.lock().await.stats();
         assert_eq!(stats["vod"], 1);
         assert_eq!(stats["live"], 1);
@@ -360,7 +526,7 @@ mod tests {
             );
         }
         assert_eq!(catalog.cache.lock().await.stats()["total"], 0);
-        assert_eq!(&*fetch().await.unwrap(), b"ready");
+        assert_eq!(&*fetch().await.unwrap().bytes, b"ready");
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         server.abort();
     }
@@ -423,7 +589,7 @@ mod tests {
         // Model elapsed cache time deterministically without sleeping.
         let mut cache = catalog.cache.lock().await;
         for entry in &mut cache.entries {
-            entry.at -= Duration::from_secs(70);
+            entry.expires -= Duration::from_secs(70);
         }
         assert_eq!(cache.stats()["expired"], 7);
         drop(cache);
@@ -431,7 +597,8 @@ mod tests {
             &*catalog
                 .fetch(&a, url, minute, CacheKind::Live)
                 .await
-                .unwrap(),
+                .unwrap()
+                .bytes,
             b"test-a-10"
         );
         let mut cache = catalog.cache.lock().await;

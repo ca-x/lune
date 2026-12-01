@@ -1,0 +1,24 @@
+[package]
+name = "lune-qbittorrent"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "AGPL-3.0-only"
+repository = "https://github.com/ca-x/lune"
+description = "Optional qBittorrent Web API adapter for Lune"
+publish = false
+
+[dependencies]
+qbittorrent_api = "=0.7.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt"] }
+url = "2"
+
+[patch.crates-io]
+qbittorrent_api = { path = "vendor/qbittorrent_api" }
+
+[workspace]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "net", "process", "sync"] }

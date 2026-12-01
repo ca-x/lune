@@ -1,14 +1,15 @@
-import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import "./profile.css";
-import { CircleUserRound } from "lucide-react";
+import LocalRoutes from "./LocalRoutes";
+import AccountSettings from "./AccountSettings";
+import { ProfileAvatar, ProfileName } from "./ProfileIdentity";
 import Tracking, {
   ContinueWatching,
   WatchHistory,
   useTracking,
 } from "./Tracking";
-import { message, post, useApi, type Session } from "./api";
-import { Button, Problem, TextInput, Waiting } from "./ui";
+import { message, useApi, type Session } from "./api";
+import { Problem, Waiting } from "./ui";
 import { useLang, useText } from "./preferences";
 type Stats = {
   totalPlays: number;
@@ -38,24 +39,26 @@ export default function Profile({ user }: { user: Session }) {
   const [params] = useSearchParams();
   const selected = params.get("section");
   const section =
-    selected === "history" || selected === "tracking" ? selected : "overview";
+    selected === "history" ||
+    selected === "tracking" ||
+    selected === "settings" ||
+    selected === "account"
+      ? selected
+      : "overview";
   const inbox = useTracking();
   const unread = Object.values(inbox.data?.notifications ?? {}).filter(
     (n) => !n.read,
   ).length;
   const t = useText(),
     lang = useLang(),
-    stats = useApi<Stats>("/api/user/my-stats", section === "overview"),
-    [error, setError] = useState<Error | null>(null),
-    [done, setDone] = useState(false),
-    [busy, setBusy] = useState(false);
+    stats = useApi<Stats>("/api/user/my-stats", section === "overview");
   return (
     <div className="lune-profile">
       <header className="page-intro">
         <h1>{t("个人资料", "Profile")}</h1>
         <span className="profile-identity">
-          <CircleUserRound size={18} aria-hidden />
-          {user.username}
+          <ProfileAvatar user={user} size={36} />
+          <ProfileName user={user} />
         </span>
       </header>
       <nav
@@ -65,8 +68,10 @@ export default function Profile({ user }: { user: Session }) {
         {(
           [
             ["overview", t("概览", "Overview")],
+            ["account", t("账号设置", "Account settings")],
             ["history", t("观看记录", "Watch history")],
             ["tracking", t("追更与提醒", "Reminders")],
+            ["settings", t("本地设置", "Local settings")],
           ] as const
         ).map(([id, label]) => (
           <Link
@@ -83,7 +88,11 @@ export default function Profile({ user }: { user: Session }) {
           </Link>
         ))}
       </nav>
-      {section === "history" ? (
+      {section === "account" ? (
+        <AccountSettings key={user.username} user={user} />
+      ) : section === "settings" ? (
+        <LocalRoutes />
+      ) : section === "history" ? (
         <WatchHistory />
       ) : section === "tracking" ? (
         <Tracking />
@@ -132,61 +141,6 @@ export default function Profile({ user }: { user: Session }) {
               </Problem>
             )}
           </section>
-          {user.role !== "owner" && (
-            <section className="track-panel profile-account">
-              <h2>{t("修改密码", "Change password")}</h2>
-              <form
-                className="inline-form"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const form = e.currentTarget;
-                  setBusy(true);
-                  setError(null);
-                  setDone(false);
-                  try {
-                    await post(
-                      "/api/change-password",
-                      Object.fromEntries(new FormData(form)),
-                    );
-                    form.reset();
-                    setDone(true);
-                  } catch (err) {
-                    setError(
-                      err instanceof Error ? err : new Error(message(err)),
-                    );
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                <label>
-                  {t("新密码", "New password")}
-                  <TextInput
-                    type="password"
-                    name="newPassword"
-                    enterKeyHint="done"
-                    minLength={6}
-                    required
-                    autoComplete="new-password"
-                  />
-                </label>
-                <Button type="submit" className="secondary" disabled={busy}>
-                  {busy
-                    ? t("正在保存…", "Saving…")
-                    : t("保存密码", "Update password")}
-                </Button>
-              </form>
-              {done && (
-                <p role="status">
-                  {t("密码已更新。", "Password updated.")}{" "}
-                  <a className="text-action" href="/play-stats">
-                    {t("重新登录", "Sign in again")}
-                  </a>
-                </p>
-              )}
-              {error && <Problem>{message(error)}</Problem>}
-            </section>
-          )}
         </>
       )}
     </div>

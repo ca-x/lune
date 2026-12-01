@@ -1,0 +1,165 @@
+.remote-destinations,
+.remote-picker {
+  min-width: 0;
+  display: grid;
+  gap: 0.85rem;
+}
+.remote-toolbar,
+.remote-target > header,
+.remote-actions,
+.remote-feedback,
+.remote-file-summary,
+.remote-file {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+}
+.remote-toolbar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.remote-toolbar > span,
+.remote-target header > span,
+.remote-target dt,
+.remote-target small,
+.remote-file small,
+.remote-file-summary small,
+.remote-fields small {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.remote-toolbar p,
+.remote-picker p,
+.remote-target h3,
+.remote-target dl,
+.remote-backups .remote-feedback {
+  margin: 0;
+}
+.remote-target {
+  min-width: 0;
+  border-block-start: 1px solid var(--line);
+  padding-block: 1rem 0.45rem;
+  overflow-wrap: anywhere;
+}
+.remote-target header > svg,
+.remote-file > svg,
+.remote-file-summary > svg,
+.remote-feedback > svg {
+  color: var(--accent);
+  flex: none;
+}
+.remote-target header > span {
+  margin-inline-start: auto;
+}
+.remote-target h3 {
+  font-size: 1.04rem;
+}
+.remote-target dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-block: 0.85rem;
+}
+.remote-target dt {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.remote-target dd {
+  margin: 0.25rem 0 0;
+}
+.remote-target small,
+.remote-file small,
+.remote-file-summary strong,
+.remote-file-summary small {
+  display: block;
+}
+.remote-actions {
+  flex-wrap: wrap;
+  gap: 0.25rem 0.65rem;
+}
+.remote-actions button,
+.remote-file {
+  min-height: 44px;
+}
+.remote-actions .remote-failed,
+.remote-failed {
+  color: var(--issue);
+}
+.remote-backups .remote-feedback {
+  margin-block-start: 0.65rem;
+}
+.identity-dialog:has(.remote-editor) {
+  width: min(38rem, calc(100% - 2rem));
+}
+.remote-editor .remote-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem 1rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.remote-editor legend {
+  font-weight: 650;
+  margin-block-end: 0.65rem;
+  border-block-start: 1px solid var(--line);
+  width: 100%;
+  padding: 0.85rem 0 0;
+}
+.remote-wide {
+  grid-column: 1 / -1;
+}
+.remote-editor label:not(.identity-check),
+.remote-picker label {
+  display: grid;
+  gap: 0.25rem;
+  align-content: start;
+}
+.remote-editor .identity-check {
+  align-self: end;
+}
+.remote-editor select,
+.remote-picker select {
+  width: 100%;
+  min-width: 0;
+}
+.remote-files {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: 40dvh;
+  overflow: auto;
+}
+.remote-file {
+  width: 100%;
+  padding: 0.75rem 0.4rem;
+  border: 0;
+  border-block-start: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.remote-file[data-hovered],
+.remote-file[data-focused] {
+  background: var(--soft);
+}
+.remote-file-summary {
+  align-items: start;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+@media (max-width: 36rem) {
+  .identity-dialog:has(.remote-editor) {
+    width: 100%;
+  }
+  .remote-editor .remote-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .remote-target dl {
+    gap: 0.65rem;
+  }
+}

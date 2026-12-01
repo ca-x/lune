@@ -1,6 +1,7 @@
 //! Persistent site configuration, accounts, sessions and each viewer's library.
 
 pub(crate) mod entities;
+pub(crate) mod nas;
 use entities::{entry, invite, session, setting, viewer};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
@@ -52,36 +53,54 @@ async fn migrate(tx: &DatabaseTransaction) -> Result<(), DbErr> {
     let current = setting::Entity::find_by_id("schema_version")
         .one(tx)
         .await?;
-    if let Some(version) = current {
-        return if version.value == 1 {
-            Ok(())
-        } else {
-            Err(DbErr::Custom("数据库版本不兼容".into()))
-        };
+    if let Some(version) = &current {
+        if version.value == 2 {
+            return Ok(());
+        }
+        if version.value != 1 {
+            return Err(DbErr::Custom("数据库版本不兼容".into()));
+        }
     }
     for mut table in [
         schema.create_table_from_entity(viewer::Entity),
         schema.create_table_from_entity(session::Entity),
         schema.create_table_from_entity(entry::Entity),
         schema.create_table_from_entity(invite::Entity),
+        schema.create_table_from_entity(nas::source::Entity),
+        schema.create_table_from_entity(nas::item::Entity),
     ] {
         tx.execute(backend.build(table.if_not_exists())).await?;
     }
     for mut index in schema.create_index_from_entity(session::Entity) {
         tx.execute(backend.build(index.if_not_exists())).await?;
     }
-    setting::Entity::insert(setting::ActiveModel {
-        key: Set("schema_version".into()),
-        value: Set(1.into()),
-    })
-    .exec(tx)
+    tx.execute(
+        backend.build(
+            sea_orm::sea_query::Index::create()
+                .name("nas_items_parent_name")
+                .table(nas::item::Entity)
+                .col(nas::item::Column::SourceId)
+                .col(nas::item::Column::ParentId)
+                .col(nas::item::Column::Name)
+                .col(nas::item::Column::Id)
+                .if_not_exists(),
+        ),
+    )
     .await?;
-    Ok(())
+    save_setting(tx, "schema_version", &2.into()).await
 }
 
 pub(crate) async fn seed_config(db: &impl ConnectionTrait, value: Value) -> Result<(), DbErr> {
+    seed_setting(db, "config", value).await
+}
+
+pub(crate) async fn seed_setting(
+    db: &impl ConnectionTrait,
+    key: &str,
+    value: Value,
+) -> Result<(), DbErr> {
     setting::Entity::insert(setting::ActiveModel {
-        key: Set("config".into()),
+        key: Set(key.into()),
         value: Set(value),
     })
     .on_conflict(
@@ -108,14 +127,27 @@ pub(crate) async fn locked_config(tx: &DatabaseTransaction) -> Result<Value, DbE
         .map_or_else(|| Value::Object(Map::new()), |v| v.value))
 }
 pub(crate) async fn config(db: &impl ConnectionTrait) -> Result<Option<Value>, DbErr> {
-    Ok(setting::Entity::find_by_id("config")
+    setting_value(db, "config").await
+}
+pub(crate) async fn setting_value(
+    db: &impl ConnectionTrait,
+    key: &str,
+) -> Result<Option<Value>, DbErr> {
+    Ok(setting::Entity::find_by_id(key)
         .one(db)
         .await?
         .map(|row| row.value))
 }
 pub(crate) async fn save_config(db: &impl ConnectionTrait, value: &Value) -> Result<(), DbErr> {
+    save_setting(db, "config", value).await
+}
+pub(crate) async fn save_setting(
+    db: &impl ConnectionTrait,
+    key: &str,
+    value: &Value,
+) -> Result<(), DbErr> {
     setting::Entity::insert(setting::ActiveModel {
-        key: Set("config".into()),
+        key: Set(key.into()),
         value: Set(value.clone()),
     })
     .on_conflict(

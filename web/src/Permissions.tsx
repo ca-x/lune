@@ -996,6 +996,7 @@ function Panel({ me }: { me: Session }) {
       try {
         await Promise.all([
           client.invalidateQueries({ queryKey: [USERS] }),
+          client.invalidateQueries({ queryKey: ["/api/plugins"] }),
           ...(owner
             ? [
                 client.invalidateQueries({ queryKey: [SITE] }),

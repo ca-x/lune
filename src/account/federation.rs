@@ -1,6 +1,10 @@
 //! Only an OIDC subject or an authenticated Telegram private-chat sender can establish a binding.
+mod bindings;
+pub(super) mod bootstrap;
 mod config;
 mod identity;
+pub(super) use identity::validate_backup;
+mod diagnostics;
 mod oidc;
 mod telegram;
 #[cfg(test)]
@@ -50,6 +54,10 @@ fn router(site: Option<String>, http: oidc::Transport) -> Router<AppState> {
     };
     Router::new()
         .route("/api/auth/providers", get(list))
+        .route("/api/auth/oidc/diagnostics", get(diagnostics::deployment).post(diagnostics::probe))
+        .route("/api/auth/oidc/bindings", get(bindings::list))
+        .route("/api/auth/oidc/bind", post(bindings::start))
+        .route("/api/auth/oidc/unbind", post(bindings::remove))
         .route("/api/auth/oidc/login", get(oidc::login))
         .route("/api/auth/oidc/callback", get(oidc::callback))
         .route("/api/auth/oidc/callback/{provider}", get(oidc::callback))
@@ -84,19 +92,21 @@ async fn list(
     let available = stream::iter(providers(&cfg))
         .map(|p| {
             let flows = Arc::clone(&flows);
-            async move {
-                oidc::discover(&flows, &p)
-                    .await
-                    .ok()
-                    .map(|_| json!({"id":p.id,"name":p.label()}))
-            }
+            async move { oidc::discover(&flows, &p).await.ok().map(|_| p) }
         })
         .buffered(4)
+        .filter_map(std::future::ready)
         .collect::<Vec<_>>()
         .await;
-    Ok(Json(
-        json!({"oidc":available.into_iter().flatten().collect::<Vec<_>>(), "telegram":Telegram::parse(&cfg).is_some()}),
-    ))
+    let oidc: Vec<_> = available
+        .iter()
+        .map(|p| json!({"id":p.id,"name":p.label()}))
+        .collect();
+    let mut result = json!({"oidc":oidc, "telegram":Telegram::parse(&cfg).is_some()});
+    if let Some(provider) = available.iter().find(|p| p.auto_login) {
+        result["autoLogin"] = json!(provider.id);
+    }
+    Ok(Json(result))
 }
 
 struct Pending<T>(Mutex<HashMap<String, (Instant, T)>>);

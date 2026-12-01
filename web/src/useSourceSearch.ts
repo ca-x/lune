@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, client, message, query, type Film, type Session } from "./api";
 
+import { useEnabledSourceKeys, usePlugins } from "./plugins";
+import { text } from "./preferences";
+
 type Progress = {
   results: Film[];
   finished: boolean;
@@ -25,14 +28,19 @@ function mergeResults(previous: Film[], incoming: Film[]) {
 
 export function useSourceSearch(term: string, fluid: boolean) {
   const user = client.getQueryData<Session>(["/api/session"])?.username;
-  const key = ["source-search", user, term, fluid] as const;
+  const { list } = usePlugins();
+  const sources = useEnabledSourceKeys("playback");
+  const scope = sources && JSON.stringify(Array.from(sources).sort());
+  const key = ["source-search", user, term, fluid, scope] as const;
   const id = JSON.stringify(key);
   const [attempt, retry] = useState(0);
   const [view, render] = useState<{ id: string; progress: Progress }>();
   const snapshot = client.getQueryData<Progress>(key);
   useEffect(() => {
-    if (!term.trim()) return;
-    const queryKey = ["source-search", user, term, fluid];
+    if (!term.trim() || !scope) return;
+    const allowed = new Set<string>(JSON.parse(scope));
+    if (!allowed.size) return;
+    const queryKey = ["source-search", user, term, fluid, scope];
     const cached = client.getQueryState<Progress>(queryKey);
     if (
       attempt === 0 &&
@@ -55,10 +63,24 @@ export function useSourceSearch(term: string, fluid: boolean) {
         client.getQueryData<Session>(["/api/session"])?.username !== user
       )
         return;
+      if (patch.results)
+        patch.results = patch.results.filter((row) => allowed.has(row.source));
       progress = { ...progress, ...patch };
       client.setQueryData(queryKey, progress);
       render({ id, progress });
     }
+    const deadline = window.setTimeout(() => {
+      update({
+        finished: true,
+        error: text(
+          "搜索超时，已保留收到的结果。",
+          "Search timed out. Results received so far are available.",
+        ),
+      });
+      active = false;
+      controller.abort();
+      stream?.close();
+    }, 30_000);
     update({});
     async function basic() {
       try {
@@ -77,6 +99,8 @@ export function useSourceSearch(term: string, fluid: boolean) {
         });
       } catch (error) {
         if (active) update({ finished: true, error: message(error) });
+      } finally {
+        window.clearTimeout(deadline);
       }
     }
     if (fluid && typeof EventSource !== "undefined") {
@@ -108,6 +132,7 @@ export function useSourceSearch(term: string, fluid: boolean) {
           });
         }
         if (event.type === "complete") {
+          window.clearTimeout(deadline);
           stream?.close();
           update({
             finished: true,
@@ -117,17 +142,28 @@ export function useSourceSearch(term: string, fluid: boolean) {
       };
       stream.onerror = () => {
         stream?.close();
-        if (active) void basic();
+        if (active && !progress.finished) void basic();
       };
     } else void basic();
     return () => {
+      window.clearTimeout(deadline);
       active = false;
       controller.abort();
       stream?.close();
     };
-  }, [id, user, term, fluid, attempt]);
+  }, [id, user, term, fluid, scope, attempt]);
+  if (list.isError)
+    return {
+      progress: { ...empty, finished: true, error: message(list.error) },
+      retry: () => void list.refetch(),
+    };
   return {
-    progress: view?.id === id ? view.progress : (snapshot ?? empty),
+    progress:
+      sources?.size === 0
+        ? { ...empty, finished: true }
+        : view?.id === id
+          ? view.progress
+          : (snapshot ?? empty),
     retry: () => retry((n) => n + 1),
   };
 }

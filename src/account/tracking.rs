@@ -223,13 +223,7 @@ struct Release {
     date: Option<NaiveDate>,
     aired: bool,
 }
-async fn tmdb(
-    state: &AppState,
-    config: &Value,
-    base: &str,
-    media: &Media,
-    id: u64,
-) -> Result<Release, Error> {
+async fn tmdb(config: &Value, base: &str, media: &Media, id: u64) -> Result<Release, Error> {
     let site = &config["SiteConfig"];
     let key = site["TMDBApiKey"]
         .as_str()
@@ -243,8 +237,7 @@ async fn tmdb(
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("zh-CN");
-    let mut response = state
-        .http
+    let mut response = crate::integrations::client()?
         .get(format!("{base}/{}/{id}", media.path()))
         .query(&[("api_key", key), ("language", lang)])
         .timeout(Duration::from_secs(12))
@@ -290,7 +283,7 @@ async fn add_release(
     Extension(u): Extension<User>,
     Query(q): Query<ReleaseQuery>,
 ) -> Reply {
-    let release = tmdb(&s, &s.config().await?, TMDB, &q.kind, q.id).await?;
+    let release = tmdb(&s.config().await?, TMDB, &q.kind, q.id).await?;
     let key = format!("tmdb-{}+{}", q.kind.path(), q.id);
     let value = json!({"title":release.title,"source_name":"TMDB","releaseDate":release.date.map(|d|d.to_string()),"save_time":now()});
     subscribe(&s, &u.username, REMINDER, &key, value).await
@@ -400,7 +393,7 @@ async fn inspect(
         Observation::Episodes(count)
     } else if let Some(media) = Media::from_source(source) {
         let id = id.parse().map_err(|_| Error::bad("Invalid TMDB ID"))?;
-        Observation::Release(tmdb(state, config, base, &media, id).await?)
+        Observation::Release(tmdb(config, base, &media, id).await?)
     } else if let Some(day) = date(&row.value["releaseDate"]) {
         // Imported calendar reminders can lack a resolvable provider ID. Keep their date reminders distinct.
         Observation::Scheduled(day)
@@ -488,6 +481,7 @@ mod tests {
             owner: "owner".into(),
             catalog: Default::default(),
             rooms: Default::default(),
+            plugins: crate::plugins::Runtime::start().await.unwrap(),
         }
     }
     async fn seed(s: &AppState) {
@@ -674,7 +668,6 @@ mod tests {
 
     #[tokio::test]
     async fn tv_premiere_requires_an_aired_episode_and_enabled_provider() {
-        let s = state().await;
         let phase = Arc::new(AtomicUsize::new(0));
         let mock = phase.clone();
         let base = serve(Router::new().route("/tv/18", get(move || {
@@ -689,14 +682,14 @@ mod tests {
         let day = Utc::now().date_naive();
         for i in 0..3 {
             phase.store(i, Ordering::Relaxed);
-            let result = tmdb(&s, &cfg, &base, &Media::Tv, 18).await.unwrap();
+            let result = tmdb(&cfg, &base, &Media::Tv, 18).await.unwrap();
             let event = reconcile(&mut json!({}), Observation::Release(result), day);
             assert_eq!(event.is_some(), i == 2);
         }
         let disabled =
             json!({"SiteConfig":{"TMDBApiKey":"fixture-key","EnableTMDBReleases":false}});
         assert!(matches!(
-            tmdb(&s, &disabled, &base, &Media::Tv, 18).await,
+            tmdb(&disabled, &base, &Media::Tv, 18).await,
             Err(Error(StatusCode::FORBIDDEN, _))
         ));
     }

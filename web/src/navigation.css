@@ -1,0 +1,130 @@
+/* Shared surfaces for the active destination. Palette colors follow the user's appearance. */
+:root {
+  --nav-face: linear-gradient(180deg, var(--panel), color-mix(in srgb, var(--panel) 70%, var(--soft)));
+  --nav-edge: color-mix(in srgb, var(--text) 18%, transparent);
+  --nav-highlight: rgb(255 255 255 / 94%);
+  --nav-shadow: 0 1px 2px rgb(18 24 28 / 12%), 0 3px 7px -4px rgb(18 24 28 / 26%);
+  --nav-elevation: inset 0 1px var(--nav-highlight), inset 0 0 0 1px var(--nav-edge), var(--nav-shadow);
+}
+:root[data-theme="dark"] {
+  --nav-face: linear-gradient(180deg, color-mix(in srgb, var(--soft) 80%, var(--accent)), var(--soft));
+  --nav-edge: color-mix(in srgb, var(--text) 16%, transparent);
+  --nav-highlight: rgb(255 255 255 / 23%);
+  --nav-shadow: 0 1px 2px rgb(0 0 0 / 38%), 0 4px 8px -4px rgb(0 0 0 / 48%);
+}
+.top {
+  border-color: color-mix(in srgb, var(--line) 74%, transparent);
+  box-shadow: inset 0 1px color-mix(in srgb, var(--panel) 62%, transparent);
+}
+.top .primary-nav {
+  align-self: center;
+  height: auto;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 2rem;
+  background: color-mix(in srgb, var(--soft) 53%, var(--bg));
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--line) 64%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--line) 59%, transparent);
+}
+.top .primary-nav a {
+  min-height: 44px;
+  padding-inline: clamp(12px, 1.45vw, 21px);
+  justify-content: center;
+}
+.top .toolbar { gap: 2px; }
+.top .toolbar .icon-btn { min-width: 44px; min-height: 44px; border-radius: 50%; }
+@supports (backdrop-filter: blur(1px)) {
+  .top, .bottom-nav {
+    background: color-mix(in srgb, var(--bg) 91%, transparent);
+    backdrop-filter: blur(14px);
+  }
+}
+/* Feedback changes paint only. Navigation labels retain their position as the route changes. */
+.primary-nav a, .bottom-nav a, .toolbar .icon-btn, .account-panel a,
+.profile-nav a, .discovery-nav a, .category-links a, .admin-tabs [role="tab"] {
+  transition: color 120ms, background-color 120ms, transform 120ms var(--ease-out);
+}
+@media (hover: hover) {
+  .top .primary-nav a:hover, .bottom-nav a:hover, .top .toolbar .icon-btn:hover,
+  .account-panel a:hover, .profile-nav a:hover, .discovery-nav a:hover,
+  .category-links a:hover, .identity-admin .admin-tabs [role="tab"]:hover {
+    background-color: var(--soft);
+    color: var(--text);
+  }
+}
+.top .primary-nav a[aria-current="page"], .bottom-nav a[aria-current="page"],
+.top .toolbar [aria-current="page"], .top .toolbar [aria-expanded="true"],
+.account-panel a[aria-current="page"], .lune-profile .profile-nav a[aria-current="page"],
+.discovery-page .discovery-nav a[aria-current="page"], .category-links .filter-row a[aria-current="page"],
+.identity-admin .admin-tabs [role="tab"][aria-selected="true"] {
+  background: var(--nav-face);
+  color: var(--text);
+  box-shadow: var(--nav-elevation);
+  font-weight: 650;
+}
+/* Keep the intrinsic width of a label constant when another destination becomes current. */
+.top .primary-nav a, .top .primary-nav a[aria-current="page"],
+.bottom-nav a, .bottom-nav a[aria-current="page"],
+.lune-profile .profile-nav a, .lune-profile .profile-nav a[aria-current="page"],
+.discovery-page .discovery-nav a, .discovery-page .discovery-nav a[aria-current="page"],
+.identity-admin .admin-tabs [role="tab"], .identity-admin .admin-tabs [role="tab"][aria-selected="true"] {
+  font-weight: 500;
+}
+.discovery-page .discovery-nav {
+  gap: 4px;
+  padding: 3px 1px 7px;
+}
+.discovery-page .discovery-nav a {
+  border: 0;
+  border-radius: 10px;
+  padding: 0.4rem 0.9rem;
+}
+@media (min-width: 691px) and (max-width: 840px) {
+  .top .nav-wrap { gap: 14px; }
+  .top .primary-nav a { padding-inline: 10px; }
+}
+@media (max-width: 690px) {
+  .bottom-nav {
+    gap: 3px;
+    padding: 5px max(5px, env(safe-area-inset-right)) max(5px, env(safe-area-inset-bottom)) max(5px, env(safe-area-inset-left));
+  }
+  .bottom-nav a { border-radius: 12px; }
+  /* Optional destinations share the strip according to their translated label widths. */
+  .bottom-nav:has(> a:nth-child(6)) {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(max-content, 1fr);
+  }
+  .bottom-nav:has(> a:nth-child(6)) a { padding-inline: 2px; }
+  .bottom-nav a[aria-current="page"] svg { stroke-width: 2.35; }
+}
+:is(.primary-nav, .bottom-nav, .toolbar, .account-panel, .profile-nav, .discovery-nav, .category-links, .admin-tabs) :is(a, button, [role="tab"]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.discovery-page .discovery-nav a:focus-visible { outline-offset: -2px; }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.primary-nav, .bottom-nav, .toolbar, .account-panel, .profile-nav, .discovery-nav, .category-links, .admin-tabs) :is(a, button, [role="tab"]):active { transform: translateY(1px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.primary-nav, .bottom-nav, .toolbar, .account-panel, .profile-nav, .discovery-nav, .category-links, .admin-tabs) :is(a, button, [role="tab"]) { transition: none; }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .top, .bottom-nav { background: var(--bg); backdrop-filter: none; }
+}
+@media (forced-colors: active) {
+  :is(.primary-nav, .bottom-nav, .toolbar, .account-panel, .profile-nav, .discovery-nav, .category-links, .admin-tabs) :is([aria-current="page"], [aria-selected="true"], [aria-expanded="true"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+}
+
+@media (forced-colors: active) {
+  :is(.primary-nav, .bottom-nav, .toolbar, .account-panel, .profile-nav, .discovery-nav, .category-links, .admin-tabs) :is(a, button, [role="tab"]):focus-visible {
+    outline: 2px dashed CanvasText;
+    outline-offset: -2px;
+  }
+  :is(.primary-nav, .bottom-nav, .toolbar, .account-panel, .profile-nav, .discovery-nav, .category-links, .admin-tabs) :is([aria-current="page"], [aria-selected="true"]):focus-visible {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+}

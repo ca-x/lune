@@ -62,6 +62,26 @@ def verify(browser, binary, lang, matched):
                 page.wait_for_function('document.querySelector("video").currentTime >= 4.9')
             else:
                 check(video.evaluate('v => v.currentTime < 1'), 'unknown episode inherited another episode’s time')
+
+            # The same title and year from both fixture sources form one default-library card.
+            page.goto('/')
+            picker = page.get_by_role('combobox', name='影视源' if zh else 'Video source')
+            expect(picker).to_have_value('')
+            card = page.locator('a.film-card').filter(has=page.get_by_text('Lunar Orbit', exact=True))
+            expect(card).to_have_count(1)
+            expect(card).to_contain_text('2 个片源' if zh else '2 sources')
+            target = urlsplit(card.get_attribute('href'))
+            check(target.path == '/play' and parse_qs(target.query) == {'title': ['Lunar Orbit'], 'year': ['2026']},
+                  'aggregate card must resolve by title and year')
+            card.click()
+            expect(page.get_by_role('heading', name='Lunar Orbit', exact=True)).to_be_visible()
+            page.wait_for_function('''() => { const v = document.querySelector('video');
+                return v && !v.paused && v.currentTime > 0.25 && v.getVideoPlaybackQuality().totalVideoFrames > 2;
+            }''')
+            page.wait_for_url(lambda url: {'source', 'id'} <= parse_qs(urlsplit(url).query).keys())
+            selected = parse_qs(urlsplit(page.url).query)
+            check(selected['source'][0] in cfg['api_site'] and selected['id'] == ['91'] and
+                  selected['title'] == ['Lunar Orbit'] and selected['year'] == ['2026'], 'wrong resolved aggregate source')
         finally:
             context.close()
 
@@ -75,4 +95,4 @@ if __name__ == '__main__':
             verify(browser, args.binary, 'zh-CN', False)
         finally:
             browser.close()
-    print('PASS  Source switch, preserved pause and position, reordered and unmatched episodes, dialog focus, 320px mobile')
+    print('PASS  Source switch, pause and position, episode matching, dialog focus, 320px mobile and aggregate playback')
