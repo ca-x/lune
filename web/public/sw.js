@@ -1,5 +1,6 @@
 /* Only anonymously fetchable build output belongs in Cache Storage. */
-const SHELL = 'lune-pwa-shell-v1';
+const SHELL = 'lune-pwa-shell-v2';
+const PREVIOUS_SHELL = 'lune-pwa-shell-v1';
 const ASSETS = 'lune-pwa-assets-v1';
 const INSTALL = 'lune-pwa-install-v1';
 const INDEX = '/index.html';
@@ -42,7 +43,7 @@ function refreshShell() {
 }
 async function installShell() {
   const shell = await caches.open(SHELL);
-  const response = await anonymous(INDEX, 'no-cache');
+  const response = await anonymous(INDEX, 'no-store');
   if (!publicResponse(response, INDEX, /^text\/html$/)) throw Error('Public shell unavailable');
   const html = await response.clone().text();
   if (!html.includes('id="lune-offline"')) throw Error('Expected Lune shell');
@@ -59,8 +60,21 @@ async function installShell() {
   }
   // Publish HTML only after all its startup assets exist. Keep the prior entry for open tabs.
   if (previousHtml !== html) {
+    let priorCore = corePaths(previousHtml || '');
+    if (!previous) {
+      // An earlier worker can still finish writing v1 while this worker installs.
+      // Import its immutable entry assets only, so it cannot roll back our HTML.
+      const legacy = await caches.match(INDEX, { cacheName: PREVIOUS_SHELL });
+      if (legacy) {
+        priorCore = corePaths(await legacy.text());
+        for (const path of priorCore.filter(path => !core.includes(path))) {
+          const asset = await caches.match(path, { cacheName: PREVIOUS_SHELL });
+          if (asset && publicResponse(asset, path, mimeFor(path))) await shell.put(path, asset);
+        }
+      }
+    }
     await shell.put(INDEX, response);
-    const keep = new Set([INDEX, ...core, ...corePaths(previousHtml || '')]);
+    const keep = new Set([INDEX, ...core, ...priorCore]);
     for (const request of await shell.keys()) {
       if (!keep.has(new URL(request.url).pathname)) await shell.delete(request);
     }
@@ -99,7 +113,7 @@ self.addEventListener('install', event => {
   event.waitUntil(Promise.all([refreshShell(), installManifests()]).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(self.clients.claim().then(() => caches.delete(PREVIOUS_SHELL)));
 });
 self.addEventListener('message', event => {
   if (event.origin !== self.location.origin || event.data?.type !== 'warm' || !Array.isArray(event.data.paths)) return;
