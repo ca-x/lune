@@ -2,8 +2,8 @@
 
 mod admin;
 mod backup;
-pub(crate) mod remote_backup;
 mod credentials;
+pub(crate) mod remote_backup;
 pub(crate) use credentials::{lock_live_session, require_live_session};
 mod federation;
 mod home_douban;

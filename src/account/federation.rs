@@ -54,7 +54,10 @@ fn router(site: Option<String>, http: oidc::Transport) -> Router<AppState> {
     };
     Router::new()
         .route("/api/auth/providers", get(list))
-        .route("/api/auth/oidc/diagnostics", get(diagnostics::deployment).post(diagnostics::probe))
+        .route(
+            "/api/auth/oidc/diagnostics",
+            get(diagnostics::deployment).post(diagnostics::probe),
+        )
         .route("/api/auth/oidc/bindings", get(bindings::list))
         .route("/api/auth/oidc/bind", post(bindings::start))
         .route("/api/auth/oidc/unbind", post(bindings::remove))
