@@ -37,8 +37,9 @@ POSTER = {'douban': 'https://img9.doubanio.com/view/photo/public/p817.jpg',
 BUILTINS = {'qbittorrent': 'tool', 'nas-library': 'playback', 'magnet-player': 'playback',
             'resource-search': 'tool', 'remote-backup': 'tool', 'douban-catalog': 'metadata',
             'douban-data': 'metadata', 'douban-image': 'metadata', 'bangumi-data': 'metadata',
-            'bangumi-image': 'metadata', 'smart-source': 'tool', 'bing-wallpaper': 'appearance'}
-DEFAULT_OFF = {'nas-library', 'magnet-player', 'bing-wallpaper'}
+            'bangumi-image': 'metadata', 'smart-source': 'tool', 'watch-together': 'tool',
+            'bing-wallpaper': 'appearance'}
+DEFAULT_OFF = {'nas-library', 'magnet-player', 'watch-together', 'bing-wallpaper'}
 LABELS = {'cms:slow': '南站 Archive', 'cms:fast': 'North·观测台', 'iptv:fast': '海岸 Coast',
           'iptv:slow': '南站 Live', 'emby:fast': '家庭 Cinema'}
 VIEWER = 'plugin_viewer'
@@ -223,6 +224,13 @@ def registry_checks(app, member):
     toggle(member, app.owner, 'cms:fast', False, 409)
     for key in ('cms:missing', 'cms:parked'):
         toggle(app.client, app.owner, key, True, 404)
+    rooms = '/api/watch-room/rooms'
+    member.open(rooms, status=503).close()
+    toggle(member, VIEWER, 'watch-together', True)
+    check(member.json(rooms) == [], 'enabled watch-together should expose an empty room list')
+    app.client.open(rooms, status=503).close()
+    toggle(member, VIEWER, 'watch-together', False)
+    member.open(rooms, status=503).close()
     print('PASS authenticated registry, expectedUser, kinds, configured names and ordering', flush=True)
 
 

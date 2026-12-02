@@ -346,7 +346,7 @@ def mobile(page, app, upstream):
     page.get_by_role('link', name=re.compile(TITLE)).wait_for()
     nav.get_by_role('link', name='直播').click()
     page.get_by_role('heading', name='电视直播').wait_for()
-    page.get_by_role('button', name=re.compile('Lune One')).click()
+    page.get_by_role('button', name='Lune One Local', exact=True).click()
     page.get_by_role('heading', name='Lune One').wait_for()
     play(page, 'Mobile HLS via M3U channel', mobile=True)
     check(all(upstream.media_requested[ext].is_set() for ext in ('.m3u8', '.ts')),
