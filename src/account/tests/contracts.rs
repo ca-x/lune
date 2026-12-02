@@ -7,6 +7,7 @@ use axum::{
 use tower::ServiceExt;
 
 const PHRASE: &str = "snapshot fixture";
+const EMBY_FIXTURE_KEY: &str = "emby-fixture-token";
 
 async fn call(
     app: &Router,
@@ -80,7 +81,16 @@ async fn contract(uri: &str) {
         .exec(&state.db)
         .await
         .unwrap();
-    let config = json!({"SiteConfig":{"TMDBApiKey":"private-fixture-key"},"UserConfig":{"Users":[{"username":"alice","enabledApis":["library"]}]},"api_site":{"library":{"api":"https://family.example/"},"extra":{"api":"https://other.example/"}},"tvbox":{"enabled":true,"device_token":"test-only-device-token-with-over-32-bytes","public_url":"https://fixture.example"}});
+    let config = json!({
+        "SiteConfig":{"TMDBApiKey":"private-fixture-key"},
+        "UserConfig":{"Users":[{"username":"alice","enabledApis":["library"]}]},
+        "api_site":{"library":{"api":"https://family.example/"},"extra":{"api":"https://other.example/"}},
+        "emby":{"sources":[
+            {"id":"library","name":"Archive","url":"http://127.0.0.1:9/","user_id":"fixture","api_key":EMBY_FIXTURE_KEY,"is_adult":true},
+            {"id":"family","name":"Family","url":"http://127.0.0.1:9/","user_id":"fixture","api_key":EMBY_FIXTURE_KEY}
+        ]},
+        "tvbox":{"enabled":true,"device_token":"test-only-device-token-with-over-32-bytes","public_url":"https://fixture.example"}
+    });
     storage::save_config(&state.db, &config).await.unwrap();
     let app = crate::app(state.clone());
     let db = &state.db;
@@ -232,6 +242,7 @@ async fn contract(uri: &str) {
     add(json!({"timestamp":700,"movieKey":"all","watchTime":40,"isRecalculation":true})).await;
     add(delta).await;
     assert_eq!(get(&app, stats, &alice).await["totalWatchTime"], 40.0);
+    let allowed_emby = playback_rules(&app, &owner, &staff, &alice, &bob).await;
     let backup = call(
         &app,
         Method::POST,
@@ -287,6 +298,94 @@ async fn contract(uri: &str) {
     assert!(restored.get("after+backup").is_none());
     assert!(restored.get("during+restore").is_none());
     assert_eq!(restored["home+1"]["save_time"], 202);
+    assert_eq!(
+        get(&app, "/api/emby/sources", &fresh_cookie).await,
+        allowed_emby
+    );
+}
+
+async fn playback_rules(app: &Router, owner: &str, staff: &str, alice: &str, bob: &str) -> Value {
+    use axum::http::StatusCode as S;
+    let catalog = "/api/admin/playback-sources";
+    let users = "/api/admin/user";
+    call(app, Method::GET, catalog, alice, Value::Null, S::FORBIDDEN).await;
+    let sources = get(app, catalog, staff).await;
+    assert_eq!(
+        sources["emby"][0],
+        json!({"key":"library","name":"Archive","disabled":false,"adult":true})
+    );
+    assert!(!sources.to_string().contains(EMBY_FIXTURE_KEY));
+    assert!(!sources.to_string().contains("127.0.0.1"));
+    let family = json!([{"id":"family","name":"Family"}]);
+    assert_eq!(get(app, "/api/emby/sources", alice).await, family);
+    let directory = get(app, users, owner).await;
+    let target = directory["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["username"] == "alice")
+        .unwrap();
+    let body = |actor, key, adult| {
+        json!({
+            "action":"updateUserApis","expectedUser":actor,"targetUsername":"alice",
+            "expectedRulesRevision":target["sourceRulesRevision"],"enabledApis":["library"],
+            "enabledEmbySources":[key],"showAdultContent":adult
+        })
+    };
+    call(
+        app,
+        Method::POST,
+        users,
+        staff,
+        body("owner", "library", true),
+        S::CONFLICT,
+    )
+    .await;
+    call(
+        app,
+        Method::POST,
+        users,
+        staff,
+        json!({"action":"updateUserApis","targetUsername":"owner"}),
+        S::FORBIDDEN,
+    )
+    .await;
+    let save = |cookie: &str, payload: Value| {
+        app.clone().oneshot(
+            Request::post(users)
+                .header("Cookie", cookie)
+                .header("Content-Type", "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+    };
+    let (owner_write, staff_write) = tokio::join!(
+        save(owner, body("owner", "library", true)),
+        save(staff, body("staff", "family", false)),
+    );
+    let owner_status = owner_write.unwrap().status();
+    let staff_status = staff_write.unwrap().status();
+    let (allowed, denied) = match (owner_status, staff_status) {
+        (S::OK, S::PRECONDITION_FAILED) => (json!([{"id":"library","name":"Archive"}]), "family"),
+        (S::PRECONDITION_FAILED, S::OK) => (family.clone(), "library"),
+        pair => panic!("expected exactly one rules write to commit: {pair:?}"),
+    };
+    assert_eq!(get(app, "/api/emby/sources", alice).await, allowed);
+    assert_eq!(get(app, "/api/emby/sources", bob).await, family);
+    assert_eq!(
+        get(app, "/api/tvbox/status", alice).await["sites"],
+        json!([{"id":"library","name":"library"}])
+    );
+    call(
+        app,
+        Method::GET,
+        &format!("/api/emby/{denied}/items/sample/stream"),
+        alice,
+        Value::Null,
+        S::FORBIDDEN,
+    )
+    .await;
+    allowed
 }
 
 async fn versioned_deletes(app: &Router, user: &str) {

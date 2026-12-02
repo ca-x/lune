@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { TabPanel } from "react-aria-components";
@@ -17,7 +18,7 @@ import Backup from "./Backup";
 import AdminEmby, { withEmbyTokens } from "./AdminEmby";
 import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
 import OidcDiagnostics from "./OidcDiagnostics";
-import { Activity, Archive, Check, Clapperboard, Compass, Plus, Radio, Save, Settings2, ShieldCheck, Trash2, TvMinimalPlay, UsersRound } from "lucide-react";
+import { Archive, Check, Clapperboard, Compass, Info, List, Plus, Radio, Save, Settings2, ShieldCheck, Trash2, TvMinimalPlay, UsersRound } from "lucide-react";
 import {
   ApiError,
   api,
@@ -27,8 +28,9 @@ import {
   query,
   useApi,
   type Session,
+  type Site,
 } from "./api";
-import { Button, Problem, TextInput, Waiting } from "./ui";
+import { Button, Empty, Problem, TextInput, Waiting } from "./ui";
 import { useLang, useText, type Lang } from "./preferences";
 import { localizedSiteName } from "./messages";
 import IdentityDialog from "./IdentityDialog";
@@ -336,16 +338,29 @@ function SiteSettings({
     </section>
   );
 }
-function SourceSetup({ config, edit }: { config?: Config; edit: (value: Config) => void }) {
+function SourceSetup({ config, edit, mode, saved }: {
+  config?: Config;
+  edit: (value: Config) => void;
+  mode: "add" | "manage";
+  saved: boolean;
+}) {
   const t = useText();
+  const adding = mode === "add";
   const [selected, select] = useState("");
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
+  useEffect(() => {
+    if (saved) setFeedback("");
+  }, [saved]);
   const stored = config?.SourceConfig;
-  const sources: Record<string, Config> = Array.isArray(stored)
-    ? Object.fromEntries(stored.filter((row) => typeof row?.key === "string").map((row) => [row.key, row]))
-    : (config?.api_site as Record<string, Config> | undefined) ?? {};
-  const source = Object.hasOwn(sources, selected) ? sources[selected] : undefined;
+  const sources: Record<string, Config> = Object.create(null);
+  if (Array.isArray(stored)) {
+    for (const row of stored) {
+      if (typeof row?.key === "string" && !Object.hasOwn(sources, row.key)) sources[row.key] = row;
+    }
+  } else Object.assign(sources, config?.api_site);
+  const entries = Object.entries(sources);
+  const source = adding ? undefined : sources[selected];
   const value = (key: string) => typeof source?.[key] === "string" ? String(source[key]) : "";
   function apply(sources: Record<string, Config>) {
     if (!config) return;
@@ -356,22 +371,23 @@ function SourceSetup({ config, edit }: { config?: Config; edit: (value: Config) 
     setFeedback(t("已更新草稿。保存配置后生效。", "Draft updated. Save the configuration to apply it."));
   }
   return (
-    <details>
-      <summary>{t("管理影视源", "Manage video sources")}</summary>
-      <label>
-        {t("影视源", "Video source")}
-        <select value={source ? selected : ""} onChange={(e) => {
-          select(e.target.value);
-          setError("");
-          setFeedback("");
-        }}>
-          <option value="">{t("添加影视源", "Add a video source")}</option>
-          {Object.entries(sources).map(([key, row]) => (
-            <option key={key} value={key}>{String(row?.name || key)}{row?.is_adult === true ? " · 18+" : ""}</option>
-          ))}
-        </select>
-      </label>
-      <form className="source-form" key={selected} onSubmit={(e) => {
+    <>
+      {!adding && (entries.length ? (
+        <label className="source-editor-select">
+          {t("选择 CMS 播放源", "Select a CMS source")}
+          <select value={source ? selected : ""} onChange={(e) => {
+            select(e.target.value);
+            setError("");
+            setFeedback("");
+          }}>
+            <option value="">{t("请选择", "Select…")}</option>
+            {entries.map(([key, row]) => (
+              <option key={key} value={key}>{String(row?.name || key)}{row?.is_adult === true ? " · 18+" : ""}</option>
+            ))}
+          </select>
+        </label>
+      ) : <Empty title={t("暂无站点 CMS 播放源", "No site CMS sources configured")} />)}
+      {(adding || source) && <form className="source-form cms-source-form" key={selected} onSubmit={(e) => {
         e.preventDefault();
         const form = e.currentTarget;
         const data = new FormData(form);
@@ -383,11 +399,11 @@ function SourceSetup({ config, edit }: { config?: Config; edit: (value: Config) 
           return;
         }
         if (!source && Object.hasOwn(sources, key)) {
-          setError(t("标识已存在。请选择这个影视源进行编辑。", "That key already exists. Select the source to edit it."));
+          setError(t("标识已存在。可在列表中编辑这个源。", "That key already exists. Edit the source from the list."));
           return;
         }
         apply({ ...sources, [key]: { ...source, name, api: address, is_adult: data.has("adult"), disabled: data.has("disabled") } });
-        select(key);
+        if (adding) form.reset();
       }}>
         <label>
           {t("标识", "Source key")}
@@ -397,13 +413,13 @@ function SourceSetup({ config, edit }: { config?: Config; edit: (value: Config) 
           {t("显示名称", "Display name")}
           <TextInput name="name" required defaultValue={value("name") || selected} />
         </label>
-        <label>
+        <label className="cms-source-address">
           {t("苹果 CMS 接口", "Apple CMS URL")}
           <TextInput type="url" name="url" required defaultValue={value("api")} />
         </label>
         <label className="check-label">
           <input type="checkbox" name="adult" defaultChecked={source?.is_adult === true} />
-          {t("标记为成人片源", "Mark as an adult source")}
+          {t("标记为成人内容（18+）", "Mark as adult content (18+)")}
         </label>
         <label className="check-label">
           <input type="checkbox" name="disabled" defaultChecked={source?.disabled === true} />
@@ -421,10 +437,10 @@ function SourceSetup({ config, edit }: { config?: Config; edit: (value: Config) 
             select("");
           }}>{t("从草稿移除", "Remove from draft")}</Button>}
         </div>
-      </form>
+      </form>}
       {error && <Problem>{error}</Problem>}
       {feedback && <p role="status">{feedback}</p>}
-    </details>
+    </>
   );
 }
 type AccountDialog =
@@ -816,6 +832,55 @@ function Accounts() {
     </div>
   );
 }
+function SiteAbout() {
+  const t = useText();
+  const site = useApi<Site>("/api/server-config");
+  return (
+    <section className="identity-block">
+      <h2>{t("当前版本", "Current version")}</h2>
+      {site.data?.Version ? (
+        <code>{site.data.Version}</code>
+      ) : site.isPending ? (
+        <Waiting />
+      ) : (
+        <Problem retry={site.refetch}>
+          {t("无法读取版本信息。", "Could not read the version.")}
+        </Problem>
+      )}
+    </section>
+  );
+}
+
+function SourceManagementTabs({ label, list, add }: {
+  label: string;
+  list: ReactNode;
+  add?: ReactNode;
+}) {
+  const t = useText();
+  if (!add) return <div className="source-list-panel">{list}</div>;
+  return (
+    <SettingsTabs compact label={label} defaultSelectedKey="list" items={[
+      { id: "list", label: t("列表", "List"), icon: List },
+      { id: "add", label: t("添加配置", "Add sources"), icon: Plus },
+    ]}>
+      <TabPanel id="list" className="source-list-panel" shouldForceMount>{list}</TabPanel>
+      <TabPanel id="add" shouldForceMount>{add}</TabPanel>
+    </SettingsTabs>
+  );
+}
+
+function SourceListDisclosure({ label, children }: { label: string; children: ReactNode }) {
+  const [opened, setOpened] = useState(false);
+  return (
+    <details className="source-list-disclosure" onToggle={(event) => {
+      if (event.currentTarget.open) setOpened(true);
+    }}>
+      <summary>{label}</summary>
+      {opened && <div className="source-list-disclosure-content">{children}</div>}
+    </details>
+  );
+}
+
 export default function Admin() {
   const [params] = useSearchParams();
   const t = useText(),
@@ -901,9 +966,10 @@ export default function Admin() {
       setSaved(true);
       await client.invalidateQueries({
         predicate: (q) =>
-          (q.queryKey[0] === "integrations" && q.queryKey[1] === "/api/tvbox/status") ||
+          (q.queryKey[0] === "integrations" && (q.queryKey[1] === "/api/tvbox/status" ||
+            (typeof q.queryKey[1] === "string" && q.queryKey[1].startsWith("/api/emby/")))) ||
           (typeof q.queryKey[0] === "string" &&
-          /^\/api\/(server-config|sources|source-browser|live|detail|plugins|discovery\/providers|netdisk)/.test(
+          /^\/api\/(admin\/playback-sources|server-config|sources|source-browser|live|detail|plugins|discovery\/providers|netdisk)/.test(
             q.queryKey[0],
           )),
       });
@@ -978,8 +1044,20 @@ export default function Admin() {
       { id: "discovery", label: t("发现服务", "Discovery services"), icon: Compass },
       { id: "backup", label: t("备份与恢复", "Backups"), icon: Archive },
     ] : []),
+    { id: "about", label: t("关于", "About"), icon: Info },
   ];
   const section = items.find(({ id }) => id === params.get("section"))?.id ?? items[0].id;
+  const sourceDraft = readDraft(draft);
+  function sourceEditor(children: ReactNode) {
+    if (config.isError) return <Problem retry={config.refetch}>{message(config.error)}</Problem>;
+    if (config.isPending || !draft) return <Waiting />;
+    return (
+      <section className="admin-section identity-config">
+        {children}
+        <form onSubmit={save}>{configFeedback}</form>
+      </section>
+    );
+  }
   return (
     <div className="identity-admin">
       <header className="page-intro">
@@ -992,57 +1070,63 @@ export default function Admin() {
         items={items}
       >
         <TabPanel id="sources">
-          <SettingsTabs compact label={t("播放源分区", "Playback source sections")} defaultSelectedKey="source-config" items={[
-            { id: "source-config", label: t("配置", "Configuration"), icon: Settings2 },
-            { id: "source-checks", label: t("检查", "Checks"), icon: Activity },
-          ]}>
-            <TabPanel id="source-config" className="playback-source-config">
+          <SourceManagementTabs
+            label={t("播放源分区", "Playback source sections")}
+            list={<>
+              <div className="source-list-tools">
+                <SourceListDisclosure label={t("为用户分配播放源", "Assign sources to a user")}>
+                  <Suspense fallback={<Waiting />}>
+                    <Permissions sourcesOnly />
+                  </Suspense>
+                </SourceListDisclosure>
+                {owner && (
+                  <SourceListDisclosure label={t("编辑播放源与成人标记", "Edit sources and adult labels")}>
+                    {sourceEditor(
+                      <div className="identity-block config-tools">
+                        <SourceSetup config={sourceDraft} edit={editDraft} mode="manage" saved={saved} />
+                        <AdminEmby config={sourceDraft} edit={editDraft} secrets={embyTokens.current} mode="manage" saved={saved} />
+                      </div>,
+                    )}
+                  </SourceListDisclosure>
+                )}
+                <SourceListDisclosure label={t("检查播放源", "Check playback sources")}>
+                  <Suspense fallback={<Waiting />}>
+                    <SourceDiagnostics />
+                  </Suspense>
+                </SourceListDisclosure>
+              </div>
               <SourcePreferences />
-              {owner && (
-                config.isPending ? <Waiting /> : config.isError ? (
-                  <Problem retry={config.refetch}>{message(config.error)}</Problem>
-                ) : (
-                  <section className="admin-section identity-config">
-                    <section className="identity-block config-tools">
-                      <h2>{t("站点播放源配置", "Site playback source setup")}</h2>
-                      <SourceSetup config={readDraft(draft)} edit={editDraft} />
-                      <AdminEmby
-                        config={readDraft(draft)}
-                        edit={editDraft}
-                        secrets={embyTokens.current}
-                      />
-                      <Subscription draft={draft} edit={editDraft} />
-                    </section>
-                    <form onSubmit={save}>{configFeedback}</form>
-                  </section>
-                )
-              )}
-            </TabPanel>
-            <TabPanel id="source-checks">
-              <Suspense fallback={<Waiting />}>
-                <SourceDiagnostics />
-              </Suspense>
-            </TabPanel>
-          </SettingsTabs>
+            </>}
+            add={owner && sourceEditor(
+              <section className="identity-block config-tools">
+                <h2>{t("站点播放源配置", "Site playback source setup")}</h2>
+                <SourceSetup config={sourceDraft} edit={editDraft} mode="add" saved={saved} />
+                <AdminEmby config={sourceDraft} edit={editDraft} secrets={embyTokens.current} mode="add" saved={saved} />
+                <Subscription draft={draft} edit={editDraft} />
+              </section>,
+            )}
+          />
         </TabPanel>
         <TabPanel id="live">
-          <SettingsTabs compact label={t("直播源分区", "Live TV source sections")} defaultSelectedKey="live-config" items={[
-            { id: "live-config", label: t("配置", "Configuration"), icon: Settings2 },
-            { id: "live-checks", label: t("检查", "Checks"), icon: Activity },
-          ]}>
-            <TabPanel id="live-config" className="playback-source-config">
+          <SourceManagementTabs
+            label={t("直播源分区", "Live TV source sections")}
+            list={<>
+              <div className="source-list-tools">
+                {owner && (
+                  <SourceListDisclosure label={t("管理站点直播源", "Manage site live TV sources")}>
+                    {sourceEditor(<LiveSourceSetup mode="manage" config={sourceDraft} edit={editDraft} saved={saved} />)}
+                  </SourceListDisclosure>
+                )}
+                <SourceListDisclosure label={t("检查直播源", "Check live TV sources")}>
+                  <LiveSourceChecks />
+                </SourceListDisclosure>
+              </div>
               <SourcePreferences kind="iptv" />
-              {owner && (config.isPending ? <Waiting /> : config.isError ? (
-                <Problem retry={config.refetch}>{message(config.error)}</Problem>
-              ) : (
-                <section className="admin-section identity-config">
-                  <LiveSourceSetup config={readDraft(draft)} edit={editDraft} saved={saved} />
-                  <form onSubmit={save}>{configFeedback}</form>
-                </section>
-              ))}
-            </TabPanel>
-            <TabPanel id="live-checks"><LiveSourceChecks /></TabPanel>
-          </SettingsTabs>
+            </>}
+            add={owner && sourceEditor(
+              <LiveSourceSetup mode="add" config={sourceDraft} edit={editDraft} saved={saved} />,
+            )}
+          />
         </TabPanel>
         <TabPanel id="users">
           <Accounts />
@@ -1098,6 +1182,9 @@ export default function Admin() {
             </section>
           )}
         </TabPanel>}
+        <TabPanel id="about">
+          <SiteAbout />
+        </TabPanel>
       </SettingsTabs>
     </div>
   );

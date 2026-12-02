@@ -29,10 +29,12 @@ function savedUrl(value?: string) {
 }
 
 export function LiveSourceSetup({
+  mode,
   config,
   edit,
   saved,
 }: {
+  mode: "add" | "manage";
   config?: Config;
   edit: (value: Config) => void;
   saved: boolean;
@@ -136,7 +138,7 @@ export function LiveSourceSetup({
   }
   return (
     <section className="identity-block config-tools">
-      <h2>{t("站点直播源配置", "Site live TV source setup")}</h2>
+      {mode === "add" && <h2>{t("添加站点直播源", "Add site live TV sources")}</h2>}
       {!config ? (
         <Problem>
           {t(
@@ -146,8 +148,8 @@ export function LiveSourceSetup({
         </Problem>
       ) : (
         <>
-          <form
-            className="source-form"
+          {mode === "add" && <form
+            className="source-form live-source-add"
             onSubmit={(event) => {
               event.preventDefault();
               add();
@@ -168,8 +170,8 @@ export function LiveSourceSetup({
             <Button type="submit" className="secondary" disabled={!urls.trim()}>
               {t("添加到草稿", "Add to draft")}
             </Button>
-          </form>
-          <ul className="live-source-config-list">
+          </form>}
+          {mode === "manage" && (Object.keys(sources).length ? <ul className="live-source-config-list">
             {Object.entries(sources).map(([key, row]) => (
               <li key={key}>
                 <details>
@@ -265,9 +267,9 @@ export function LiveSourceSetup({
                 </details>
               </li>
             ))}
-          </ul>
+          </ul> : <Empty title={t("暂无站点直播源", "No site live TV sources configured")} />)}
           {error && <Problem>{error}</Problem>}
-          <p role="status">{status}</p>
+          {status && <p role="status">{status}</p>}
         </>
       )}
     </section>

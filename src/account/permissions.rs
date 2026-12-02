@@ -3,9 +3,10 @@ use crate::{
     AppState, Error,
     storage::{self, entities::viewer},
 };
-use axum::Json;
+use axum::{Json, http::StatusCode};
 use sea_orm::{DatabaseTransaction, EntityTrait, TransactionTrait};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 fn array<'a>(config: &'a mut Value, key: &str) -> Result<&'a mut Vec<Value>, Error> {
     if config["UserConfig"][key].is_null() {
@@ -46,6 +47,34 @@ fn optional_names(input: &Value) -> Result<Vec<String>, Error> {
         names(input)
     }
 }
+
+fn source_keys(input: &Value) -> Result<Value, Error> {
+    let mut keys = optional_names(input)?;
+    keys.sort_unstable();
+    keys.dedup();
+    Ok(json!(keys))
+}
+
+pub(super) fn source_rules_revision(account: &viewer::Model, row: &Value) -> String {
+    let snapshot = json!([
+        account.username,
+        account.created,
+        account.admin,
+        account.banned,
+        row["enabledApis"],
+        row["enabledEmbySources"],
+        row["showAdultContent"],
+        row["tags"],
+    ]);
+    format!("{:x}", Sha256::digest(snapshot.to_string().as_bytes()))
+}
+
+fn stale_rules() -> Error {
+    Error(
+        StatusCode::PRECONDITION_FAILED,
+        "Source rules changed".into(),
+    )
+}
 pub(super) async fn new_viewer(
     tx: &DatabaseTransaction,
     name: &str,
@@ -78,6 +107,23 @@ pub(super) async fn update(
     opts: Value,
 ) -> Reply {
     let tx = s.db.begin().await?;
+    let expected = opts.get("expectedRulesRevision");
+    if action == "updateUserApis" {
+        // Account deletion already locks the viewer before the configuration row.
+        let mut viewers = [operator.username.as_str(), target];
+        viewers.sort_unstable();
+        storage::lock_viewer(&tx, viewers[0]).await?;
+        if viewers[0] != viewers[1] {
+            storage::lock_viewer(&tx, viewers[1]).await?;
+        }
+        if !viewer::Entity::find_by_id(&operator.username)
+            .one(&tx)
+            .await?
+            .is_some_and(|v| !v.banned && (v.admin || v.username == s.owner))
+        {
+            return Err(Error::forbidden());
+        }
+    }
     let mut cfg = storage::locked_config(&tx).await?;
     if action == "userGroup" {
         if operator.username != s.owner {
@@ -94,13 +140,24 @@ pub(super) async fn update(
             let account = viewer::Entity::find_by_id(&name)
                 .one(&tx)
                 .await?
-                .ok_or_else(|| Error::bad("用户不存在"))?;
+                .ok_or_else(|| match expected {
+                    Some(_) => stale_rules(),
+                    None => Error::bad("用户不存在"),
+                })?;
             if operator.username != s.owner && (name == s.owner || account.admin) {
                 return Err(Error::forbidden());
             }
             let p = record(&mut cfg, &name)?;
             if action == "updateUserApis" {
-                p["enabledApis"] = json!(optional_names(&opts["enabledApis"])?);
+                if let Some(expected) = expected
+                    && expected.as_str() != Some(source_rules_revision(&account, p).as_str())
+                {
+                    return Err(stale_rules());
+                }
+                p["enabledApis"] = source_keys(&opts["enabledApis"])?;
+                if let Some(keys) = opts.get("enabledEmbySources") {
+                    p["enabledEmbySources"] = source_keys(keys)?;
+                }
                 if let Some(adult) = opts.get("showAdultContent") {
                     if adult.is_null() {
                         if let Some(fields) = p.as_object_mut() {
@@ -128,7 +185,17 @@ fn edit_group(cfg: &mut Value, opts: &Value) -> Result<(), Error> {
         .ok_or_else(|| Error::bad("无效用户组名称"))?;
     let tags = array(cfg, "Tags")?;
     let existing = tags.iter().position(|g| g["name"] == name);
-    let mut data = json!({"name":name,"enabledApis":optional_names(&opts["enabledApis"])?});
+    if let Some(expected) = opts.get("expectedGroup")
+        && existing.map(|i| &tags[i]) != Some(expected)
+    {
+        return Err(stale_rules());
+    }
+    let mut data = json!({"name":name,"enabledApis":source_keys(&opts["enabledApis"])?});
+    if let Some(keys) = opts.get("enabledEmbySources") {
+        data["enabledEmbySources"] = source_keys(keys)?;
+    } else if let Some(keys) = existing.and_then(|i| tags[i].get("enabledEmbySources")) {
+        data["enabledEmbySources"] = keys.clone();
+    }
     match opts.get("showAdultContent") {
         Some(Value::Null) => (),
         Some(value) if value.is_boolean() => data["showAdultContent"] = value.clone(),

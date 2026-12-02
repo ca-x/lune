@@ -18,23 +18,31 @@ import { Button, Problem, TextInput, Waiting } from "./ui";
 const USERS = "/api/admin/user";
 const CONFIG = "/api/admin/config_file";
 const SITE = "/api/server-config";
-const SOURCES = "/api/source-test/sources";
+const SOURCES = "/api/admin/playback-sources";
 
-type Rules = { enabledApis?: string[]; showAdultContent?: boolean };
+type Rules = {
+  enabledApis?: string[];
+  enabledEmbySources?: string[];
+  showAdultContent?: boolean;
+};
 type Group = Rules & { name: string };
 type Member = Rules & {
   username: string;
   role: string;
   banned: boolean;
   tags?: string[];
+  sourceRulesRevision: string;
 };
 type Directory = { users: Member[]; tags: Group[] };
 type Option = {
   key: string;
   name: string;
   disabled?: boolean;
+  adult?: boolean;
   detail?: string;
 };
+type Sources = { cms: Option[]; emby: Option[] };
+type SourceKeys = { cms: string[]; emby: string[] };
 type Config = {
   UserConfig?: Record<string, unknown>;
   SiteConfig?: { DefaultUserTags?: string[] };
@@ -67,8 +75,12 @@ function same(a?: string[], b?: string[]) {
 function sameRules(a: Rules, b: Rules) {
   return (
     a.showAdultContent === b.showAdultContent &&
-    same(a.enabledApis, b.enabledApis)
+    same(a.enabledApis, b.enabledApis) &&
+    same(a.enabledEmbySources, b.enabledEmbySources)
   );
+}
+function sourceKeys(rules?: Rules): SourceKeys {
+  return { cms: rules?.enabledApis ?? [], emby: rules?.enabledEmbySources ?? [] };
 }
 function changed(t: T) {
   return Error(
@@ -176,11 +188,11 @@ function Choices({
         onChange={onChange}
       >
         <Label>{label}</Label>
-        {visible.map(({ key, name, disabled, detail }) => (
+        {visible.map(({ key, name, disabled, adult, detail }) => (
           <Choice
             key={key}
             value={key}
-            detail={detail}
+            detail={adult ? t("成人内容 · 18+", "Adult content · 18+") : detail}
             label={`${name === key ? key : `${name} · ${key}`}${disabled ? t("（已停用）", " (disabled)") : ""}`}
           />
         ))}
@@ -214,35 +226,20 @@ function RuleFields({
   setAdult,
   group,
 }: {
-  sources: Option[];
-  keys: string[];
-  saved?: string[];
-  setKeys: (v: string[]) => void;
+  sources: Sources;
+  keys: SourceKeys;
+  saved: SourceKeys;
+  setKeys: (v: SourceKeys) => void;
   adult: Adult;
   setAdult: (v: Adult) => void;
   group?: boolean;
 }) {
   const t = useText();
+  const hint = group
+    ? t("成员继承各组该类别所选源的并集。各组均留空时，此类别不设组限制。", "Members inherit the combined selections for this category. An empty selection adds no restriction.")
+    : t("勾选后只开放该类别的所选源。清空勾选可恢复继承。", "Select the sources available in this category. Clear the selection to inherit group access.");
   return (
     <>
-      <Choices
-        label={t("点播来源", "Video sources")}
-        options={sources}
-        selected={keys}
-        saved={saved}
-        onChange={setKeys}
-        hint={
-          group
-            ? t(
-                "成员可访问其各组所选来源的并集。各组均为空时，所有符合内容规则的启用源都可见。",
-                "Members inherit the combined source lists of their groups. If all lists are empty, every enabled source allowed by content rules is available.",
-              )
-            : t(
-                "选择来源会覆盖用户组的来源列表。留空则继承用户组；没有组限制时可访问所有符合内容规则的启用源。",
-                "Selected sources override group lists. An empty selection inherits group access. Without a group restriction, all enabled sources allowed by content rules are available.",
-              )
-        }
-      />
       <label>
         {t("成人内容", "Adult content")}
         <select
@@ -258,7 +255,19 @@ function RuleFields({
           <option value="allow">{t("允许", "Allow")}</option>
         </select>
       </label>
-
+      {(["cms", "emby"] as const).map((kind) =>
+        (sources[kind].length > 0 || saved[kind].length > 0) && (
+          <Choices
+            key={kind}
+            label={kind === "cms" ? t("CMS 播放源", "CMS playback sources") : t("Emby 服务器", "Emby servers")}
+            options={sources[kind]}
+            selected={keys[kind]}
+            saved={saved[kind]}
+            onChange={(value) => setKeys({ ...keys, [kind]: value })}
+            hint={hint}
+          />
+        ),
+      )}
     </>
   );
 }
@@ -271,32 +280,31 @@ function MemberRules({
 }: {
   user: Member;
   me: Session;
-  sources: Option[];
+  sources: Sources;
   save: Save;
 }) {
   const t = useText(),
-    [keys, setKeys] = useState(user.enabledApis ?? []),
+    [keys, setKeys] = useState(() => sourceKeys(user)),
     [adult, setAdult] = useState(adultValue(user));
-  const dirty = !same(keys, user.enabledApis) || adult !== adultValue(user);
+  const dirty = !same(keys.cms, user.enabledApis) ||
+    !same(keys.emby, user.enabledEmbySources) || adult !== adultValue(user);
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
         if (!dirty) return;
         void save(
-          async () => {
-            const latest = await currentMember(me, user.username, t, canEditRules);
-            if (latest.role !== user.role || !sameRules(latest, user))
-              throw changed(t);
-            return post(USERS, {
-              action: "updateUserApis",
-              targetUsername: user.username,
-              enabledApis: keys,
-              ...(adult !== adultValue(user)
-                ? { showAdultContent: adult === "inherit" ? null : adult === "allow" }
-                : {}),
-            });
-          },
+          () => post(USERS, {
+            action: "updateUserApis",
+            expectedUser: me.username,
+            targetUsername: user.username,
+            expectedRulesRevision: user.sourceRulesRevision,
+            enabledApis: keys.cms,
+            ...(same(keys.emby, user.enabledEmbySources) ? {} : { enabledEmbySources: keys.emby }),
+            ...(adult !== adultValue(user)
+              ? { showAdultContent: adult === "inherit" ? null : adult === "allow" }
+              : {}),
+          }),
           t("已保存来源与内容规则", "Source and content rules saved"),
         );
       }}
@@ -305,7 +313,7 @@ function MemberRules({
         sources={sources}
         keys={keys}
         setKeys={setKeys}
-        saved={user.enabledApis}
+        saved={sourceKeys(user)}
         adult={adult}
         setAdult={setAdult}
       />
@@ -366,7 +374,7 @@ function Memberships({
       <Choices
         label={t("所属用户组", "Group membership")}
         options={groups.map((g) => {
-          const count = g.enabledApis?.length ?? 0;
+          const count = (g.enabledApis?.length ?? 0) + (g.enabledEmbySources?.length ?? 0);
           const sources = count
             ? t(`${count} 个来源`, `${count} source${count === 1 ? "" : "s"}`)
             : t("无来源限制", "No source restriction");
@@ -564,14 +572,14 @@ function GroupEditor({
 }: {
   group?: Group;
   directory: Directory;
-  sources: Option[];
+  sources: Sources;
   save: Save;
   busy: boolean;
   onSelect: (id: string) => void;
 }) {
   const t = useText(),
     [name, setName] = useState(group?.name ?? ""),
-    [keys, setKeys] = useState(group?.enabledApis ?? []);
+    [keys, setKeys] = useState(() => sourceKeys(group));
   const [adult, setAdult] = useState<Adult>(group ? adultValue(group) : "hide"),
     [deleting, setDeleting] = useState(false),
     [error, setError] = useState("");
@@ -579,13 +587,13 @@ function GroupEditor({
   const extended =
     group &&
     Object.keys(group).some(
-      (k) => !["name", "enabledApis", "showAdultContent"].includes(k),
+      (k) => !["name", "enabledApis", "enabledEmbySources", "showAdultContent"].includes(k),
     );
   const duplicate = !group && directory.tags.some((g) => g.name === id);
   const tooLong = new TextEncoder().encode(id).length > 256;
   const members = groupMembers(directory.users, id);
-  const dirty =
-    !group || !same(keys, group.enabledApis) || adult !== adultValue(group);
+  const dirty = !group || !same(keys.cms, group.enabledApis) ||
+    !same(keys.emby, group.enabledEmbySources) || adult !== adultValue(group);
   async function submit(remove: boolean) {
     if (
       !id ||
@@ -626,8 +634,10 @@ function GroupEditor({
           action: "userGroup",
           groupAction: remove ? "delete" : group ? "edit" : "add",
           groupName: id,
+          expectedGroup: group,
           ...(!remove && {
-            enabledApis: keys,
+            enabledApis: keys.cms,
+            ...(same(keys.emby, group?.enabledEmbySources) ? {} : { enabledEmbySources: keys.emby }),
             showAdultContent: adult === "inherit" ? null : adult === "allow",
           }),
         });
@@ -682,7 +692,7 @@ function GroupEditor({
             sources={sources}
             keys={keys}
             setKeys={setKeys}
-            saved={group?.enabledApis}
+            saved={sourceKeys(group)}
             adult={adult}
             setAdult={setAdult}
             group
@@ -753,7 +763,7 @@ function Groups({
   busy,
 }: {
   directory: Directory;
-  sources: Option[];
+  sources: Sources;
   save: Save;
   busy: boolean;
 }) {
@@ -927,6 +937,7 @@ function Toggle({
 function validRules(value: Rules) {
   return (
     (value.enabledApis == null || stringList(value.enabledApis)) &&
+    (value.enabledEmbySources == null || stringList(value.enabledEmbySources)) &&
     (value.showAdultContent == null ||
       typeof value.showAdultContent === "boolean")
   );
@@ -946,6 +957,7 @@ function validDirectory(value: Directory) {
       (u) =>
         u &&
         typeof u.username === "string" &&
+        typeof u.sourceRulesRevision === "string" &&
         validRules(u) &&
         (u.tags == null || stringList(u.tags)),
     ) &&
@@ -954,12 +966,12 @@ function validDirectory(value: Directory) {
   );
 }
 
-function Panel({ me }: { me: Session }) {
+function Panel({ me, sourcesOnly }: { me: Session; sourcesOnly: boolean }) {
   const t = useText(),
     owner = me.role === "owner";
   const users = useApi<Directory>(USERS),
-    sources = useApi<{ sources: Option[] }>(SOURCES),
-    site = useApi<Site>(SITE, owner);
+    sources = useApi<Sources>(SOURCES),
+    site = useApi<Site>(SITE, owner && !sourcesOnly);
   const [name, setName] = useState(""),
     [busy, setBusy] = useState(false),
     locked = useRef(false);
@@ -1026,7 +1038,7 @@ function Panel({ me }: { me: Session }) {
     user = targets.find((u) => u.username === name);
   return (
     <section
-      className="admin-section permissions"
+      className={sourcesOnly ? "admin-section permissions source-permissions" : "admin-section permissions"}
       aria-label={t("访问权限", "Access permissions")}
     >
       <fieldset
@@ -1035,7 +1047,7 @@ function Panel({ me }: { me: Session }) {
         aria-label={t("权限设置", "Permission settings")}
       >
         <section>
-          <h2>{t("用户权限", "Member access")}</h2>
+          {!sourcesOnly && <h2>{t("用户权限", "Member access")}</h2>}
           <label>
             {t("选择用户", "Select member")}
             <select
@@ -1071,31 +1083,35 @@ function Panel({ me }: { me: Session }) {
               key={JSON.stringify([user.username, user.role, user.banned])}
             >
               <MemberRules
-                key={JSON.stringify([user.enabledApis, user.showAdultContent])}
+                key={user.sourceRulesRevision}
                 me={me}
                 user={user}
-                sources={sources.data.sources}
+                sources={sources.data}
                 save={save}
               />
-              <Memberships
-                key={JSON.stringify(user.tags)}
-                me={me}
-                user={user}
-                groups={directory.tags}
-                save={save}
-              />
-              {manageable(me, user) && (
-                <AccountActions busy={busy} user={user} me={me} save={save} />
+              {!sourcesOnly && (
+                <>
+                  <Memberships
+                    key={JSON.stringify(user.tags)}
+                    me={me}
+                    user={user}
+                    groups={directory.tags}
+                    save={save}
+                  />
+                  {manageable(me, user) && (
+                    <AccountActions busy={busy} user={user} me={me} save={save} />
+                  )}
+                </>
               )}
             </div>
           )}
         </section>
-        {owner && (
+        {owner && !sourcesOnly && (
           <>
             <Groups
               busy={busy}
               directory={directory}
-              sources={sources.data.sources}
+              sources={sources.data}
               save={save}
             />
             {site.isError ? (
@@ -1120,10 +1136,10 @@ function Panel({ me }: { me: Session }) {
   );
 }
 
-export default function Permissions() {
+export default function Permissions({ sourcesOnly = false }: { sourcesOnly?: boolean }) {
   const session = useApi<Session | null>("/api/session");
   if (session.isPending) return <Waiting />;
   const me = session.data;
   if (!me?.admin || (me.role !== "owner" && me.role !== "admin")) return null;
-  return <Panel key={`${me.role}:${me.username}`} me={me} />;
+  return <Panel key={`${me.role}:${me.username}`} me={me} sourcesOnly={sourcesOnly} />;
 }

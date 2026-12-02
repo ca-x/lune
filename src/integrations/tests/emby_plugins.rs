@@ -117,6 +117,33 @@ async fn emby_plugin_is_per_server_and_per_account_and_gates_previously_used_str
         body(request(&app, Method::GET, &stream, &range).await).await,
         b"cde"
     );
+    config["emby"]["sources"][0]["is_adult"] = json!(true);
+    config["UserConfig"] = json!({
+        "Tags":[{"name":"library","enabledEmbySources":["home"],"showAdultContent":true}],
+        "Users":[{"username":"viewer","tags":["library"],"showAdultContent":false},
+                 {"username":"peer","tags":["library"]}]
+    });
+    storage::save_config(&state.db, &config).await.unwrap();
+    assert_eq!(
+        read_json(&app, "/api/emby/sources", &headers).await,
+        json!([])
+    );
+    assert_eq!(
+        read_json(&app, "/api/emby/sources", &peer_headers).await,
+        json!([{"id":"home","name":"Home"}])
+    );
+    let before = calls.load(Ordering::Relaxed);
+    assert_eq!(
+        request(&app, Method::GET, &stream, &range).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), before);
+    config["UserConfig"]["Users"][0]["enabledEmbySources"] = json!(["other"]);
+    storage::save_config(&state.db, &config).await.unwrap();
+    assert_eq!(
+        read_json(&app, "/api/emby/sources", &headers).await,
+        json!([{"id":"other","name":"Second library"}])
+    );
     // The site's removal takes effect for all sessions even after this stream was served.
     config["emby"]["sources"] = json!([]);
     storage::save_config(&state.db, &config).await.unwrap();

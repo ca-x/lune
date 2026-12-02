@@ -2,10 +2,10 @@ use super::{
     AppState, CacheKind, Duration, Failure, Json, Params, Query, Result, Sources, State,
     StatusCode, Value, cms, field, json, live,
 };
-use crate::account::User;
+use crate::{Error, account::User, integrations::EmbyProviders};
 use axum::Extension;
 use futures_util::{StreamExt, stream};
-use std::time::Instant;
+use std::{collections::HashSet, time::Instant};
 
 fn admin(user: &User) -> Result<()> {
     if user.admin {
@@ -29,6 +29,27 @@ pub(super) async fn sources(cfg: Sources, Extension(user): Extension<User>) -> R
     Ok(Json(
         json!({"sources":cfg.sites.iter().map(|s|json!({"key":s.key,"name":s.name,"disabled":s.disabled})).collect::<Vec<_>>()}),
     ))
+}
+
+pub(super) async fn assignable_sources(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> std::result::Result<Json<Value>, Error> {
+    admin(&user)?;
+    let config = state.config().await?;
+    let mut seen = HashSet::new();
+    let cms: Vec<_> = super::Source::load(&config, &["SourceConfig", "api_site"], "api")
+        .into_iter()
+        .filter(|source| seen.insert(source.key.clone()))
+        .map(|source| {
+            json!({"key":source.key,"name":source.name,"disabled":source.disabled,"adult":source.adult})
+        })
+        .collect();
+    let emby = state
+        .plugins
+        .service::<EmbyProviders>()?
+        .source_options(&config);
+    Ok(Json(json!({"cms":cms,"emby":emby})))
 }
 pub(super) async fn probe(
     State(state): State<AppState>,

@@ -15,6 +15,9 @@
 .settings-tabs > [role='tabpanel'] {
   min-inline-size: 0;
 }
+.settings-tabs[data-focus-visible]:not(:focus-visible) {
+  outline: none;
+}
 .settings-tabs > [data-inert] { display: none; }
 .settings-tab-list {
   display: grid;

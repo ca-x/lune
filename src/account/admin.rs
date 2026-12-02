@@ -57,13 +57,19 @@ async fn users(State(s): State<AppState>, Extension(user): Extension<User>) -> R
             };
             let mut row =
                 json!({"username":v.username,"role":role,"banned":v.banned,"createdAt":v.created});
-            if let Some(p) =
-                permissions.and_then(|list| list.iter().find(|p| p["username"] == v.username))
-            {
-                for field in ["tags", "enabledApis", "showAdultContent"] {
-                    if let Some(value) = p.get(field) {
-                        row[field] = value.clone();
-                    }
+            let policy = permissions
+                .and_then(|list| list.iter().find(|p| p["username"] == v.username))
+                .unwrap_or(&Value::Null);
+            row["sourceRulesRevision"] =
+                super::permissions::source_rules_revision(&v, policy).into();
+            for field in [
+                "tags",
+                "enabledApis",
+                "enabledEmbySources",
+                "showAdultContent",
+            ] {
+                if let Some(value) = policy.get(field) {
+                    row[field] = value.clone();
                 }
             }
             row

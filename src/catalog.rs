@@ -189,6 +189,7 @@ pub(crate) fn mixed_adult_categories(value: &Value) -> bool {
 pub(crate) struct SourceAccess<'a> {
     adults: bool,
     enabled: Vec<&'a Value>,
+    emby: Vec<&'a Value>,
 }
 impl<'a> SourceAccess<'a> {
     pub(crate) fn new(value: &'a Value, username: &str) -> Self {
@@ -217,19 +218,26 @@ impl<'a> SourceAccess<'a> {
                     .as_bool()
                     .unwrap_or(false)
             });
-        let mut enabled: Vec<&Value> = viewer
-            .and_then(|u| u["enabledApis"].as_array())
-            .into_iter()
-            .flatten()
-            .collect();
-        if enabled.is_empty() {
-            enabled.extend(
-                groups
-                    .iter()
-                    .flat_map(|g| g["enabledApis"].as_array().into_iter().flatten()),
-            );
+        let allowed = |field: &str| {
+            let mut keys: Vec<_> = viewer
+                .and_then(|u| u[field].as_array())
+                .into_iter()
+                .flatten()
+                .collect();
+            if keys.is_empty() {
+                keys.extend(
+                    groups
+                        .iter()
+                        .flat_map(|g| g[field].as_array().into_iter().flatten()),
+                );
+            }
+            keys
+        };
+        Self {
+            adults,
+            enabled: allowed("enabledApis"),
+            emby: allowed("enabledEmbySources"),
         }
-        Self { adults, enabled }
     }
     pub(crate) fn permits_adult(&self) -> bool {
         self.adults
@@ -237,6 +245,10 @@ impl<'a> SourceAccess<'a> {
     pub(crate) fn permits(&self, key: &str, adult: bool) -> bool {
         (!adult || self.adults)
             && (self.enabled.is_empty() || self.enabled.iter().any(|v| v.as_str() == Some(key)))
+    }
+    pub(crate) fn permits_emby(&self, key: &str, adult: bool) -> bool {
+        (!adult || self.adults)
+            && (self.emby.is_empty() || self.emby.iter().any(|v| v.as_str() == Some(key)))
     }
 }
 struct Sources {
@@ -393,6 +405,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/sources", get(sources))
         .route("/api/source-test", get(diagnostics::probe))
         .route("/api/admin/performance", get(diagnostics::performance))
+        .route(
+            "/api/admin/playback-sources",
+            get(diagnostics::assignable_sources),
+        )
         .route("/api/source-test/sources", get(diagnostics::sources))
         .route("/api/source-weights", get(diagnostics::weights))
         .route(

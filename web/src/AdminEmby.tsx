@@ -27,21 +27,30 @@ export default function AdminEmby({
   config,
   edit,
   secrets,
+  mode,
+  saved,
 }: {
   config?: Row;
   edit: (v: Row) => void;
   secrets: Pending;
+  mode: "add" | "manage";
+  saved: boolean;
 }) {
   const t = useText();
   const sources = config ? rows(config) : [];
   const [selected, select] = useState(0);
   const [applied, setApplied] = useState(false);
-  const index = Math.min(selected, sources.length);
+  useEffect(() => {
+    if (saved) setApplied(false);
+  }, [saved]);
+  const adding = mode === "add";
+  if (!adding && !sources.length) return null;
+  const index = adding ? sources.length : Math.min(selected, sources.length - 1);
   const original = JSON.stringify(sources[index] || {});
   return (
     <details>
-      <summary>{t("Emby 服务器", "Emby servers")}</summary>
-      <label>
+      <summary>{adding ? t("添加 Emby 服务器", "Add an Emby server") : t("编辑 Emby 服务器", "Edit Emby servers")}</summary>
+      {!adding && <label>
         {t("选择服务器", "Select server")}
         <select
           value={index}
@@ -52,14 +61,11 @@ export default function AdminEmby({
         >
           {sources.map((s, i) => (
             <option key={i} value={i}>
-              {String(s?.name || s?.id || t("未命名", "Untitled"))}
+              {String(s?.name || s?.id || t("未命名", "Untitled"))}{s?.is_adult === true ? " · 18+" : ""}
             </option>
           ))}
-          <option value={sources.length}>
-            {t("添加服务器", "Add server")}
-          </option>
         </select>
-      </label>
+      </label>}
       {config && (
         <EmbyForm
           key={index + original}
@@ -120,10 +126,10 @@ function EmbyForm({
     setTesting(false);
     setStatus("");
   }
-  function change(field: string, value: string) {
+  function change(field: string, value: string | boolean) {
     reset();
     changed();
-    if (field !== "name" && token && token === secrets.get(rowKey(saved)))
+    if ((field === "id" || field === "url" || field === "user_id") && token && token === secrets.get(rowKey(saved)))
       setToken("");
     setForm((prev) => ({ ...prev, [field]: value }));
   }
@@ -240,6 +246,14 @@ function EmbyForm({
             setToken(e.target.value);
           }}
         />
+      </label>
+      <label className="check-label">
+        <input
+          type="checkbox"
+          checked={form.is_adult === true}
+          onChange={(event) => change("is_adult", event.target.checked)}
+        />
+        {t("标记为成人内容（18+）", "Mark as adult content (18+)")}
       </label>
       <Button type="submit" disabled={testing}>
         {testing

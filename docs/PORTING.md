@@ -19,9 +19,9 @@
 
 ## 配置可选集成
 
-下列键是部署配置的顶层字段。站长可在「站点管理 → 电视订阅」维护 TVBox，在「站点管理 → 发现服务」配置 AI，在「站点管理 → 播放源」标记成人片源。
+下列键是部署配置的顶层字段。站长可在「站点管理 → 电视订阅」维护 TVBox，在「站点管理 → 发现服务」配置 AI，在「站点管理 → 播放源 → 列表」分配账号播放源并编辑成人标记。
 
-`UserConfig.Users[].enabledApis` 和 `UserConfig.Tags[].enabledApis` 是 CMS 白名单。已有白名单的账号仍可访问 `LiveConfig` 中启用的普通直播。站方 `disabled` 对两类来源均生效，标为 `is_adult` 的来源遵循账号、用户组和站点的成人内容设置。个人插件设置使用 `cms:<key>` 和 `iptv:<key>`，即使两个来源的 key 相同，也可以单独开关。
+`UserConfig.Users[].enabledApis` 和 `UserConfig.Tags[].enabledApis` 是 CMS 白名单。Emby 使用独立的 `enabledEmbySources`。普通直播仍可按个人喜好启停，站点停用和成人权限同时生效。个人插件设置按 `cms:<key>`、`emby:<id>` 和 `iptv:<key>` 区分。 [播放源权限与数据设计](PLAYBACK-ACCESS.md)
 
 | 配置块 | 关键字段 |
 | --- | --- |

@@ -68,7 +68,7 @@ def verify(browser, app, feed, token, mobile):
 
         admin = visit('/admin')
         admin.get_by_role('tab', name='播放源' if zh else 'Playback sources', exact=True).click()
-        admin.get_by_role('tab', name='检查' if zh else 'Checks', exact=True).click()
+        admin.get_by_text('检查播放源' if zh else 'Check playback sources', exact=True).click()
         probe = admin.locator('section').filter(has=admin.get_by_role('heading', name='影视源检测' if zh else 'Test a video source'))
         probe.locator('select').select_option('fast')
         probe.locator('input').fill('Drama')

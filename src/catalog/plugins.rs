@@ -110,6 +110,7 @@ pub(crate) async fn device_sites(
             .into_iter()
             .flatten()
             .collect(),
+        emby: Vec::new(),
     };
     if let Some(user) = bound_user {
         let sources = cms_for_user(state, config, user).await?;

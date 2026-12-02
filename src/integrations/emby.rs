@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::{Result, client, fetch_json, http_url, identifier, upstream_error};
-use crate::{AppState, Error, account::User, plugins};
+use crate::{AppState, Error, account::User, catalog::SourceAccess, plugins};
 
 struct Server<'a> {
     id: &'a str,
@@ -21,6 +21,8 @@ struct Server<'a> {
     url: Url,
     user: &'a str,
     key: HeaderValue,
+    disabled: bool,
+    adult: bool,
 }
 
 impl<'a> Server<'a> {
@@ -29,12 +31,7 @@ impl<'a> Server<'a> {
         let user = value["user_id"].as_str()?;
         let url = http_url(value["url"].as_str()?)?;
         let key = value["api_key"].as_str()?.trim();
-        if value["disabled"] == true
-            || !identifier(id)
-            || !identifier(user)
-            || url.query().is_some()
-            || key.is_empty()
-        {
+        if !identifier(id) || !identifier(user) || url.query().is_some() || key.is_empty() {
             return None;
         }
         let mut key = HeaderValue::from_str(key).ok()?;
@@ -48,6 +45,8 @@ impl<'a> Server<'a> {
             user,
             url,
             key,
+            disabled: value["disabled"] == true,
+            adult: value["is_adult"] == true,
         })
     }
     fn endpoint(&self, path: &[&str]) -> Result<Url> {
@@ -192,9 +191,25 @@ impl EmbyProviders {
             .filter(move |server| seen.insert(server.id))
     }
 
-    pub(crate) fn entries(&self, config: &Value) -> Vec<plugins::Entry> {
+    fn visible<'a>(
+        &self,
+        config: &'a Value,
+        username: &str,
+    ) -> impl Iterator<Item = Server<'a>> + use<'a> {
+        let access = SourceAccess::new(config, username);
         self.servers(config)
-            .map(|server| plugins::Entry::emby(server.id, server.name))
+            .filter(move |server| !server.disabled && access.permits_emby(server.id, server.adult))
+    }
+
+    pub(crate) fn source_options(&self, config: &Value) -> Vec<Value> {
+        self.servers(config)
+            .map(|server| json!({"key":server.id,"name":server.name,"disabled":server.disabled,"adult":server.adult}))
+            .collect()
+    }
+
+    pub(crate) fn entries(&self, config: &Value, username: &str) -> Vec<plugins::Entry> {
+        self.visible(config, username)
+            .map(|server| plugins::Entry::emby(server.id, server.name, server.adult))
             .collect()
     }
 }
@@ -210,7 +225,7 @@ async fn server<'a>(
         return Err(Error::forbidden());
     }
     providers
-        .servers(config)
+        .visible(config, &user.username)
         .find(|s| s.id == source)
         .ok_or_else(Error::forbidden)
 }
@@ -231,7 +246,7 @@ pub(super) async fn sources(
     let providers = state.plugins.service::<EmbyProviders>()?;
     Ok(Json(json!(
         providers
-            .servers(&config)
+            .visible(&config, &user.username)
             .filter(|s| !disabled.contains(&format!("emby:{}", s.id)))
             .map(|s| json!({"id":s.id,"name":s.name}))
             .collect::<Vec<_>>()

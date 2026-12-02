@@ -7,6 +7,7 @@ export type Source = { key: string; name: string };
 export type Site = {
   providerRoutes?: Partial<import("./providerRoutes").SiteRoutes>;
   SiteName?: string;
+  Version?: string;
   Announcement?: string;
   AllowRegister?: boolean;
   RequireInviteCode?: boolean;

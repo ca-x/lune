@@ -133,7 +133,10 @@ impl Runtime {
 
     fn entries(&self, config: &Value, user: &User) -> Result<Vec<Entry>, Error> {
         let mut entries = catalog::plugin_entries(self, config, &user.username)?;
-        entries.extend(self.service::<EmbyProviders>()?.entries(config));
+        entries.extend(
+            self.service::<EmbyProviders>()?
+                .entries(config, &user.username),
+        );
         entries.extend(self.service::<crate::downloads::Downloads>()?.plugins());
         let douban = self.service::<crate::discovery::DoubanCatalog>()?;
         entries.extend(
@@ -197,8 +200,10 @@ impl Entry {
         entry
     }
 
-    pub(crate) fn emby(key: &str, name: &str) -> Self {
-        Self::new(format!("emby:{key}"), Kind::Playback, Some(name.to_owned()))
+    pub(crate) fn emby(key: &str, name: &str, adult: bool) -> Self {
+        let mut entry = Self::new(format!("emby:{key}"), Kind::Playback, Some(name.to_owned()));
+        entry.adult = adult;
+        entry
     }
 }
 
