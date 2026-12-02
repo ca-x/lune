@@ -1,63 +1,36 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Settings2 } from "lucide-react";
-import { Link } from "react-router-dom";
+import { ChevronRight, Settings2 } from "lucide-react";
+import { Link, useNavigationType } from "react-router-dom";
 import { api, ApiError, client, message, query, type Session } from "./api";
-import { providerListing } from "./providerData";
-import { dataRoute, useProviderRoutes } from "./providerRoutes";
+import { DoubanCard, doubanShelves as groups, shelfSearchPath, useDoubanShelf, type DoubanShelf as Group } from "./doubanShelves";
+import { useProviderRoutes } from "./providerRoutes";
 import { HomeSectionChoices } from "./HomeSectionChoices";
 import { useText } from "./preferences";
-import { Button, Poster, Problem, Waiting } from "./ui";
+import { Button, Problem, Waiting } from "./ui";
 import "./home-douban.css";
 import IdentityDialog from "./IdentityDialog";
 import MediaSteps from "./MediaSteps";
 import { useShelfScroll } from "./useShelfScroll";
 
-const groups = {
-  movies: {
-    zh: "热门电影",
-    en: "Popular films",
-    kind: "movie",
-    category: "热门",
-    type: "全部",
-  },
-  series: {
-    zh: "热门剧集",
-    en: "Popular series",
-    kind: "tv",
-    category: "tv",
-    type: "tv",
-  },
-  animation: {
-    zh: "热门动漫",
-    en: "Popular animation",
-    kind: "tv",
-    category: "tv",
-    type: "tv_animation",
-  },
-  variety: {
-    zh: "热门综艺",
-    en: "Popular variety shows",
-    kind: "tv",
-    category: "show",
-    type: "show",
-  },
-} as const;
-type Group = keyof typeof groups;
 type Preferences = { sections: Group[]; defaults: Group[] };
+type ShelfPosition = { user: string; id: Group; scroll: number; left?: number };
 const all = Object.keys(groups) as Group[];
 const endpoint = "/api/home/douban";
 const keyFor = (username: string) => [endpoint, username];
 const urlFor = (expectedUser: string) => query(endpoint, { expectedUser });
 
 function Shelf({ id, eager }: { id: Group; eager: boolean }) {
-  const t = useText(),
-    routes = useProviderRoutes();
-  const { choice, key } = dataRoute(routes, "douban");
-  const { zh, en, kind, category, type } = groups[id];
-  const url = query("/api/douban/categories", { kind, category, type });
+  const t = useText();
+  const { username } = useProviderRoutes();
+  const navigation = useNavigationType();
+  const position = navigation === "POP" ? window.history.state?.homeShelf as ShelfPosition | undefined : undefined;
+  const returning = position?.user === username && position.id === id ? position : undefined;
+  const { zh, en } = groups[id];
   const ref = useRef<HTMLElement>(null);
-  const [near, setNear] = useState(false);
+  const more = useRef<HTMLAnchorElement>(null);
+  const restored = useRef(false);
+  const [near, setNear] = useState(!!returning);
   useEffect(() => {
     if (eager || near || !ref.current) return;
     if (typeof IntersectionObserver === "undefined") {
@@ -73,54 +46,41 @@ function Shelf({ id, eager }: { id: Group; eager: boolean }) {
     observer.observe(ref.current);
     return () => observer.disconnect();
   }, [eager, near]);
-  const list = useQuery({
-    queryKey: [...key, url],
-    queryFn: ({ signal }) =>
-      providerListing("douban", url, choice, routes.site.doubanData, signal),
-    enabled: eager || near,
-    staleTime: 120_000,
-    retry: false,
-  });
-  const { rail, edges, move } = useShelfScroll(list.data?.items.length ?? 0);
+  const list = useDoubanShelf(groups[id], eager || near);
+  const items = list.data?.items;
+  const { rail, edges, move } = useShelfScroll(items?.length ?? 0);
   const railId = `douban-rail-${id}`;
+  useLayoutEffect(() => {
+    if (!returning || restored.current || !more.current || (returning.left !== undefined && list.isPending)) return;
+    restored.current = true;
+    if (rail.current && returning.left !== undefined) rail.current.scrollLeft = returning.left;
+    more.current.focus({ preventScroll: true });
+    window.scrollTo({ top: returning.scroll, behavior: "instant" });
+    more.current.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }, [returning, list.isPending, rail]);
+  function remember(event: MouseEvent<HTMLAnchorElement>) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const homeShelf: ShelfPosition = { user: username, id, scroll: window.scrollY, left: rail.current?.scrollLeft };
+    // Keep the router's entry intact so both its back action and a browser reload can restore the shelf.
+    window.history.replaceState({ ...window.history.state, homeShelf }, "");
+  }
   return (
     <section className="douban-shelf" ref={ref} aria-labelledby={`shelf-${id}`}>
       <header className="douban-shelf-heading">
         <h3 id={`shelf-${id}`}>{t(zh, en)}</h3>
+        <Link className="douban-shelf-more" to={shelfSearchPath(id)} state={{ fromHomeShelf: true }}
+          aria-label={t(`查看更多${zh}`, `See more ${en.toLowerCase()}`)} ref={more} onClick={remember}>
+          {t("查看更多", "See more")}
+          <ChevronRight size={17} aria-hidden />
+        </Link>
       </header>
-      {list.data?.items.length ? (
+      {items?.length ? (
         <div className="media-shelf douban-media-shelf">
           {(edges.left || edges.right) && (
             <MediaSteps controls={railId} label={t(zh, en)} previous={edges.left} next={edges.right} move={move} />
           )}
           <div className="douban-rail" ref={rail} id={railId}>
-          {list.data.items.map((item) => {
-            const year = (item.date || item.subtitle)?.match(
-              /\b(?:19|20)\d{2}\b/,
-            )?.[0];
-            return (
-              <Link
-                className="film-card"
-                key={item.id}
-                to={query("/play", { title: item.title, year })}
-                state={{ autoplay: true }}
-              >
-                <Poster
-                  film={{ poster: item.image || "", title: item.title }}
-                  provider="douban"
-                />
-                <strong>{item.title}</strong>
-                <small>
-                  {[
-                    year,
-                    item.rating && `${t("评分", "Rating")} ${item.rating}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </small>
-              </Link>
-            );
-          })}
+            {items.map((item) => <DoubanCard item={item} key={item.id} />)}
           </div>
         </div>
       ) : list.isSuccess ? (

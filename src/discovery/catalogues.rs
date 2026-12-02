@@ -135,7 +135,7 @@ pub(super) async fn douban_list(
         params.route,
         url,
         page,
-        false,
+        DoubanList::Tags,
     )
     .await
 }
@@ -164,15 +164,86 @@ pub(super) async fn douban_categories(
         params.route,
         url,
         page,
-        true,
+        DoubanList::Chart,
     )
     .await
 }
-pub(super) fn douban_page(data: &Value, page: u32, category: bool) -> Result<Listing> {
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RecommendQuery {
+    #[serde(default)]
+    kind: Media,
+    format: Option<String>,
+    region: Option<String>,
+    page: Option<u32>,
+    route: Option<Route>,
+}
+
+pub(super) async fn douban_recommends(
+    State(state): State<AppState>,
+    Query(params): Query<RecommendQuery>,
+    Extension(user): Extension<User>,
+) -> Result<Response> {
+    let config = Provider::Douban.config(&state).await?;
+    let page = page(params.page)?;
+    let mut selected = serde_json::Map::new();
+    let mut tags = Vec::new();
+    for (key, value) in [
+        ("形式", params.format.as_deref()),
+        ("地区", params.region.as_deref()),
+    ] {
+        if let Some(value) = value {
+            let value = input(value, 40)?;
+            selected.insert(key.to_owned(), Value::String(value.to_owned()));
+            tags.push(value);
+        }
+    }
+    let mut url = Url::parse(&format!(
+        "https://m.douban.com/rexxar/api/v2/{}/recommend",
+        params.kind.as_str(),
+    ))
+    .expect("official recommendation URL");
+    url.query_pairs_mut().extend_pairs([
+        ("refresh", "0"),
+        ("start", &((page - 1) * PAGE_SIZE).to_string()),
+        ("count", &PAGE_SIZE.to_string()),
+        ("selected_categories", &Value::Object(selected).to_string()),
+        ("uncollect", "false"),
+        ("score_range", "0,10"),
+        ("tags", &tags.join(",")),
+        ("sort", "T"),
+    ]);
+    provider_routes::douban_listing(
+        &state,
+        &user.username,
+        &config,
+        params.route,
+        url,
+        page,
+        DoubanList::Recommendations,
+    )
+    .await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DoubanList {
+    Tags,
+    Chart,
+    Recommendations,
+}
+
+pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<Listing> {
+    let category = list != DoubanList::Tags;
     let values = rows(data, if category { "/items" } else { "/subjects" })?;
     let items = values
         .iter()
         .filter_map(|v| {
+            if list == DoubanList::Recommendations
+                && !matches!(v["type"].as_str(), Some("movie" | "tv"))
+            {
+                return None;
+            }
             let id = text(&v["id"]);
             if id.parse::<u64>().is_err() {
                 return None;
@@ -193,6 +264,7 @@ pub(super) fn douban_page(data: &Value, page: u32, category: bool) -> Result<Lis
                 title: v["title"].as_str()?.into(),
                 image,
                 subtitle: text(&v["card_subtitle"]),
+                date: text(&v["year"]),
                 rating: text(if category {
                     &v["rating"]["value"]
                 } else {

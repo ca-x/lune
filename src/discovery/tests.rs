@@ -60,12 +60,12 @@ fn bilibili_strips_search_highlighting_and_preserves_empty_results() {
 fn douban_handles_both_catalogues_and_unsafe_covers() {
     let tag =
         json!({"subjects":[{"id":"42","title":"Film","rate":"8.4","cover":"javascript:alert(1)"}]});
-    let page = catalogues::douban_page(&tag, 1, false).unwrap();
+    let page = catalogues::douban_page(&tag, 1, catalogues::DoubanList::Tags).unwrap();
     assert_eq!(page.items[0].rating, "8.4");
     assert!(page.items[0].image.is_empty());
     let cat = json!({"total":21,"items":[{"id":42,"title":"Film","rating":{"value":8.4},"pic":{"large":"https://img.example/p"}}]});
     assert_eq!(
-        catalogues::douban_page(&cat, 1, true)
+        catalogues::douban_page(&cat, 1, catalogues::DoubanList::Chart)
             .unwrap()
             .next
             .as_deref(),

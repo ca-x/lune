@@ -99,9 +99,30 @@
   font-size: 1.05rem;
   margin: 0;
 }
+.douban-shelf-more {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.18rem;
+  min-block-size: 44px;
+  padding-inline: 0.7rem 0.35rem;
+  border-radius: 0.55rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 620;
+  scroll-margin-block: 6rem 1rem;
+}
+.douban-shelf-more:is(:hover, :focus-visible) {
+  color: var(--text);
+  background: var(--soft);
+}
 .douban-media-shelf {
   --douban-card-width: clamp(7.6rem, 14vw, 10.8rem);
   --media-step-center: calc(0.25rem + var(--douban-card-width) * 0.75);
+  --media-step-inset: -0.3rem;
+}
+.douban-media-shelf .media-steps button[aria-disabled="true"]:not(:focus-visible) {
+  visibility: hidden;
 }
 .douban-shelf p,
 .home-douban > p {

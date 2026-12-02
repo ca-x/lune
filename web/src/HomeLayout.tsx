@@ -11,8 +11,8 @@ import { Button, Problem } from "./ui";
 import "./home-douban.css";
 
 const labels = {
+  spotlight: ["片库焦点海报", "Featured posters"],
   douban: ["豆瓣推荐", "Douban picks"],
-  spotlight: ["片库焦点", "In focus"],
   continue: ["继续观看", "Continue watching"],
   collections: ["自定义分类", "Custom collections"],
   catalog: ["影视片源", "Video sources"],
@@ -39,12 +39,10 @@ export function useHomeLayout(home: boolean) {
 export function HomeLayoutControls({
   user,
   layout,
-  visible,
   retry,
 }: {
   user: string;
   layout?: Layout;
-  visible: HomeSection[];
   retry?: () => void;
 }) {
   const t = useText();
@@ -79,29 +77,13 @@ export function HomeLayoutControls({
       setBusy(false);
     }
   }
-  const destinations = visible.filter(
-    (item) => item === "douban" || item === "catalog",
-  );
   const title = t("自定义首页", "Customize home");
   return (
     <>
       <div className="library-layout-toolbar">
-        {(destinations.length > 0 || nas) && (
-          <nav
-            className="library-destinations"
-            aria-label={t("片库分区", "Library sections")}
-          >
-            {destinations.map((id) => (
-              <a
-                key={id}
-                href={id === "douban" ? "#home-douban" : "#source-catalog"}
-              >
-                {t(labels[id][0], labels[id][1])}
-              </a>
-            ))}
-            {nas && <Link to="/nas">{t("局域网媒体库", "NAS library")}</Link>}
-          </nav>
-        )}
+        {nas && <div className="library-destinations">
+          <Link to="/nas">{t("局域网媒体库", "NAS library")}</Link>
+        </div>}
         <Button
           className="secondary library-layout-button"
           aria-haspopup="dialog"

@@ -417,7 +417,7 @@ pub(super) async fn douban_listing(
     requested: Option<Route>,
     official: Url,
     page: u32,
-    category: bool,
+    list: super::catalogues::DoubanList,
 ) -> Result<Response> {
     let resolved = plan(state, username, DoubanData, config, requested, official).await?;
     let key = CacheKey::new(&resolved, douban_cookie(config, resolved.0));
@@ -425,7 +425,7 @@ pub(super) async fn douban_listing(
     let bytes = cache
         .list(key, async {
             let data = fetch_json(DoubanData, config, resolved).await?;
-            let list = super::catalogues::douban_page(&data, page, category)?;
+            let list = super::catalogues::douban_page(&data, page, list)?;
             serde_json::to_vec(&list)
                 .map(Bytes::from)
                 .map_err(Error::internal)

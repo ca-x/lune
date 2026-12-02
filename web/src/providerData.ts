@@ -47,6 +47,16 @@ function fixedTarget(provider: Catalogue, path: string) {
       }).toString();
       return url;
     }
+    if (pathname === "/api/douban/recommends") {
+      const url = new URL(`https://m.douban.com/rexxar/api/v2/${kind}/recommend`);
+      const format = p.get("format"), region = p.get("region");
+      url.search = new URLSearchParams({
+        refresh: "0", start, count: "20",
+        selected_categories: JSON.stringify({ ...(region && { 地区: region }), ...(format && { 形式: format }) }),
+        uncollect: "false", score_range: "0,10", tags: [format, region].filter(Boolean).join(","), sort: "T",
+      }).toString();
+      return url;
+    }
     if (pathname === "/api/douban") {
       const url = new URL("https://movie.douban.com/j/search_subjects");
       url.search = new URLSearchParams({
@@ -172,7 +182,7 @@ export async function providerListing(
     }
   }
   const raw = await external(provider, path, choice, signal),
-    params = new URL(path, location.origin).searchParams;
+    { pathname, searchParams: params } = new URL(path, location.origin);
   if (provider === "bangumi") {
     const items: Subject[] = [];
     for (const day of array(raw)) {
@@ -188,16 +198,17 @@ export async function providerListing(
     return { items };
   }
   const data = record(raw),
-    rows = array(
-      path.startsWith("/api/douban/categories") ? data.items : data.subjects,
-    );
+    rows = array(pathname === "/api/douban" ? data.subjects : data.items);
+  const titles = pathname === "/api/douban/recommends"
+    ? rows.filter((row) => record(row).type === "movie" || record(row).type === "tv")
+    : rows;
   const page = Number(params.get("page") || 1);
   const more =
     data.total == null
       ? rows.length === 20
       : rows.length > 0 && page * 20 < Number(data.total);
   return {
-    items: rows.flatMap((row) => subject(provider, row) || []),
+    items: titles.flatMap((row) => subject(provider, row) || []),
     next: more && page < 500 ? String(page + 1) : undefined,
   };
 }

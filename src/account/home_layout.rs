@@ -25,8 +25,8 @@ enum Section {
 }
 
 const DEFAULTS: [Section; 5] = [
-    Section::Douban,
     Section::Spotlight,
+    Section::Douban,
     Section::Continue,
     Section::Collections,
     Section::Catalog,

@@ -27,6 +27,16 @@ PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4
 class Douban(FixtureHandler):
     def do_GET(self):
         request = urlsplit(self.path)
+        if request.path == '/cms/shortdrama':
+            action = parse_qs(request.query).get('ac', [''])[0]
+            item = {'vod_id': '91', 'vod_name': '本地短剧', 'type_id': '8', 'type_name': '短剧精选'}
+            if action == 'list':
+                data = {'class': [{'type_id': '8', 'type_name': '短剧精选'}]}
+            elif action == 'detail':
+                data = {'list': [item, {**item, 'vod_id': '92', 'vod_name': '普通电影', 'type_id': '9'}]}
+            else:
+                data = {'list': [], 'page': 1, 'pagecount': 1}
+            return self.reply(json.dumps(data).encode(), 'application/json')
         if request.path not in ('/data', '/poster'):
             return super().do_GET()
         target = urlsplit(parse_qs(request.query)['url'][0])
@@ -38,15 +48,29 @@ class Douban(FixtureHandler):
                 return self.reply(posters[index % len(posters)].read_bytes(), 'image/jpeg')
             return self.reply(PNG, 'image/png')
         params = parse_qs(target.query)
+        if target.path.endswith('/recommend'):
+            selected = json.loads(params['selected_categories'][0])
+            assert selected in ({}, {'地区': '日本'}, {'形式': '电视剧'}, {'形式': '综艺'})
+            page = int(params['start'][0]) // 20
+            rows = [{'id': str(500 + page * 20 + i), 'title': f'豆瓣片单 {page + 1}·{i + 1}',
+                     'year': 2026, 'rating': {'value': 7.3}, 'type': 'movie',
+                     'pic': {'normal': f'https://img9.doubanio.com/view/photo/{i % len(TITLES)}.jpg'}}
+                    for i in range(20 if page == 0 else 4)]
+            rows.append({'id': '901', 'title': '推荐列表卡片', 'type': 'doulist'})
+            return self.reply(json.dumps({'items': rows, 'total': 24}).encode(), 'application/json')
         kind = params['type'][0]
-        if (target.hostname != 'm.douban.com' or kind not in PARAMS or
-                (target.path.rsplit('/', 1)[-1], params['category'][0]) != PARAMS[kind]):
+        media = target.path.rsplit('/', 1)[-1]
+        chart = params['category'][0]
+        default = kind in PARAMS and (media, chart) == PARAMS[kind]
+        filtered = (media == 'movie' and kind in ('全部', '日本') and chart in ('热门', '冷门佳片', '最新', '豆瓣高分')) or (
+            media == 'tv' and ((chart == 'show' and kind == 'show_foreign') or (chart == 'tv' and kind == 'tv_documentary')))
+        if target.hostname != 'm.douban.com' or not (default or filtered):
             return self.reply(b'unknown category', 'text/plain', 400)
         if kind == '全部' and not self.server.movies.wait(12):
             return self.reply(b'timed out', 'text/plain', 504)
         if kind == 'tv_animation' and not self.server.animation.is_set():
             return self.reply(b'temporarily unavailable', 'text/plain', 503)
-        offset = list(PARAMS).index(kind)
+        offset = list(PARAMS).index(kind) if kind in PARAMS else 0
         rows = [{'id': str(i+100), 'title': TITLES[(i+offset) % len(TITLES)],
                  'card_subtitle': f'{YEARS[(i+offset) % len(TITLES)]} / 纪录片', 'rating': {'value': 8.4},
                  'pic': {'normal': f'https://img9.doubanio.com/view/photo/{(i+offset) % len(TITLES)}.jpg'}}
@@ -77,15 +101,103 @@ def configure(app, server):
     server.posters = [Path(art) / f'{id}-zh.jpg' for id in POSTER_IDS] if art else []
     config = app.client.json(CONFIG)
     config['api_site'] = {'fast': {'name': 'Observatory', 'api': server.origin + '/cms/fast'}}
+    config['api_site']['short'] = {'name': 'Short drama fixture', 'api': server.origin + '/cms/shortdrama', 'type': 'shortdrama'}
     config['SiteConfig'].update(DoubanProxyType='custom', DoubanProxy=server.origin + '/data?url=',
                                 DoubanImageProxyType='custom', DoubanImageProxy=server.origin + '/poster?url=')
     app.client.json(CONFIG, method='PUT', data=config)
     return config
 
 
+def discovery_test(page, server):
+    page.set_viewport_size({'width': 390, 'height': 844})
+    movie = page.get_by_role('region', name='热门电影')
+    more = movie.get_by_role('link', name='查看更多热门电影')
+    rail = movie.locator('.douban-rail')
+    left = movie.get_by_role('button', name='向前浏览', include_hidden=True)
+    expect(left).to_be_hidden()
+    right = movie.get_by_role('button', name='向后浏览')
+    right.press('Enter')
+    page.wait_for_function("document.getElementById('douban-rail-movies').scrollLeft > 100")
+    more.focus()
+    before_left = rail.evaluate('e => e.scrollLeft')
+    def movie_requests():
+        return sum(path == '/data' and target.endswith('/movie') for path, target, _ in server.events)
+    count = movie_requests()
+    more.press('Enter')
+    nav = page.get_by_role('navigation', name='内容服务')
+    expect(nav.get_by_role('link', name='电影', exact=True)).to_have_attribute('aria-current', 'page')
+    results = page.get_by_role('list', name='发现结果')
+    expect(results.get_by_text(TITLES[0], exact=True)).to_be_visible()
+    assert movie_requests() == count
+    charts = page.get_by_role('group', name='分类')
+    regions = page.get_by_role('group', name='地区')
+    expect(charts.get_by_role('button', name='热门电影')).to_have_attribute('aria-pressed', 'true')
+    charts.get_by_role('button', name='冷门佳片').press('Enter')
+    expect(charts.get_by_role('button', name='冷门佳片')).to_be_focused()
+    regions.get_by_role('button', name='日本').click()
+    expect(results.get_by_text(TITLES[0], exact=True)).to_be_visible()
+    assert any(parse_qs(q).get('category') == ['冷门佳片'] and parse_qs(q).get('type') == ['日本']
+               for path, _, q in server.events if path == '/data')
+    page.set_viewport_size({'width': 320, 'height': 820})
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    screenshot(page, 'discover-narrow')
+    charts.get_by_role('button', name='全部', exact=True).click()
+    expect(results.get_by_text('豆瓣片单 1·1', exact=True)).to_be_visible()
+    expect(results.get_by_text('推荐列表卡片')).to_have_count(0)
+    page.get_by_role('button', name='下一页').press('Enter')
+    expect(results.get_by_text('豆瓣片单 2·1', exact=True)).to_be_visible()
+    expect(page.get_by_role('heading', name='电影', exact=True)).to_be_focused()
+    page.set_viewport_size({'width': 390, 'height': 844})
+    page.get_by_role('link', name='返回首页').click()
+    expect(more).to_be_focused()
+    page.wait_for_function("left => Math.abs(document.getElementById('douban-rail-movies').scrollLeft-left)<4", arg=before_left)
+    for label, title in [('热门剧集', '剧集'), ('热门动漫', '动漫'), ('热门综艺', '综艺')]:
+        target = page.get_by_role('region', name=label).get_by_role('link', name='查看更多' + label)
+        target.click()
+        expect(nav.get_by_role('link', name='剧集', exact=True)).to_have_attribute('aria-current', 'page')
+        expect(page.get_by_role('heading', name=title, exact=True)).to_be_visible()
+        expect(page.get_by_role('group', name='类型').get_by_role('button', name=title, exact=True)).to_have_attribute('aria-pressed', 'true')
+        page.go_back()
+        expect(target).to_be_focused()
+    more.click()
+    nav.get_by_role('link', name='短剧', exact=True).click()
+    expect(results.get_by_text('本地短剧')).to_be_visible()
+    expect(page.get_by_text('普通电影')).to_have_count(0)
+    settings_button = page.get_by_role('button', name='页面设置')
+    settings_button.click()
+    settings = page.get_by_role('dialog', name='发现页面设置')
+    settings.get_by_label('短剧', exact=True).uncheck()
+    settings.get_by_role('button', name='保存').click()
+    expect(nav.get_by_role('link', name='短剧', exact=True)).to_have_count(0)
+    page.reload()
+    expect(nav.get_by_role('link', name='电影', exact=True)).to_be_visible()
+    expect(nav.get_by_role('link', name='短剧', exact=True)).to_have_count(0)
+    page.get_by_role('link', name='返回首页').click()
+    expect(more).to_be_focused()
+    print('PASS Discover category links, real Douban charts and recommendations, saved type visibility, short-drama source, keyboard focus and rail scroll restoration', flush=True)
+
+
+def discovery_layout_test(browser, owner):
+    ctx = browser.new_context(base_url=owner.origin, locale='en-US', color_scheme='dark', viewport={'width': 320, 'height': 820})
+    ctx.add_init_script("localStorage.setItem('lune.palette', 'tide')")
+    ctx.add_cookies([{'name': c.name, 'value': c.value, 'url': owner.origin} for c in owner.cookies])
+    page = ctx.new_page()
+    page.goto('/discover?provider=douban&kind=movie')
+    results = page.get_by_role('list', name='Discovery results')
+    expect(results.get_by_text(TITLES[0], exact=True)).to_be_visible()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    expect(page.get_by_role('link', name='Films', exact=True)).to_have_attribute('aria-current', 'page')
+    screenshot(page, 'discover-mobile-dark-en')
+    page.set_viewport_size({'width': 1440, 'height': 900})
+    expect(results.locator('img').first).to_be_visible()
+    results.locator('img').first.evaluate('image => image.decode()')
+    screenshot(page, 'discover-desktop-dark-en')
+    ctx.close()
+
+
 def browser_test(app, server, browser, reader):
     owner = app.client
-    ctx = browser.new_context(base_url=owner.origin, locale='zh-CN', viewport={'width': 1280, 'height': 420})
+    ctx = browser.new_context(base_url=owner.origin, locale='zh-CN', reduced_motion='reduce', viewport={'width': 1280, 'height': 420})
     ctx.add_cookies([{'name': c.name, 'value': c.value, 'url': owner.origin} for c in owner.cookies])
     p = ctx.new_page()
     requests, errors = [], []
@@ -96,6 +208,9 @@ def browser_test(app, server, browser, reader):
     assert not any('/api/nas/' in url for url in requests)
     p.goto('/')
     home = p.locator('#home-douban')
+    expect(p.locator('.library-destinations a[href^="#"]')).to_have_count(0)
+    expect(p.locator('.spotlight')).to_be_visible()
+    assert home.evaluate("el => Boolean(document.querySelector('.spotlight').compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)")
     series = home.get_by_role('region', name='热门剧集')
     expect(series.locator('.film-card').first).to_have_attribute('href', '/play?' + urlencode({'title': TITLES[1], 'year': YEARS[1]}))
     expect(p.locator('#source-catalog .film-card').first).to_be_visible()
@@ -105,7 +220,7 @@ def browser_test(app, server, browser, reader):
     expect(groups).to_have_text(['热门电影', '热门剧集', '热门动漫', '热门综艺'])
     assert all(parse_qs(q)['type'][0] in ('tv', '全部') for path, _, q in server.events if path == '/data')
     p.set_viewport_size({'width': 1280, 'height': 850})
-    p.locator('.library-destinations a[href="#home-douban"]').click()
+    home.scroll_into_view_if_needed()
     server.movies.set()
     expect(home.get_by_role('region', name='热门电影').locator('.film-card')).to_have_count(len(TITLES))
     anime = home.get_by_role('region', name='热门动漫')
@@ -123,6 +238,19 @@ def browser_test(app, server, browser, reader):
     home.evaluate('el => el.scrollIntoView()')
     p.wait_for_function('Array.from(document.querySelectorAll("#home-douban img")).some(i=>i.naturalWidth>0)')
     screenshot(p, 'desktop-home')
+    discovery_test(p, server)
+    p.set_viewport_size({'width': 1280, 'height': 850})
+    layout_button = p.get_by_role('button', name='自定义首页')
+    layout_dialog = p.get_by_role('dialog', name='自定义首页')
+    layout_button.click()
+    layout_dialog.get_by_role('button', name='下移片库焦点海报').click()
+    layout_dialog.get_by_role('button', name='保存').click()
+    expect(layout_dialog).to_have_count(0)
+    assert owner.json('/api/home/layout?expectedUser=' + app.owner)['sections'][:2] == ['douban', 'spotlight']
+    assert reader.json('/api/home/layout?expectedUser=reader')['sections'][:2] == ['spotlight', 'douban']
+    layout_button.click()
+    layout_dialog.get_by_role('button', name='恢复默认').click()
+    expect(layout_dialog).to_have_count(0)
     rail = series.locator('.douban-rail')
     assert rail.evaluate("el => getComputedStyle(el).scrollbarWidth") == 'none'
     choose = home.get_by_role('button', name='选择分类')
@@ -152,16 +280,14 @@ def browser_test(app, server, browser, reader):
     expect(series.locator('img').first).to_be_visible()
     assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
     screenshot(p, 'mobile-home')
-    back = series.get_by_role('button', name='向前浏览')
+    back = series.get_by_role('button', name='向前浏览', include_hidden=True)
     forward = series.get_by_role('button', name='向后浏览')
-    expect(back).to_be_disabled()
+    expect(back).to_be_hidden()
     poster = rail.locator('.poster').first.bounding_box()
-    left_arrow, right_arrow = back.bounding_box(), forward.bounding_box()
-    assert left_arrow['x'] < right_arrow['x']
-    assert abs(left_arrow['y'] + left_arrow['height'] / 2 - poster['y'] - poster['height'] / 2) <= 2
-    assert abs(right_arrow['y'] - left_arrow['y']) <= 1
+    right_arrow = forward.bounding_box()
+    assert abs(right_arrow['y'] + right_arrow['height'] / 2 - poster['y'] - poster['height'] / 2) <= 2
     forward.press('Enter')
-    expect(back).to_be_enabled()
+    expect(series.get_by_role('button', name='向前浏览')).to_be_enabled()
     assert rail.evaluate('el => el.scrollLeft') > 0
     p.set_viewport_size({'width': 320, 'height': 780})
     choose.press('Enter')
@@ -249,7 +375,11 @@ def run(args):
         poster_cache_test(owner, reader, config, server)
         with pw.chromium.launch(executable_path=args.chromium) as browser:
             browser_test(app, server, browser, reader)
+            set_plugin(owner, 'douban-catalog', True)
+            discovery_layout_test(browser, owner)
+            set_plugin(owner, 'douban-catalog', False)
         owner.open(settings(app.owner), status=403).close()
+        owner.open('/api/douban/recommends?kind=movie', status=403).close()
         owner.open(settings(app.owner), method='PUT', data={'reset': True}, status=403).close()
         assert reader.json(settings('reader'))['sections'] == GROUPS
         reader.open('/api/nas/sources', status=403).close()

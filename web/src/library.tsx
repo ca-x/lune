@@ -604,7 +604,7 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
       </header>
       {home ? (
         <>
-          <HomeLayoutControls key={user} user={user} layout={layout.data} visible={visible}
+          <HomeLayoutControls key={user} user={user} layout={layout.data}
             retry={layout.isError ? () => void layout.refetch() : undefined} />
           {layout.isPending ? <Waiting /> : !visible.length ? (
             <Empty title={t("首页分区已隐藏", "Home sections are hidden")} />

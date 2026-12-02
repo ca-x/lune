@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Play,
   Search as SearchIcon,
+  Settings2,
   Star,
   X,
 } from 'lucide-react';
@@ -22,7 +23,9 @@ import ProviderDetail, { RouteSettingsLink } from './ProviderDetail';
 import { api, ApiError, query } from './api';
 import { useLang, type Lang } from './preferences';
 import { TrackRelease } from './Tracking';
-import { Empty, Problem, Waiting } from './ui';
+import IdentityDialog from './IdentityDialog';
+import { Button, Empty, Problem, Waiting } from './ui';
+import { doubanCharts, doubanFilterPath, doubanFilters, doubanListingPath, doubanRegions, seriesTypes, type Option } from './doubanFilters';
 
 const names = {
   bangumi: ['Bangumi', 'Bangumi'],
@@ -58,7 +61,6 @@ type Item = {
 };
 type Listing = { items: Item[]; next?: string };
 type Text = (zh: string, en: string) => string;
-type Option = readonly [string, string, string];
 const providerIds = Object.keys(names) as Provider[];
 const weekdays = [
   ['周一', 'Monday'],
@@ -73,25 +75,22 @@ const media: Option[] = [
   ['movie', '电影', 'Films'],
   ['tv', '剧集', 'TV shows'],
 ];
-const tags: Option[] = [
-  ['热门', '热门', 'Popular'],
-  ['最新', '最新', 'Latest'],
-  ['豆瓣高分', '豆瓣高分', 'Highly rated'],
-];
-const movieRegions: Option[] = [
-  ['全部', '全部地区', 'All regions'],
-  ['华语', '华语', 'Chinese-language'],
-  ['欧美', '欧美', 'Western'],
-  ['韩国', '韩国', 'South Korean'],
-  ['日本', '日本', 'Japanese'],
-];
-const tvRegions: Option[] = [
-  ['tv', '全部地区', 'All regions'],
-  ['tv_domestic', '国产', 'Chinese'],
-  ['tv_american', '欧美', 'Western'],
-  ['tv_japanese', '日本', 'Japanese'],
-  ['tv_korean', '韩国', 'South Korean'],
-];
+const discoverTypes = [
+  { id: 'movie', provider: 'douban', zh: '电影', en: 'Films' },
+  { id: 'tv', provider: 'douban', zh: '剧集', en: 'Series' },
+  { id: 'shortdrama', provider: 'shortdrama', zh: '短剧', en: 'Short dramas' },
+] as const;
+const allTypes = discoverTypes.map(({ id }) => id);
+type DiscoverType = (typeof allTypes)[number];
+function readDiscoverTypes(key: string): DiscoverType[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (Array.isArray(saved)) return allTypes.filter((id) => saved.includes(id));
+  } catch {
+    // The page still works with the default categories when storage is unavailable.
+  }
+  return allTypes;
+}
 const feeds: Option[] = [
   ['mikan', '蜜柑计划', 'Mikan'],
   ['dmhy', '动漫花园', 'DMHY'],
@@ -143,6 +142,26 @@ function Select({
     </label>
   );
 }
+function FilterStrip({ label, selected, options, choose, t }: {
+  label: string;
+  selected: string;
+  options: readonly Option[];
+  choose: (id: string) => void;
+  t: Text;
+}) {
+  return (
+    <div className="discovery-filter-row" role="group" aria-label={label}>
+      <span aria-hidden="true">{label}</span>
+      <div>
+        {options.map(([id, zh, en]) => (
+          <button key={id} type="button" aria-pressed={id === selected} onClick={() => choose(id)}>
+            {t(zh, en)}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 function dayString(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
@@ -152,6 +171,7 @@ function defaults(provider: Provider, status: Status) {
   return {
     q: '',
     kind: 'movie',
+    group: 'series',
     tag: '热门',
     category: '全部',
     feed: 'mikan',
@@ -251,14 +271,7 @@ function listingPath(id: Provider, f: Filters, cursor: string | undefined) {
     case 'bangumi':
       return query('/api/bangumi/calendar', { weekday: f.weekday });
     case 'douban':
-      return f.mode === 'categories'
-        ? query('/api/douban/categories', {
-            kind: f.kind,
-            category: f.kind === 'tv' ? 'tv' : f.tag,
-            type: f.category,
-            page: cursor,
-          })
-        : query('/api/douban', { type: f.kind, tag: f.tag, page: cursor });
+      return doubanListingPath(f, cursor);
     case 'tmdb':
       if (f.mode === 'actor')
         return q ? query('/api/tmdb/actor', { type: f.kind, actor: q, page: cursor }) : '';
@@ -366,6 +379,7 @@ function ResultCard({
   const links = isVideo(provider) ? videoLinks(provider, item.id) : undefined;
   const poster = useProviderPoster(item.image && /^https?:\/\//i.test(item.image) ? item.image : '', isCatalogue(provider) ? provider : undefined);
   const image = poster && poster !== failed ? poster : undefined;
+  const posterRating = provider === 'douban' && item.rating && Number(item.rating) > 0;
   const day = item.weekday ? weekdays[item.weekday - 1] : undefined;
   let date = item.date;
   if (date && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(date)) {
@@ -400,6 +414,7 @@ function ResultCard({
               <Play size={16} fill="currentColor" />
             </span>
           )}
+          {posterRating && <span className="discovery-poster-rating"><Star size={12} fill="currentColor" />{item.rating}</span>}
         </span>
       )}
       <span className="discovery-caption">
@@ -409,8 +424,8 @@ function ResultCard({
           <small>
             {(day || date) && <span>{[day && t(day[0], day[1]), date].filter(Boolean).join(' · ')}</span>}
             {item.rating && (
-              <span className="discovery-rating">
-                <Star size={13} role="img" aria-label={t('评分', 'Rating')} />
+              <span className={posterRating ? 'sr-only' : 'discovery-rating'}>
+                {posterRating ? `${t('豆瓣评分', 'Douban rating')} ` : <Star size={13} role="img" aria-label={t('评分', 'Rating')} />}
                 {item.rating}
               </span>
             )}
@@ -497,27 +512,48 @@ function Browser({
   t,
   lang,
   entry,
+  defaultKind,
 }: {
   id: Provider;
   status: Status;
   t: Text;
   lang: Lang;
   entry?: DiscoveryHistory;
+  defaultKind?: 'movie' | 'tv';
 }) {
   const location = useLocation();
+  const [params] = useSearchParams();
   const navigate = useNavigate();
-  const [applied] = useState(() => ({ ...defaults(id, status), ...entry?.filters }));
+  const [initial] = useState(() => ({ ...defaults(id, status), ...entry?.filters }));
+  const applied = id === 'douban' ? { ...initial, ...doubanFilters(params, defaultKind) } : initial;
   const [draft, setDraft] = useState(applied);
   const pages = entry?.pages ?? [];
   const [player, setPlayer] = useState<Item>();
   const playButton = useRef<HTMLButtonElement | null>(null);
+  const mediaHeading = useRef<HTMLHeadingElement>(null);
   const listUrl = location.pathname + location.search;
   function openList(filters: Filters, pages: string[]) {
-    void navigate(listUrl, { state: { discovery: { provider: id, filters, pages } } });
+    void navigate(id === 'douban' ? doubanFilterPath(filters) : listUrl, {
+      replace: id === 'douban' || location.state?.fromHomeShelf === true,
+      state: { ...location.state, discovery: { provider: id, filters, pages } },
+    });
+  }
+  function changePage(pages: string[]) {
+    openList(applied, pages);
+    if (id === 'douban') mediaHeading.current?.focus();
+  }
+  function selectDouban(key: 'view' | 'genre' | 'chart' | 'region', value: string) {
+    const next = new URLSearchParams(params);
+    next.set(key, value);
+    if (key === 'genre' || key === 'view') {
+      next.delete('region');
+      next.delete('chart');
+    }
+    openList({ ...applied, ...doubanFilters(next, defaultKind) }, []);
   }
   function openDetail({ id: subjectId, title }: Item) {
     void navigate(listUrl, {
-      state: { discovery: { provider: id, filters: applied, pages, detail: { id: subjectId, title, from: location.key } } },
+      state: { ...location.state, discovery: { provider: id, filters: applied, pages, detail: { id: subjectId, title, from: location.key } } },
       preventScrollReset: true,
     });
   }
@@ -573,6 +609,7 @@ function Browser({
       : id === 'shortdrama' ? ['discovery', path, user, cms && [...cms].sort()] : ['discovery', path],
     queryFn: ({ signal }) => isCatalogue(id) && catalogueRoute ? providerListing(id, path, catalogueRoute.choice, siteMode, signal) : api<Listing>(path, { signal }),
     enabled: Boolean(path) && info?.available === true && (id !== 'shortdrama' || !!cms?.size) && (id !== 'douban' || douban === true),
+    staleTime: id === 'douban' ? 120_000 : undefined,
     retry: false,
   });
   const actor = id === 'tmdb' && draft.mode === 'actor';
@@ -684,7 +721,7 @@ function Browser({
       const source = new URLSearchParams(item.url.slice('/play?'.length)).get('source');
       return source !== null && cms?.has(source);
     }) : data.data.items;
-    const layout = artworkLayout(id, items);
+    const layout = id === 'douban' ? 'portrait' : artworkLayout(id, items);
     results = (
       <>
         {items.length === 0 ? (
@@ -696,6 +733,7 @@ function Browser({
           <ul
             className="discovery-results"
             data-layout={layout}
+            data-catalogue={id === 'douban' || undefined}
             role="list"
             aria-label={t('发现结果', 'Discovery results')}
           >
@@ -725,26 +763,44 @@ function Browser({
     data.isSuccess && data.data.next && !pages.includes(data.data.next) ? data.data.next : undefined;
   const direct = isVideo(id) && directVideoId(id, applied.q.trim());
   const directLinks = direct && isVideo(id) && videoLinks(id, direct);
+  const charts = doubanCharts(applied.kind, applied.group, applied.mode);
+  const regions = doubanRegions(applied.kind, applied.group);
+  const mediaName = applied.kind === 'tv' ? seriesTypes.find(([key]) => key === applied.group) ?? seriesTypes[0] : ['movie', '电影', 'Films'];
   return (
     <>
       <div className="discovery-fields">
-        <h2>{name}</h2>
-        <form className="discovery-form" onSubmit={submit} aria-label={name}>
-          {(id === 'tmdb' || id === 'douban') && (
+        {id === 'douban' ? (
+          <>
+            <header className="discovery-media-heading">
+              <div><h2 ref={mediaHeading} tabIndex={-1}>{t(mediaName[1], mediaName[2])}</h2><p>{t('来自豆瓣的片单', 'Lists from Douban')}</p></div>
+              <label>
+                {t('浏览方式', 'Browse by')}
+                <select value={applied.mode === 'list' ? 'tags' : 'charts'} onChange={(e) => selectDouban('view', e.target.value)}>
+                  <option value="charts">{t('分类榜单', 'Category charts')}</option>
+                  <option value="tags">{t('标签片单', 'Tagged lists')}</option>
+                </select>
+              </label>
+            </header>
+            <div className="discovery-media-filters">
+              {applied.kind === 'tv' && applied.mode === 'categories' && (
+                <FilterStrip label={t('类型', 'Type')} selected={applied.group} options={seriesTypes}
+                  choose={(value) => selectDouban('genre', value)} t={t} />
+              )}
+              {charts.length > 1 && <FilterStrip label={t('分类', 'Chart')} selected={applied.tag} options={charts}
+                choose={(value) => selectDouban('chart', value)} t={t} />}
+              {applied.mode === 'categories' && regions.length > 1 && (
+                <FilterStrip label={t('地区', 'Region')} selected={applied.category} options={regions}
+                  choose={(value) => selectDouban('region', value)} t={t} />
+              )}
+            </div>
+          </>
+        ) : (
+          <><h2>{name}</h2><form className="discovery-form" onSubmit={submit} aria-label={name}>
+          {id === 'tmdb' && (
             <fieldset className="discovery-filter-set">
               <legend>{t('片单', 'List selection')}</legend>
-              {select('mode', t('浏览方式', 'Browse by'), id === 'tmdb' ? views : [
-                ['list', '标签片单', 'Tagged lists'],
-                ['categories', '分类榜单', 'Category charts'],
-              ])}
+              {select('mode', t('浏览方式', 'Browse by'), views)}
               {select('kind', t('类型', 'Type'), media)}
-            </fieldset>
-          )}
-          {id === 'douban' && (
-            <fieldset className="discovery-filter-set">
-              <legend>{t('榜单筛选', 'Chart filters')}</legend>
-              {(draft.mode === 'list' || draft.kind === 'movie') && select('tag', t('榜单', 'Chart'), tags)}
-              {draft.mode === 'categories' && select('category', t('地区', 'Region'), draft.kind === 'tv' ? tvRegions : movieRegions)}
             </fieldset>
           )}
           {id === 'acg' && select('feed', t('订阅源', 'Feed'), feeds)}
@@ -849,7 +905,7 @@ function Browser({
                 ? t('搜索', 'Search')
                 : t('浏览', 'Browse')}
           </button>
-        </form>
+        </form></>)}
       </div>
       {data.data?.fallback && <p role="status" className="discovery-route-status">{t('官方线路暂时不可用，本次日历已通过 CMLiussss 加载。', 'The official route is unavailable. This calendar loaded via CMLiussss.')}</p>}
       {results}
@@ -866,7 +922,7 @@ function Browser({
             type="button"
             className="secondary"
             disabled={!pages.length}
-            onClick={() => openList(applied, pages.slice(0, -1))}
+            onClick={() => changePage(pages.slice(0, -1))}
           >
             <ArrowLeft size={16} />
             {t('上一页', 'Previous')}
@@ -876,7 +932,7 @@ function Browser({
             type="button"
             className="secondary"
             disabled={!next}
-            onClick={() => next && openList(applied, [...pages, next])}
+            onClick={() => next && changePage([...pages, next])}
           >
             {t('下一页', 'Next')}
             <ArrowRight size={16} />
@@ -894,7 +950,17 @@ export default function Discovery() {
   const t: Text = (zh, en) => (lang === 'zh' ? zh : en);
   const [params] = useSearchParams();
   const location = useLocation();
+  const navigate = useNavigate();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const tabs = useRef<HTMLElement>(null);
   const { user, permissions } = usePlugins();
+  const storageKey = `lune.discovery.types.${user}`;
+  const [shown, setShown] = useState(() => readDiscoverTypes(storageKey));
+  const [draft, setDraft] = useState<DiscoverType[]>();
+  const fromHomeShelf = location.state?.fromHomeShelf === true;
+  useLayoutEffect(() => {
+    if (fromHomeShelf) heading.current?.focus({ preventScroll: true });
+  }, [fromHomeShelf]);
   const aiEnabled = permissions?.enabled.has('ai-recommend') === true;
   const status = useQuery({
     queryKey: ['/api/discovery/providers', user],
@@ -904,35 +970,106 @@ export default function Discovery() {
   });
   const visibleProviders = providerIds.filter(
     (p) => {
+      if (p === 'douban' || p === 'shortdrama') return false;
       if (p === 'ai' && !aiEnabled) return false;
       return (p !== 'netdisk' && p !== 'ai') ||
         status.data?.providers.some((info) => info.id === p && info.available);
     },
   );
+  const usableTypes = discoverTypes.filter(({ provider }) =>
+    status.data?.providers.some((info) => info.id === provider && info.available) &&
+    (provider !== 'douban' || permissions?.enabled.has('douban-catalog')),
+  );
+  const preferredTypes = usableTypes.filter(({ id }) => shown.includes(id));
+  const requested = params.get('provider');
   const id =
-    visibleProviders.find((p) => p === params.get('provider')) ??
+    (requested === 'douban' || requested === 'shortdrama' ? requested : visibleProviders.find((p) => p === requested)) ??
+    preferredTypes[0]?.provider ??
     visibleProviders.find((p) => status.data?.providers.some((info) => info.id === p && info.available)) ??
     'bangumi';
+  const activeType = id === 'douban' ? requested ? doubanFilters(params).kind : (preferredTypes[0]?.id ?? 'movie') : id;
+  const visibleTypes = usableTypes.filter(({ id }) => shown.includes(id) || id === activeType);
+  useLayoutEffect(() => {
+    const nav = tabs.current;
+    const selected = nav?.querySelector('a[aria-current="page"]');
+    if (!nav || !selected) return;
+    const frame = nav.getBoundingClientRect();
+    const tab = selected.getBoundingClientRect();
+    if (tab.left < frame.left) nav.scrollLeft += tab.left - frame.left;
+    if (tab.right > frame.right) nav.scrollLeft += tab.right - frame.right;
+  }, [activeType, visibleTypes.length, visibleProviders.length]);
   const saved = location.state?.discovery as DiscoveryHistory | undefined;
   const entry = saved?.provider === id ? saved : undefined;
+  function saveTypes() {
+    if (!draft) return;
+    setShown(draft);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(draft));
+    } catch {
+      // Keep the selection for the current visit.
+    }
+    setDraft(undefined);
+    if (allTypes.some((type) => type === activeType && !draft.includes(type)))
+      void navigate('/discover', { replace: true, state: { fromHomeShelf } });
+  }
+  function backHome(event: MouseEvent<HTMLAnchorElement>) {
+    if (!fromHomeShelf || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    void navigate(-1);
+  }
   return (
     <section className="discovery-page">
-      <h1>{t('发现', 'Discover')}</h1>
-      <nav className="discovery-nav" aria-label={t('内容服务', 'Content providers')}>
+      <header className="discovery-heading">
+        <div>
+          <Link to="/" onClick={backHome} className="discovery-home">
+            <ArrowLeft size={16} aria-hidden />{t('返回首页', 'Back to home')}
+          </Link>
+          <h1 ref={heading} tabIndex={-1}>{t('发现', 'Discover')}</h1>
+        </div>
+        <Button className="secondary" aria-haspopup="dialog" onPress={() => setDraft(shown)}>
+          <Settings2 size={17} aria-hidden />{t('页面设置', 'Page settings')}
+        </Button>
+      </header>
+      <nav ref={tabs} className="discovery-nav" aria-label={t('内容服务', 'Content providers')}>
+        {visibleTypes.map((item) => (
+          <Link key={item.id} to={query('/discover', { provider: item.provider, kind: item.provider === 'douban' ? item.id : undefined })}
+            replace={fromHomeShelf} state={{ fromHomeShelf }} aria-current={item.id === activeType ? 'page' : undefined}>
+            {t(item.zh, item.en)}
+          </Link>
+        ))}
         {visibleProviders.map((p) => (
-          <Link key={p} to={query('/discover', { provider: p })} aria-current={p === id ? 'page' : undefined}>
+          <Link key={p} to={query('/discover', { provider: p })} replace={fromHomeShelf} state={{ fromHomeShelf }} aria-current={p === id ? 'page' : undefined}>
             {t(names[p][0], names[p][1])}
           </Link>
         ))}
       </nav>
+      {draft && (
+        <IdentityDialog title={t('发现页面设置', 'Discover page settings')} onDismiss={() => setDraft(undefined)}>
+          <fieldset className="discovery-type-settings">
+            <legend>{t('显示分类', 'Show categories')}</legend>
+            {discoverTypes.map(({ id, zh, en }) => (
+              <label key={id}>
+                <input type="checkbox" checked={draft.includes(id)}
+                  onChange={(e) => setDraft(e.target.checked ? [...draft, id] : draft.filter((type) => type !== id))} />
+                {t(zh, en)}
+              </label>
+            ))}
+          </fieldset>
+          <div className="discovery-settings-actions">
+            <Button className="primary" onPress={saveTypes}>{t('保存', 'Save')}</Button>
+            <Button className="secondary" onPress={() => setDraft(undefined)}>{t('取消', 'Cancel')}</Button>
+          </div>
+        </IdentityDialog>
+      )}
       {status.isPending ? (
         <Waiting />
       ) : status.isError ? (
         <Problem retry={() => void status.refetch()}>{localizedError(status.error, t)}</Problem>
       ) : (
         <Browser
-          key={`${user}:${id}:${entry?.playerFrom ?? entry?.detail?.from ?? location.key}`}
+          key={`${user}:${id}:${id === 'douban' ? '' : entry?.playerFrom ?? entry?.detail?.from ?? location.key}`}
           id={id}
+          defaultKind={activeType === 'tv' ? 'tv' : 'movie'}
           entry={entry}
           status={status.data}
           t={t}
