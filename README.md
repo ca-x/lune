@@ -25,7 +25,7 @@ docker compose up -d --build
 
 访问 `http://localhost:3000`，用 `.env` 中的站长账号登录。Compose 使用名为 `lune-data` 的持久卷。设置 `LUNE_PORT` 可以更改宿主机端口。
 
-也可直接使用已构建镜像。在 `.env` 中加入 `LUNE_IMAGE=ghcr.io/ca-x/lune:0.3.0`，运行 `docker compose pull` 和 `docker compose up -d --no-build`。镜像支持 Linux amd64 和 arm64。
+也可直接使用已构建镜像。在 `.env` 中加入 `LUNE_IMAGE=ghcr.io/ca-x/lune:0.3.1`，运行 `docker compose pull` 和 `docker compose up -d --no-build`。镜像支持 Linux amd64 和 arm64。
 
 懒猫微服适配包、安装说明和版本记录见[月白懒猫适配仓库](https://github.com/lazycat-contrib/lune-lzcapp)。
 

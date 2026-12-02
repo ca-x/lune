@@ -25,7 +25,7 @@ docker compose up -d --build
 
 Open `http://localhost:3000` and sign in with the owner credentials. Compose persists the database in the `lune-data` volume. Set `LUNE_PORT` to change the host port.
 
-To use the published image, add `LUNE_IMAGE=ghcr.io/ca-x/lune:0.3.0` to `.env`, then run `docker compose pull` and `docker compose up -d --no-build`. Images are available for Linux amd64 and arm64.
+To use the published image, add `LUNE_IMAGE=ghcr.io/ca-x/lune:0.3.1` to `.env`, then run `docker compose pull` and `docker compose up -d --no-build`. Images are available for Linux amd64 and arm64.
 
 The LazyCat MicroServer package, installation guide and release history are available in the [LazyCat packaging repository](https://github.com/lazycat-contrib/lune-lzcapp).
 

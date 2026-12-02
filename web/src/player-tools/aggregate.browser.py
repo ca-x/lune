@@ -1,7 +1,7 @@
 """Exercise title playback with a real Lune server, loopback CMS sites and decoded video.
 
 uv run --with playwright python web/src/player-tools/aggregate.browser.py BINARY --chromium /path/to/chrome
-Use --dist DIR for an independently built frontend. --evidence DIR saves two screenshots.
+Use --dist DIR for an independently built frontend. --evidence DIR saves screenshots.
 """
 import argparse
 import json
@@ -101,8 +101,10 @@ def english(app, browser, options):
     try:
         start = time.monotonic()
         page.goto(address(app, index=1, time=3), wait_until='domcontentloaded')
-        status = page.locator('.aggregate-status')
-        expect(status).to_contain_text('Searched')
+        progress = page.get_by_role('progressbar', name='Source search progress')
+        expect(progress).to_be_visible()
+        expect(page.locator('.aggregate-loading-counts')).to_contain_text('Searched')
+        assert progress.evaluate('p => p.max > 0 && p.value >= 0 && p.value <= p.max')
         if options.evidence:
             page.screenshot(path=options.evidence / 'lune-aggregate-search-en.png')
         stable(page, 'fast')
@@ -133,13 +135,15 @@ def english(app, browser, options):
 
 def mobile(app, browser, options):
     state = {'candidates': [None, {**hint('remake'), 'year': '2018'}, hint('pinned'), hint('fast')], 'autoplay': False}
-    ctx, page, errors, reads = launch(app, browser, options, 'zh-CN', 375, state)
+    ctx, page, errors, reads = launch(app, browser, options, 'zh-CN', 320, state)
     held = []
     ctx.route('**/api/detail?source=pinned&*', lambda r: held.append(r))
     try:
+        page.emulate_media(reduced_motion='reduce')
         start = time.monotonic()
         page.goto(address(app), wait_until='domcontentloaded')
         expect(page.locator('.aggregate-status')).to_contain_text('正在连接 Pinned')
+        assert page.locator('.aggregate-loading-signal').evaluate("el => getComputedStyle(el, '::after').animationName") == 'none'
         page.locator('.aggregate-options summary').press('Enter')
         if options.evidence:
             page.screenshot(path=options.evidence / 'lune-aggregate-search-zh.png')
@@ -191,6 +195,9 @@ def exhausted(app, browser, options):
         page.goto(address(app), wait_until='domcontentloaded')
         retry = page.get_by_role('button', name='Retry', exact=True)
         expect(retry).to_be_visible()
+        expect(page.locator('.aggregate-loading')).to_have_count(0)
+        if options.evidence:
+            page.screenshot(path=options.evidence / 'lune-aggregate-exhausted-en.png')
         assert reads == ['fail' + str(i) for i in range(8)], reads
         page.wait_for_timeout(500)
         assert len(reads) == 8

@@ -301,6 +301,8 @@ export default function AggregatePlayer({
       )
     : t("正在查找可播放的片源", "Finding a playable source");
   const manual = !smart || rankError || !!round.manual;
+  const loading = !exhausted && (!manual || !!current);
+  const showSearchProgress = !current && progress.total > 0;
   const presented = order.length
     ? [...candidates].sort((a, b) => {
         const index = (c: SourceCandidate) => {
@@ -322,13 +324,13 @@ export default function AggregatePlayer({
     <>
       {!ready && (
         <section
-          className="aggregate-lookup"
+          className={`aggregate-lookup${loading ? " aggregate-lookup-loading" : ""}`}
           aria-label={t("片源匹配", "Source matching")}
         >
           {!film && (
             <>
               {back}
-              <h1>{title}</h1>
+              {!loading && <h1>{title}</h1>}
             </>
           )}
           {manual && !current ? (
@@ -357,20 +359,46 @@ export default function AggregatePlayer({
               )}
             </Problem>
           ) : (
-            <div className="aggregate-status" role="status">
-              <Radio size={19} aria-hidden="true" />
-              <strong>{status}</strong>
-              <span>
-                {progress.total > 0 &&
-                  t(
-                    `已搜索 ${progress.done}/${progress.total} · `,
-                    `Searched ${progress.done}/${progress.total} · `,
+            <div
+              className="aggregate-loading"
+              data-compact={film ? "" : undefined}
+            >
+              <div className="aggregate-loading-signal" aria-hidden="true">
+                <Radio size={24} />
+              </div>
+              <div className="aggregate-loading-copy">
+                {!film && <h1>{title}</h1>}
+                <div className="aggregate-status" role="status">
+                  {status}
+                </div>
+              </div>
+              {!film && (
+                <div className="aggregate-loading-progress">
+                  {showSearchProgress && (
+                    <progress
+                      aria-label={t("搜索片源进度", "Source search progress")}
+                      value={progress.done}
+                      max={progress.total}
+                    />
                   )}
-                {t(
-                  `已匹配 ${sourceCount} 个片源`,
-                  `${sourceCount} matching ${sourceCount === 1 ? "source" : "sources"}`,
-                )}
-              </span>
+                  <div className="aggregate-loading-counts">
+                    {progress.total > 0 && (
+                      <span>
+                        {t(
+                          `已搜索 ${progress.done}/${progress.total}`,
+                          `Searched ${progress.done}/${progress.total}`,
+                        )}
+                      </span>
+                    )}
+                    <span>
+                      {t(
+                        `已匹配 ${sourceCount} 个片源`,
+                        `${sourceCount} matching ${sourceCount === 1 ? "source" : "sources"}`,
+                      )}
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
           {candidates.length > 0 && (
