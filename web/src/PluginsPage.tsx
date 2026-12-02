@@ -43,6 +43,9 @@ const fixed: Record<string, readonly [string, string]> = {
   "ai-recommend": ["AI 观影推荐", "AI recommendations"],
   "resource-search": ["资源搜索", "Resource search"],
   "qbittorrent": ["qBittorrent 远程下载", "qBittorrent downloads"],
+  "openlist": ["OpenList 影库与离线下载", "OpenList library and downloads"],
+  "server-video-download": ["服务器视频下载", "Server video downloads"],
+  "xiaoya": ["小雅影库", "Xiaoya library"],
   "remote-backup": ["远程备份与恢复", "Remote backup and restore"],
   "douban-catalog": ["豆瓣片单与影片资料", "Douban lists and metadata"],
   "smart-source": ["智能选源", "Smart source selection"],
@@ -59,7 +62,10 @@ function settingsPath(plugin: Plugin, owner: boolean) {
     case "magnet-player": return plugin.enabled ? "/magnet" : undefined;
     case "remote-backup": return owner && plugin.enabled ? "/admin?section=backup" : undefined;
     case "nas-library": return owner && plugin.enabled ? "/nas?section=connections" : undefined;
-    case "qbittorrent": return owner && plugin.enabled ? "/downloads" : undefined;
+    case "qbittorrent":
+    case "openlist": return owner && plugin.enabled ? `/downloads?tab=${plugin.id}` : undefined;
+    case "server-video-download": return plugin.enabled ? "/downloads" : undefined;
+    case "xiaoya": return owner && plugin.enabled ? "/admin?section=sources&sourcesTab=add" : undefined;
     default: return undefined;
   }
 }

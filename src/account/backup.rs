@@ -25,7 +25,8 @@ use chacha20poly1305::{
 use md5::Md5;
 use rand::{RngCore, rngs::OsRng};
 use sea_orm::{
-    ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter,
+    TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -93,7 +94,10 @@ async fn snapshot(db: &DatabaseConnection, owner: String) -> Result<Snapshot, Er
         created: now(),
         config,
         users,
-        entries: entry::Entity::find().all(&tx).await?,
+        entries: entry::Entity::find()
+            .filter(entry::Column::Kind.ne(crate::player_tools::ARCHIVE_KIND))
+            .all(&tx)
+            .await?,
         invites: invite::Entity::find().all(&tx).await?,
         nas: crate::nas::index::export(&tx).await?,
     };
@@ -235,6 +239,11 @@ async fn finish_import(
         let _cache_guard = s.catalog.fence_restore(&s.db).await?;
         restore_checked(&s.db, &s.owner, data, Some((headers, target))).await?;
     }
+    if let Ok(archive) = s.plugins.service::<crate::player_tools::Archive>()
+        && archive.prune(&s.db).await.is_err()
+    {
+        tracing::warn!("offline video cleanup will be retried at the next download");
+    }
     // The transaction is committed. Each job also checks its session on access and on a timer.
     let cleanup_pending = !matches!(
         tokio::time::timeout(
@@ -297,6 +306,7 @@ async fn restore_checked(
     }
     super::federation::validate_backup(&data.entries, &data.owner, owner)?;
     crate::config::validate(&data.config)?;
+    crate::openlist::validate(&data.config)?;
     data = tokio::task::spawn_blocking(move || {
         super::profile::normalize_backup(&mut data.entries)?;
         Ok::<_, Error>(data)
@@ -352,6 +362,9 @@ async fn restore_checked(
         u.into_active_model().reset_all().insert(&tx).await?;
     }
     for mut item in data.entries {
+        if item.kind == crate::player_tools::ARCHIVE_KIND {
+            continue;
+        }
         if item.username == data.owner {
             item.username = owner.into();
         }

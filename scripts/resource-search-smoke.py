@@ -34,7 +34,7 @@ class MagnetSearch(FixtureHandler):
 
 
 def path(username, term='release'):
-    return '/api/resource-search?' + urlencode(dict(expectedUser=username, q=term, kind='magnet', lang='zh'))
+    return '/api/resource-search?' + urlencode(dict(expectedUser=username, q=term, kind='magnet', lang='zh', provider='cilisousuo'))
 
 
 def run(binary):

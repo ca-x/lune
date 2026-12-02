@@ -53,7 +53,7 @@ function SourceRow({ source, selected, readOnly, onSelect, onToggle }: {
   );
 }
 
-export function SourcePreferences({ kind = "playback" }: { kind?: "playback" | "iptv" }) {
+export function SourcePreferences({ kind = "playback", standalone = false }: { kind?: "playback" | "iptv"; standalone?: boolean }) {
   const t = useText();
   const { list, user } = usePlugins();
   const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
@@ -95,7 +95,7 @@ export function SourcePreferences({ kind = "playback" }: { kind?: "playback" | "
   return (
     <section className="admin-section playback-preferences">
       <header>
-        <h2>{kind === "iptv" ? t("当前账号的直播源", "Live TV sources for this account") : t("当前账号的播放源", "Playback sources for this account")}</h2>
+        {(!standalone || kind === "iptv") && <h2>{kind === "iptv" ? t("当前账号的直播源", "Live TV sources for this account") : t("我的播放源", "My playback sources")}</h2>}
         <p>{t("更改只影响当前账号。", "Changes apply to this account.")}</p>
       </header>
       {list.isPending ? <Waiting /> : list.isError ? (
@@ -164,8 +164,8 @@ export default function PlaybackSources({ kind = "playback" }: { kind?: "playbac
   const t = useText();
   return (
     <div className="identity-admin">
-      <header className="page-intro"><h1>{kind === "iptv" ? t("直播源", "Live TV sources") : t("播放源", "Playback sources")}</h1></header>
-      <SourcePreferences kind={kind} />
+      <header className="page-intro"><h1>{kind === "iptv" ? t("直播源", "Live TV sources") : t("我的播放源", "My playback sources")}</h1></header>
+      <SourcePreferences kind={kind} standalone />
     </div>
   );
 }

@@ -34,12 +34,14 @@ SEGMENT = b'plugin smoke transport stream bytes'
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=')
 POSTER = {'douban': 'https://img9.doubanio.com/view/photo/public/p817.jpg',
           'bangumi': 'https://lain.bgm.tv/pic/cover/l/11/22/817.jpg'}
-BUILTINS = {'qbittorrent': 'tool', 'nas-library': 'playback', 'magnet-player': 'playback',
+BUILTINS = {'openlist': 'tool', 'qbittorrent': 'tool',
+            'nas-library': 'playback', 'magnet-player': 'playback',
             'resource-search': 'tool', 'remote-backup': 'tool', 'douban-catalog': 'metadata',
             'douban-data': 'metadata', 'douban-image': 'metadata', 'bangumi-data': 'metadata',
-            'bangumi-image': 'metadata', 'smart-source': 'tool', 'ai-recommend': 'tool', 'watch-together': 'tool',
-            'bing-wallpaper': 'appearance'}
-DEFAULT_OFF = {'nas-library', 'magnet-player', 'watch-together', 'bing-wallpaper', 'ai-recommend'}
+            'bangumi-image': 'metadata', 'smart-source': 'tool', 'server-video-download': 'tool', 'ai-recommend': 'tool', 'watch-together': 'tool',
+            'xiaoya': 'playback', 'bing-wallpaper': 'appearance'}
+DEFAULT_OFF = {'nas-library', 'magnet-player', 'watch-together', 'bing-wallpaper', 'ai-recommend',
+               'openlist', 'xiaoya', 'server-video-download'}
 LABELS = {'cms:slow': '南站 Archive', 'cms:fast': 'North·观测台', 'iptv:fast': '海岸 Coast',
           'iptv:slow': '南站 Live', 'emby:fast': '家庭 Cinema'}
 VIEWER = 'plugin_viewer'

@@ -16,6 +16,7 @@ async fn provider(routes: Router) -> ResourceSearch {
         movies: Some(url.clone()),
         magnets: Some(url.clone()),
         music: Some(url),
+        feeds: std::array::from_fn(|_| None),
         ..Default::default()
     }
 }
@@ -27,6 +28,7 @@ fn query(kind: Kind) -> Search {
         q: " 春 & Moon ".into(),
         lang: Lang::Zh,
         quality: None,
+        provider: None,
         limit: Some(3),
     }
 }
@@ -145,9 +147,37 @@ async fn music_uses_public_joox_album_search_and_official_album_links() {
 }
 
 fn detail_page(id: &str) -> String {
+    let hash = if id == "b" {
+        "1234567890abcdef1234567890abcdef12345678"
+    } else {
+        HASH
+    };
     format!(
-        r#"<h1 class="title">{id} &amp; 月</h1><dt>文件大小 :</dt> <dd>1.79GB</dd><input value='magnet:?dn=first&amp;amp;xt=urn:btih:{HASH}&amp;amp;xs=https://other.invalid/meta&amp;amp;tr=http://other.invalid' id='input-magnet'>"#
+        r#"<h1 class="title">{id} &amp; 月</h1><dt>文件大小 :</dt> <dd>1.79GB</dd><input value='magnet:?dn=first&amp;amp;xt=urn:btih:{hash}&amp;amp;xs=https://other.invalid/meta&amp;amp;tr=http://other.invalid' id='input-magnet'>"#
     )
+}
+
+#[tokio::test]
+async fn feeds_deduplicate_and_keep_successes_when_one_is_unavailable() {
+    let routes = Router::new()
+        .route("/mirror/", get(|| async { format!("<rss xmlns:n='https://nyaa.si'><channel><item><title>From Nyaa</title><n:infoHash>{HASH}</n:infoHash><n:seeders>5</n:seeders></item></channel></rss>") }))
+        .route("/mirror/RSS/Search", get(|| async { format!("<rss><channel><item><title>From Mikan</title><enclosure url='magnet:?xt=urn:btih:{}'/></item></channel></rss>", HASH.to_uppercase()) }))
+        .route("/mirror/page/1.xml", get(|| async { "<rss><channel><item><title>Torrent metadata</title><enclosure type='application/x-bittorrent' url='/mirror/release.torrent'/></item></channel></rss>" }))
+        .route("/mirror/release.torrent", get(|| async { "d4:infod6:lengthi1e4:name4:Clip12:piece lengthi16384e6:pieces20:AAAAAAAAAAAAAAAAAAAAee" }));
+    let mut service = provider(routes).await;
+    service.feeds = std::array::from_fn(|_| service.magnets.clone());
+    service.magnets = None;
+    let value = serde_json::to_value(service.search(&query(Kind::Magnet)).await.unwrap()).unwrap();
+    assert_eq!(value["partial"], true);
+    assert_eq!(value["results"].as_array().unwrap().len(), 2);
+    assert_eq!(value["results"][0]["provider"], "Mikan");
+    assert_eq!(value["results"][0]["sources"], json!(["Nyaa"]));
+    assert_eq!(value["results"][0]["variants"][0]["seeds"], 5);
+    let mut selected = query(Kind::Magnet);
+    selected.provider = Some(feeds::Provider::Acgrip);
+    let result = service.search(&selected).await.unwrap();
+    assert!(!result.partial);
+    assert_eq!(result.results[0].provider, "ACG.RIP");
 }
 
 #[tokio::test]

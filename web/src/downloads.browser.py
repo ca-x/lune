@@ -3,6 +3,7 @@
 python web/src/downloads.browser.py target/debug/lune --adapter plugins/qbittorrent/target/debug/lune-qbittorrent --chromium /path/to/chromium
 """
 import argparse
+import json
 import re
 import secrets
 import shutil
@@ -26,9 +27,9 @@ class Downloader(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, body, *, login=False):
+    def reply(self, body, *, login=False, mime='text/plain; charset=utf-8'):
         self.send_response(200)
-        self.send_header('Content-Type', 'text/plain; charset=utf-8')
+        self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(len(body)))
         if login:
             self.send_header('Set-Cookie', 'SID=local-test; HttpOnly; Path=/')
@@ -42,7 +43,17 @@ class Downloader(BaseHTTPRequestHandler):
         if 'SID=local-test' not in self.headers.get('Cookie', ''):
             self.send_error(403)
             return
-        if self.path.endswith('/webapiVersion'):
+        target = urlsplit(self.path)
+        if self.server.qbt_browse and target.path == '/private/api/v2/app/defaultSavePath':
+            self.reply(b'/var/fixture')
+        elif self.server.qbt_browse and target.path == '/private/api/v2/app/getDirectoryContent':
+            options = parse_qs(target.query)
+            assert options['mode'] == ['dirs'] and options['withMetadata'] == ['true']
+            path = options['dirPath'][0]
+            assert path in ('/var/fixture', '/var/fixture/Films')
+            directories = [{'name': 'Films', 'type': 'dir'}] if path == '/var/fixture' else []
+            self.reply(json.dumps(directories).encode(), mime='application/json')
+        elif self.path.endswith('/webapiVersion'):
             self.reply(b'2.11.4')
         elif self.path.endswith('/version'):
             self.reply(b'v5.0.0')
@@ -51,7 +62,22 @@ class Downloader(BaseHTTPRequestHandler):
 
     def do_POST(self):
         data = self.rfile.read(int(self.headers.get('Content-Length', 0))).decode()
-        if self.path.endswith('/api/v2/auth/login'):
+        if self.path.startswith('/openlist/api/fs/'):
+            if self.headers.get('Authorization') != self.server.secret:
+                self.send_error(403)
+                return
+            payload = json.loads(data)
+            if self.path.endswith('/list') and payload['path'] in ('/Offline', '/Offline/Series'):
+                rows = [{'name': 'Series', 'is_dir': True}, {'name': 'log.txt', 'is_dir': False}] if payload['path'] == '/Offline' else []
+                self.reply(json.dumps({'code': 200, 'data': {'content': rows, 'total': len(rows)}}).encode())
+            elif self.path.endswith('/get') and payload['path'] == '/Offline/Series':
+                self.reply(b'{"code":200,"data":{"is_dir":true}}')
+            elif self.path.endswith('/add_offline_download') and payload['path'] == '/Offline/Series':
+                self.server.openlist_tasks.append(payload)
+                self.reply(b'{"code":200}')
+            else:
+                self.send_error(404)
+        elif self.path.endswith('/api/v2/auth/login'):
             fields = parse_qs(data)
             if self.path.startswith('/timeout/'):
                 time.sleep(6)
@@ -63,6 +89,8 @@ class Downloader(BaseHTTPRequestHandler):
                 self.reply(b'Ok.', login=True)
         elif self.path.endswith('/api/v2/torrents/add') and MAGNET in unquote_plus(data) and 'SID=local-test' in self.headers.get('Cookie', ''):
             self.server.tasks.append(self.path.split('/')[1])
+            if self.server.qbt_browse:
+                self.server.qbt_destinations.append(parse_qs(data))
             self.reply(b'Ok.')
         else:
             self.send_error(400)
@@ -74,6 +102,14 @@ def session_context(browser, client, width, zh=False):
     ctx.add_cookies([{'name': c.name, 'value': c.value, 'url': client.origin} for c in client.cookies])
     ctx.add_init_script("localStorage.setItem('lune.language', '%s')" % ('zh' if zh else 'en'))
     return ctx
+
+
+def review(page, zh=False):
+    page.get_by_role('button', name='新建任务' if zh else 'New task', exact=True).press('Enter')
+    dialog = page.get_by_role('dialog')
+    dialog.get_by_label('磁力链接' if zh else 'Magnet link').fill(MAGNET)
+    dialog.get_by_role('button', name='下一步' if zh else 'Continue').press('Enter')
+    return dialog
 
 
 def enable(client, user):
@@ -94,14 +130,12 @@ def check_account_switch(browser, app, member, secret, route, post, zh, evidence
     direct = route == '/downloads'
     refocus = not post and (direct or idle)
     submissions = []
-    old.on('request', lambda req: submissions.append(req.post_data_json) if urlsplit(req.url).path == '/api/downloads/tasks' else None)
+    old.on('request', lambda req: submissions.append(req.post_data_json) if req.method == 'POST' and urlsplit(req.url).path == '/api/downloads/tasks' else None)
     try:
         other.goto(origin + '/healthz')
         old.goto(origin + route)
         if direct:
-            old.get_by_label('磁力链接' if zh else 'Magnet link').fill(MAGNET)
-            if post:
-                old.get_by_role('button', name='选择实例' if zh else 'Choose instance').click()
+            review(old, zh)
         else:
             search = old.get_by_role('search')
             search.get_by_role('searchbox').fill('Local fixture')
@@ -147,7 +181,7 @@ def check_account_switch(browser, app, member, secret, route, post, zh, evidence
             alert.get_by_role('button').click()
         assert session.value.json()['username'] == member
         if direct:
-            expect(old.get_by_text('暂无可用实例。' if zh else 'No instances available.', exact=False)).to_be_visible()
+            expect(old.get_by_role('button', name='新建任务' if zh else 'New task', exact=True)).to_have_count(0)
         else:
             expect(old.get_by_text('启用资源搜索插件即可搜索' if zh else 'Enable the Resource search plugin', exact=False)).to_be_visible()
         expect(old.locator('dialog, #download-magnet, .resource-form, .resource-list')).to_have_count(0)
@@ -176,16 +210,17 @@ def verify(browser, app, upstream, daemon, args):
     enable(member, member_name)
     requests, reads, errors = [], [], []
     for page in [oa, mb]:
-        page.on('request', lambda req: requests.append(req.post_data_json) if urlsplit(req.url).path == '/api/downloads/tasks' else None)
+        page.on('request', lambda req: requests.append(req.post_data_json) if req.method == 'POST' and urlsplit(req.url).path == '/api/downloads/tasks' else None)
         page.on('pageerror', lambda error: errors.append(str(error)))
     mb.on('request', lambda req: reads.append(urlsplit(req.url).path))
     for page in [oa, mb]:
         page.goto(origin + '/downloads', wait_until='domcontentloaded')
-    expect(mb.get_by_text('暂无可用实例。', exact=False)).to_be_visible()
+    expect(mb.get_by_role('button', name='新建任务', exact=True)).to_have_count(0)
     endpoint = f'http://127.0.0.1:{daemon.server_port}'
     upstream_secret = daemon.secret = secrets.token_urlsafe(20)
     other_tab = admin.new_page()
-    other_tab.goto(origin + '/downloads', wait_until='domcontentloaded')
+    oa.get_by_role('tab', name='qBittorrent').press('Enter')
+    other_tab.goto(origin + '/downloads?tab=qbittorrent', wait_until='domcontentloaded')
     expect(other_tab.get_by_text('No download instances configured.')).to_be_visible()
 
     def add(name, path, shared):
@@ -221,48 +256,53 @@ def verify(browser, app, upstream, daemon, args):
         expect(oa.get_by_text('Saved ' + name + '.', exact=True)).to_be_visible()
 
     add('Home archive', 'private', False)
-    expect(other_tab.get_by_text('Download to Home archive', exact=True)).to_be_visible()
-    expect(oa.get_by_text('Download to Home archive', exact=True)).to_be_visible()
+    expect(other_tab.get_by_role('button', name='New task', exact=True)).to_be_visible()
+    only = review(oa)
+    expect(only.get_by_text('Download to Home archive', exact=True)).to_be_visible()
+    expect(only.get_by_text('Saves to the instance’s default folder.')).to_be_visible()
+    expect(only.get_by_role('region', name='Remote folder')).to_have_count(0)
+    only.press('Escape')
     add('Household', 'shared', True)
-    expect(oa.get_by_role('button', name='Choose instance')).to_be_visible()
     mb.reload(wait_until='domcontentloaded')
-    expect(mb.get_by_text('下载到「Household」')).to_be_visible()
+    expect(mb.get_by_role('button', name='新建任务', exact=True)).to_be_visible()
     assert 'Home archive' not in mb.locator('body').inner_text()
     assert '/api/qbittorrent/instances' not in reads
     check_layout(mb)
     if args.evidence:
         mb.screenshot(path=args.evidence / '320-member-zh.png')
-    oa.get_by_label('Magnet link').fill(MAGNET)
-    choose = oa.get_by_role('button', name='Choose instance')
-    choose.press('Enter')
-    dialog = oa.get_by_role('dialog')
+    dialog = review(oa)
     confirm = dialog.get_by_role('button', name='Submit task')
     expect(confirm).to_be_disabled()
     assert dialog.locator('input:checked').count() == 0
     dialog.get_by_role('radio', name=re.compile('Home archive')).check()
-    dialog.get_by_role('button', name='Cancel').press('Enter')
+    dialog.press('Escape')
     expect(dialog).to_have_count(0)
     assert requests == [] and daemon.tasks == []
-    choose.press('Enter')
+    review(oa)
     expect(confirm).to_be_disabled()
     dialog.get_by_role('radio', name=re.compile('Home archive')).check()
     oa.set_viewport_size({'width': 320, 'height': 800})
     check_layout(oa)
+    assert dialog.get_by_role('radio').first.evaluate('input => input.getBoundingClientRect().width < 28')
+    assert dialog.locator('.download-choice-list label span').first.evaluate('label => label.getBoundingClientRect().width > 80')
     if args.evidence:
         oa.screenshot(path=args.evidence / '320-picker-en.png')
     confirm.evaluate('b => {b.click(); b.click()}')
     expect(oa.get_by_text('Submitted to Home archive.', exact=True)).to_be_visible(timeout=30000)
     assert len(requests) == 1 and daemon.tasks == ['private']
-    expect(oa.get_by_label('Magnet link')).to_have_value('')
-    mb.get_by_label('磁力链接').fill(MAGNET)
+    expect(oa.get_by_role('dialog')).to_have_count(0)
+    expect(oa.get_by_role('button', name='Remote submissions')).to_have_attribute('aria-pressed', 'true')
+    expect(oa.get_by_text('qBittorrent · Home archive')).to_be_visible()
+    member_dialog = review(mb, zh=True)
+    expect(member_dialog.get_by_text('下载到「Household」')).to_be_visible()
     mb.get_by_role('button', name='提交任务').press('Enter')
     expect(mb.get_by_text('已提交到「Household」。')).to_be_visible(timeout=30000)
     assert daemon.tasks == ['private', 'shared'] and len(requests) == 2
     assert requests[0]['instance'] != requests[1]['instance']
     assert all(set(row) == {'instance', 'magnet', 'provider', 'origin'} and row['origin'] == 'direct' for row in requests)
     # Distinct response-loss case: the browser must not replay a POST automatically.
-    mb.route('**/api/downloads/tasks?*', lambda route: route.abort('connectionreset'))
-    mb.get_by_label('磁力链接').fill(MAGNET)
+    mb.route('**/api/downloads/tasks?*', lambda route: route.abort('connectionreset') if route.request.method == 'POST' else route.continue_())
+    review(mb, zh=True)
     mb.get_by_role('button', name='提交任务').press('Enter')
     expect(mb.get_by_text('未能确认提交结果。', exact=False)).to_be_visible()
     mb.wait_for_function('document.readyState === "complete"')
@@ -273,6 +313,7 @@ def verify(browser, app, upstream, daemon, args):
     shared = next(row for row in rows if row['name'] == 'Household')
     update_url = f"/api/qbittorrent/instances/{shared['id']}?expectedUser={user}"
     update = {k: shared[k] for k in ('name', 'endpoint', 'username', 'enabled', 'revision')}
+    review(mb, zh=True)
     withdrawn = owner.json(update_url, method='PUT', data={**update, 'shared': False})
     mb.get_by_role('button', name='提交任务').click()
     expect(mb.get_by_text('下载实例已变更或无法访问。请重新选择。')).to_be_visible()
@@ -281,6 +322,7 @@ def verify(browser, app, upstream, daemon, args):
     owner.json(update_url, method='PUT', data={**update, 'shared': True, 'revision': withdrawn['revision']})
     oa.reload(wait_until='domcontentloaded')
     # Only owners can load and edit connection details. Empty credentials never echo back.
+    oa.get_by_role('tab', name='qBittorrent').click()
     oa.get_by_role('button', name='Edit Household').click()
     edit = oa.get_by_role('dialog')
     expect(edit.get_by_label('Password', exact=True)).to_have_value('')
@@ -297,12 +339,12 @@ def verify(browser, app, upstream, daemon, args):
     edit.get_by_role('button', name='Save instance').click()
     expect(edit).to_have_count(0)
     mb.reload(wait_until='domcontentloaded')
-    expect(mb.get_by_text('暂无可用实例。', exact=False)).to_be_visible()
-    assert 'Household' not in mb.locator('body').inner_text()
+    expect(mb.get_by_role('button', name='新建任务', exact=True)).to_have_count(0)
+    assert not mb.get_by_role('tab', name='qBittorrent').count()
     oa.get_by_role('button', name='Remove Household').click()
     oa.get_by_role('dialog').get_by_role('button', name='Remove instance').click()
     expect(oa.get_by_text('Removed Household.', exact=True)).to_be_visible()
-    expect(oa.get_by_text('Download to Home archive', exact=True)).to_be_visible()
+    expect(oa.get_by_role('button', name='New task', exact=True)).to_be_visible()
     oa.get_by_role('button', name='Edit Home archive').click()
     expect(oa.get_by_label('Password', exact=True)).to_have_value('')
     oa.keyboard.press('Escape')
@@ -317,20 +359,28 @@ def verify(browser, app, upstream, daemon, args):
     # Long lists keep a neutral initial choice and opaque IDs just like the radio picker.
     for number in range(7):
         owner.json('/api/qbittorrent/instances?expectedUser=' + user, method='POST', status=201,
-                   data={'name': f'Instance {number}', 'endpoint': endpoint + f'/many/{number}'})
+                   data={'name': f'Instance {number}', 'endpoint': endpoint + f'/many/{number}', 'password': daemon.secret})
     oa.reload(wait_until='domcontentloaded')
-    oa.get_by_label('Magnet link').fill(MAGNET)
-    oa.get_by_role('button', name='Choose instance').press('Enter')
-    chooser = oa.get_by_role('dialog')
-    selector = chooser.get_by_role('combobox', name='Download to')
+    chooser = review(oa)
+    selector = chooser.get_by_role('combobox', name='Download instance')
     expect(selector).to_have_value('')
     expect(selector.locator('option')).to_have_count(9)
     expect(chooser.get_by_role('button', name='Submit task')).to_be_disabled()
     selector.select_option(label='Instance 6 · qBittorrent')
     expect(chooser.get_by_role('button', name='Submit task')).to_be_enabled()
     check_layout(oa)
-    chooser.get_by_role('button', name='Cancel').press('Enter')
+    chooser.press('Escape')
     assert len(requests) == 4 and daemon.tasks == ['private', 'shared']
+    daemon.qbt_browse = True
+    chooser = review(oa)
+    chooser.get_by_role('combobox', name='Download instance').select_option(label='Home archive · qBittorrent')
+    chooser.get_by_role('button', name='Films').press('Enter')
+    expect(chooser.get_by_text('/var/fixture/Films', exact=True)).to_be_visible()
+    chooser.get_by_role('button', name='Submit task').press('Enter')
+    expect(oa.get_by_text('Submitted to Home archive.', exact=True)).to_be_visible()
+    assert daemon.qbt_destinations == [{'urls': [MAGNET], 'savepath': ['/var/fixture/Films'], 'autoTMM': ['false']}]
+    daemon.qbt_browse = False
+    verify_openlist(oa, owner, user, daemon, endpoint)
     assert not errors, errors
     admin.close()
     reader.close()
@@ -340,9 +390,44 @@ def verify(browser, app, upstream, daemon, args):
                             ('/resources', False, True), ('/resources', True, False)]:
         check_account_switch(browser, app, member_name, secret, route, post, zh, args.evidence)
     check_account_switch(browser, app, member_name, secret, '/resources', False, False, args.evidence, idle=True)
-    assert daemon.tasks == ['private', 'shared']
+    assert daemon.tasks == ['private', 'shared', 'private']
     print('Two authenticated accounts, two instances, bilingual 320px, keyboard selection, single submission, response loss, cross-tab refresh and read-only connection tests passed.')
     print('Two-tab login changes across direct and resource search: five real HTTP 409 cases, stale catalog refocus, localized refresh, current permissions, stale drafts removed and zero task replays passed.')
+
+
+def verify_openlist(page, owner, user, daemon, endpoint):
+    toggle = f'/api/plugins?expectedUser={user}'
+    settings = f'/api/downloads/openlist?expectedUser={user}'
+    owner.json(toggle, method='PUT', data={'id': 'openlist', 'enabled': True})
+    previous = owner.json(settings)
+    entry = {'id': 'archive', 'name': 'Cloud archive', 'url': endpoint + '/openlist',
+             'token': daemon.secret, 'libraryPath': '/Media', 'downloadPath': '/Offline', 'tool': 'qBittorrent'}
+    result = owner.json(settings, method='PUT', headers={'If-Match': previous['revision']},
+                        data={'OpenListConfig': {'instances': [entry]}})
+    assert result['config']['OpenListConfig']['instances'][0]['token'] == {'stored': True}
+    page.goto(owner.origin + '/downloads?tab=openlist')
+    expect(page.get_by_role('tab', name='OpenList')).to_have_attribute('aria-selected', 'true')
+    form = review(page)
+    expect(form.get_by_role('button', name='Submit task')).to_be_disabled()
+    form.get_by_role('combobox', name='Download instance').select_option(label='Cloud archive · OpenList')
+    expect(form.get_by_text('/Offline', exact=True)).to_be_visible()
+    form.get_by_role('button', name='Series').press('Enter')
+    expect(form.get_by_text('/Offline/Series', exact=True)).to_be_visible()
+    assert not daemon.openlist_tasks
+    form.get_by_role('button', name='Submit task').press('Enter')
+    expect(page.get_by_text('Submitted to Cloud archive.', exact=True)).to_be_visible()
+    recorded = owner.json(f'/api/downloads/tasks?expectedUser={user}')['tasks']
+    assert any(task['provider'] == 'openlist' and task['instance'] == 'Cloud archive' for task in recorded)
+    expect(page.get_by_text('OpenList · Cloud archive')).to_be_visible()
+    assert [task['path'] for task in daemon.openlist_tasks] == ['/Offline/Series']
+    page.get_by_role('tab', name='OpenList').press('Enter')
+    plugins = page.context.new_page()
+    plugins.goto(owner.origin + '/plugins')
+    plugins.get_by_role('switch', name='OpenList library and downloads').press('Space')
+    expect(page.get_by_role('tab', name='OpenList')).to_have_count(0)
+    expect(page.get_by_role('tab', name='Tasks')).to_have_attribute('aria-selected', 'true')
+    plugins.close()
+    print('OpenList directory picker, exact remote destination, sealed instance token and live tab removal passed.')
 
 
 def main():
@@ -356,6 +441,9 @@ def main():
         args.evidence.mkdir(parents=True, exist_ok=True)
     with ThreadingHTTPServer(('127.0.0.1', 0), Downloader) as daemon, setup(args.binary.resolve()) as (app, upstream), sync_playwright() as pw:
         daemon.tasks = []
+        daemon.openlist_tasks = []
+        daemon.qbt_browse = False
+        daemon.qbt_destinations = []
         thread = threading.Thread(target=daemon.serve_forever, daemon=True)
         thread.start()
         try:

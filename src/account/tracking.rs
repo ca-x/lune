@@ -9,7 +9,7 @@ use axum::{
 };
 use chrono::{NaiveDate, Utc};
 use futures_util::{StreamExt, stream};
-use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, TransactionTrait};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, SelectExt, TransactionTrait};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

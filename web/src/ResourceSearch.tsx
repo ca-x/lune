@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { Copy, Download, Play, Search } from "lucide-react";
+import { Activity, Copy, Download, Play, Search } from "lucide-react";
 import { ApiError, message, query } from "./api";
 import { downloadApi, DownloadAccountChanged, useDownloadAction } from "./DownloadAction";
 import { useDownloadAccountChanged } from "./downloadAccount";
@@ -19,12 +19,14 @@ type Variant = {
 type Resource = {
   id: string;
   provider: string;
+  sources?: string[];
   title: string;
   variants: Variant[];
 };
 type SearchResponse = { partial: boolean; results: Resource[] };
-type SearchParams = { q: string; limit: number };
+type SearchParams = { q: string; limit: number; provider?: string };
 type Text = (zh: string, en: string) => string;
+type Health = { trackersTried: number; trackersReporting: number; seeds: number | null; peers: number | null };
 
 function searchError(error: unknown, t: Text) {
   const status = error instanceof ApiError ? error.status : 0;
@@ -104,6 +106,39 @@ function CopyMagnet({ magnet }: { magnet: string }) {
   );
 }
 
+function TorrentHealth({ user, magnet }: { user: string; magnet: string }) {
+  const t = useText();
+  const result = useQuery({
+    queryKey: ["torrent-health", user, magnet],
+    enabled: false,
+    retry: false,
+    networkMode: "always",
+    queryFn: ({ signal }) => downloadApi<Health>(user, query("/api/resource-search/health", { expectedUser: user }), {
+      method: "POST", body: JSON.stringify({ magnet }), signal,
+    }),
+  });
+  const health = result.data;
+  return (
+    <div className="resource-health">
+      <button type="button" className="text-action" aria-disabled={result.isFetching}
+        onClick={() => { if (!result.isFetching) void result.refetch(); }}>
+        <Activity size={16} aria-hidden />
+        {t("检查种子健康度", "Check torrent health")}
+      </button>
+      <small role="status" className="resource-meta">
+        {result.isFetching ? t("正在查询 Tracker…", "Checking trackers…")
+          : result.isError ? t("检查失败，可再次尝试。", "Check failed. You can try again.")
+            : health && (health.seeds === null
+              ? t("Tracker 暂无响应，健康度未知。", "No tracker report. Health is unknown.")
+              : t(
+                `Tracker 报告做种 ${health.seeds}、下载节点 ${health.peers}（${health.trackersReporting}/${health.trackersTried} 响应）`,
+                `Trackers report ${health.seeds} seeds and ${health.peers} leechers (${health.trackersReporting}/${health.trackersTried} answered).`,
+              ))}
+      </small>
+    </div>
+  );
+}
+
 function ResourceResults({ user }: { user: string }) {
   const t = useText(),
     lang = useLang(),
@@ -154,9 +189,10 @@ function ResourceResults({ user }: { user: string }) {
     }
     const filters = new FormData(form);
     const limit = Number(filters.get("limit"));
-    if (submitted?.q === q && submitted.limit === limit) {
+    const provider = String(filters.get("provider") || "") || undefined;
+    if (submitted?.q === q && submitted.limit === limit && submitted.provider === provider) {
       if (!search.isFetching) void search.refetch();
-    } else setSubmitted({ q, limit });
+    } else setSubmitted({ q, limit, provider });
   }
 
   if (download.accountChanged) return download.controls;
@@ -178,6 +214,17 @@ function ResourceResults({ user }: { user: string }) {
                 autoComplete="off"
                 onChange={(event) => event.target.setCustomValidity("")}
               />
+            </label>
+            <label className="resource-source">
+              {t("搜索来源", "Search source")}
+              <select name="provider" defaultValue="">
+                <option value="">{t("全部来源", "All sources")}</option>
+                <option value="mikan">{t("蜜柑计划", "Mikan")}</option>
+                <option value="nyaa">Nyaa</option>
+                <option value="acgrip">ACG.RIP</option>
+                <option value="dmhy">{t("动漫花园", "DMHY")}</option>
+                <option value="cilisousuo">Cilisousuo</option>
+              </select>
             </label>
             <label className="resource-limit">
               {t("结果上限", "Result limit")}
@@ -227,8 +274,8 @@ function ResourceResults({ user }: { user: string }) {
           {search.isSuccess && search.data.partial && (
             <p role="status">
               {t(
-                "部分资源详情暂时不可用，已显示可用结果。",
-                "Some details could not be loaded. Available results are shown below.",
+                "部分来源或资源详情暂时不可用，已显示可用结果。",
+                "Some sources or details could not be loaded. Available results are shown below.",
               )}
             </p>
           )}
@@ -246,7 +293,9 @@ function ResourceResults({ user }: { user: string }) {
                 <li key={JSON.stringify([item.provider, item.id])}>
                   <header>
                     <h3 dir="auto">{item.title}</h3>
-                    <p className="resource-meta">{item.provider}</p>
+                    <p className="resource-meta">{[item.provider, ...item.sources ?? []]
+                      .map((name) => name === "DMHY" ? t("动漫花园", "DMHY") : name === "Mikan" ? t("蜜柑计划", "Mikan") : name)
+                      .join(" · ")}</p>
                   </header>
                   {item.variants.map((variant) => {
                     const { magnet } = variant;
@@ -312,6 +361,7 @@ function ResourceResults({ user }: { user: string }) {
                             </button>
                           )}
                         </div>
+                        <TorrentHealth user={user} magnet={magnet} />
                       </div>
                     );
                   })}

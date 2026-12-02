@@ -186,6 +186,8 @@ function AccountPanel({
   const t = useText(),
     [appearance, setAppearance] = useState(false);
   const nas = usePluginEnabled("nas-library");
+  const openlist = usePluginEnabled("openlist");
+  const xiaoya = usePluginEnabled("xiaoya");
   const watchTogether = usePluginEnabled("watch-together");
   const resourceSearch = usePluginEnabled("resource-search");
   const magnet = usePluginEnabled("magnet-player");
@@ -299,7 +301,7 @@ function AccountPanel({
               {!user.admin && (
                 <Link className="account-action" to="/playback-sources" aria-current={current("/playback-sources")} onClick={close}>
                   <Clapperboard size={18} aria-hidden />
-                  {t("播放源", "Playback sources")}
+                  {t("我的播放源", "My playback sources")}
                 </Link>
               )}
               {resourceSearch && <Link className="account-action" to="/resources" aria-current={current("/resources")} onClick={close}>
@@ -308,7 +310,7 @@ function AccountPanel({
               {magnet && <Link className="account-action" to="/magnet" aria-current={current("/magnet")} onClick={close}>
                 <Magnet size={18} aria-hidden />{t("磁力播放", "Magnet player")}
               </Link>}
-              {(downloads || videoDownloads.data?.download) && <Link className="account-action" to="/downloads" aria-current={current("/downloads")} onClick={close}>
+              {(downloads || openlist || videoDownloads.data?.download) && <Link className="account-action" to="/downloads" aria-current={current("/downloads")} onClick={close}>
                 <Download size={18} aria-hidden />{t("下载", "Downloads")}
               </Link>}
               {watchTogether && (
@@ -324,6 +326,12 @@ function AccountPanel({
               )}
               {nas && <Link className="account-action" to="/nas" aria-current={current("/nas")} onClick={close}>
                 <Network size={18} aria-hidden />{t("局域网媒体库", "NAS library")}
+              </Link>}
+              {openlist && <Link className="account-action" to="/openlist" aria-current={current("/openlist")} onClick={close}>
+                <Network size={18} aria-hidden />{t("OpenList 影库", "OpenList library")}
+              </Link>}
+              {xiaoya && <Link className="account-action" to="/xiaoya" aria-current={current("/xiaoya")} onClick={close}>
+                <Network size={18} aria-hidden />{t("小雅影库", "Xiaoya library")}
               </Link>}
               <Link className="account-action" to="/emby" aria-current={current("/emby")} onClick={close}>
                 <Network size={18} aria-hidden />

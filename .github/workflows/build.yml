@@ -128,6 +128,7 @@ jobs:
           "$RUNNER_TEMP/lune-browser/bin/python" scripts/provider-proxy-smoke.py target/debug/lune
           "$RUNNER_TEMP/lune-browser/bin/python" scripts/home-douban-smoke.py target/debug/lune
           "$RUNNER_TEMP/lune-browser/bin/python" scripts/live-experience-smoke.py target/debug/lune
+          "$RUNNER_TEMP/lune-browser/bin/python" web/src/downloads.browser.py target/debug/lune --adapter plugins/qbittorrent/target/debug/lune-qbittorrent
   package:
     needs: check
     strategy:

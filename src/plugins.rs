@@ -59,6 +59,7 @@ impl Runtime {
             mount(&ctx, "emby", EmbyProviders).await?;
             mount(&ctx, "downloads", crate::downloads::Downloads::default()).await?;
             ctx.plugin(crate::qbittorrent::QBittorrent).await?;
+            ctx.plugin(crate::openlist::OpenListPlugin).await?;
             macro_rules! fixed_service {
                 ($id:literal, $kind:ident, $service:expr) => {{
                     mount(&ctx, $id, $service).await?;
@@ -93,6 +94,17 @@ impl Runtime {
             fixed_service!("smart-source", Tool, SmartSource::default());
             mount(
                 &ctx,
+                crate::player_tools::ARCHIVE_PLUGIN,
+                crate::player_tools::Archive::default(),
+            )
+            .await?;
+            fixed.push(Entry::new(
+                crate::player_tools::ARCHIVE_PLUGIN.into(),
+                Kind::Tool,
+                None,
+            ));
+            mount(
+                &ctx,
                 crate::discovery::AI_PLUGIN_ID,
                 crate::discovery::AiRecommendations,
             )
@@ -103,6 +115,11 @@ impl Runtime {
                 None,
             ));
             fixed.push(Entry::new(crate::rooms::PLUGIN_ID.into(), Kind::Tool, None));
+            fixed.push(Entry::new(
+                crate::openlist::XIAOYA.into(),
+                Kind::Playback,
+                None,
+            ));
             fixed.push(Entry::new("bing-wallpaper".into(), Kind::Appearance, None));
             anyhow::Ok(())
         }
@@ -126,6 +143,9 @@ impl Runtime {
     pub(crate) async fn shutdown(&self) -> anyhow::Result<()> {
         if let Some(player) = self.ctx.get::<crate::magnet::MagnetPlayer>() {
             player.shutdown().await;
+        }
+        if let Some(archive) = self.ctx.get::<crate::player_tools::Archive>() {
+            archive.shutdown().await;
         }
         self.ctx.shutdown().await?;
         Ok(())
@@ -170,6 +190,8 @@ pub(crate) struct Entry {
     name: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     adult: bool,
+    #[serde(rename = "downloadManager", skip_serializing_if = "std::ops::Not::not")]
+    download_manager: bool,
     enabled: bool,
 }
 
@@ -178,12 +200,19 @@ impl Entry {
         Self::new(id.to_owned(), Kind::Tool, Some(name.to_owned()))
     }
 
+    pub(crate) fn download_manager(id: &str, name: &str) -> Self {
+        let mut entry = Self::tool(id, name);
+        entry.download_manager = true;
+        entry
+    }
+
     fn new(id: String, kind: Kind, name: Option<String>) -> Self {
         Self {
             id,
             kind,
             name,
             adult: false,
+            download_manager: false,
             enabled: true,
         }
     }

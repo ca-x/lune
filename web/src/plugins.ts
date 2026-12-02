@@ -15,6 +15,7 @@ export type Plugin = {
   id: string;
   kind: PluginKind;
   name?: string;
+  downloadManager?: boolean;
   adult?: boolean;
   enabled: boolean;
 };
@@ -41,6 +42,8 @@ function related(key: QueryKey, id: string, user: string) {
   if (typeof group !== "string") return false;
   if (id === "remote-backup") return group === "/api/admin/remote-backups" && second === user;
   if (id === "qbittorrent") return second === user && (group === "download-providers" || group === "download-instances");
+  if (id === "openlist") return second === user && ["download-providers", "file-library", "openlist-settings"].includes(group);
+  if (id === "server-video-download") return second === user && group === "server-video-downloads";
   if (id === "resource-search") return second === user && (group === "resource-search" || (group === "download-providers" && third === "resource-search"));
   if (id === "magnet-player") return second === user && group === "magnet-player";
   if (id === "nas-library") return second === user && (group === "nas-library" ||

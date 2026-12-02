@@ -1,6 +1,8 @@
 //! Account-scoped, demand-driven BitTorrent playback. Each job owns an isolated swarm.
 mod http;
 mod source;
+pub(crate) use http::interval as media_interval;
+pub(crate) use source::public as public_torrent_peer;
 mod storage;
 #[cfg(test)]
 mod tests;

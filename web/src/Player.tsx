@@ -35,6 +35,7 @@ import ArtMedia from "./player-tools/ArtMedia";
 import PlayerTools from "./PlayerTools";
 import { canReadMirrors, signedRelayUrl } from "./smartSources";
 import { savedValue, storeValue } from "./player-tools/playback";
+import { localVideoKey } from "./player-tools/localVideo";
 import AggregatePlayer, {
   type AggregateMatches,
   type AggregatePlayback,
@@ -434,6 +435,7 @@ function Watch({
               }
               preferMse={canMirror}
               relay={canonical}
+              localKey={localVideoKey(user, film.source, film.id, episode)}
               poster={artwork?.url}
               seek={explicit && explicit !== episode ? 0 : seek}
               onSeekApplied={

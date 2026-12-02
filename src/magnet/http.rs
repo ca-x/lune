@@ -156,7 +156,7 @@ const PIECE_WAIT: Duration = Duration::from_secs(45);
 const CHUNK: usize = 64 * 1024;
 
 /// Returns an inclusive interval. Files exposed by the API always contain at least one byte.
-fn interval(raw: &str, size: u64) -> Option<(u64, u64)> {
+pub(crate) fn interval(raw: &str, size: u64) -> Option<(u64, u64)> {
     let (unit, range) = raw.split_once('=')?;
     if !unit.eq_ignore_ascii_case("bytes") || size == 0 {
         return None;

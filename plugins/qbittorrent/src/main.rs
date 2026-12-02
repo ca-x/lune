@@ -8,7 +8,8 @@ use std::{
 };
 
 use qbittorrent_api::{
-    QBittorrentClientFactory, QBittorrentClientOptions, add_magnet::MagnetError,
+    QBittorrentClientFactory, QBittorrentClientOptions,
+    add_magnet::{Directory, MagnetError},
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -18,6 +19,7 @@ use url::Url;
 enum Operation {
     Probe,
     Submit,
+    Directories,
 }
 
 #[derive(Deserialize)]
@@ -28,11 +30,24 @@ struct Request {
     username: String,
     password: String,
     magnet: Option<String>,
+    directory: Option<String>,
+    page: Option<usize>,
 }
 
 #[derive(Serialize)]
 struct Reply {
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    directories: Option<Directory>,
+}
+
+impl Reply {
+    fn status(status: &'static str) -> Self {
+        Self {
+            status,
+            directories: None,
+        }
+    }
 }
 
 fn valid_magnet(raw: &str) -> bool {
@@ -77,12 +92,12 @@ fn read_request() -> Option<Request> {
     rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
 }
 
-async fn run() -> &'static str {
+async fn run() -> Reply {
     let Some(request) = read_request() else {
-        return "invalid";
+        return Reply::status("invalid");
     };
     let Ok(url) = Url::parse(&request.endpoint) else {
-        return "invalid";
+        return Reply::status("invalid");
     };
     if !matches!(url.scheme(), "http" | "https")
         || !url.has_host()
@@ -91,7 +106,7 @@ async fn run() -> &'static str {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return "invalid";
+        return Reply::status("invalid");
     }
     let client = QBittorrentClientFactory {
         options: QBittorrentClientOptions {
@@ -107,29 +122,43 @@ async fn run() -> &'static str {
     }
     .create();
     let result = match (request.operation, request.magnet) {
-        (Operation::Probe, None) => client.check_connection().await.map(|()| "connected"),
-        (Operation::Submit, Some(magnet)) if valid_magnet(&magnet) => {
-            client.add_magnet(&magnet).await.map(|()| "submitted")
-        }
-        _ => return "invalid",
+        (Operation::Probe, None) if request.directory.is_none() && request.page.is_none() => client
+            .check_connection()
+            .await
+            .map(|()| Reply::status("connected")),
+        (Operation::Submit, Some(magnet)) if valid_magnet(&magnet) => client
+            .add_magnet(&magnet, request.directory.as_deref())
+            .await
+            .map(|()| Reply::status("submitted")),
+        (Operation::Directories, None) => client
+            .directories(
+                request.directory.as_deref().unwrap_or_default(),
+                request.page.unwrap_or(1),
+            )
+            .await
+            .map(|directories| Reply {
+                status: "listed",
+                directories,
+            }),
+        _ => return Reply::status("invalid"),
     };
     match result {
         Ok(status) => status,
-        Err(MagnetError::Connection) => "unavailable",
-        Err(MagnetError::Timeout) => "timeout",
-        Err(MagnetError::Login) => "login_failed",
-        Err(MagnetError::Rejected) => "rejected",
-        Err(MagnetError::Unconfirmed) => "unconfirmed",
+        Err(MagnetError::Connection) => Reply::status("unavailable"),
+        Err(MagnetError::Timeout) => Reply::status("timeout"),
+        Err(MagnetError::Login) => Reply::status("login_failed"),
+        Err(MagnetError::Rejected) => Reply::status("rejected"),
+        Err(MagnetError::Unconfirmed) => Reply::status("unconfirmed"),
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let status = run().await;
+    let reply = run().await;
     let mut out = io::stdout().lock();
-    if serde_json::to_writer(&mut out, &Reply { status }).is_ok()
+    if serde_json::to_writer(&mut out, &reply).is_ok()
         && out.flush().is_ok()
-        && matches!(status, "connected" | "submitted")
+        && matches!(reply.status, "connected" | "submitted" | "listed")
     {
         ExitCode::SUCCESS
     } else {

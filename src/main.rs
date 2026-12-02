@@ -9,6 +9,7 @@ mod integrations;
 mod magnet;
 mod metrics;
 mod nas;
+mod openlist;
 mod player_tools;
 mod plugins;
 mod qbittorrent;
@@ -75,8 +76,11 @@ impl From<DbErr> for Error {
             _ => "model",
         };
         let code = match &err {
-            DbErr::Exec(RuntimeErr::SqlxError(SqlxError::Database(e)))
-            | DbErr::Query(RuntimeErr::SqlxError(SqlxError::Database(e))) => e.code(),
+            DbErr::Exec(RuntimeErr::SqlxError(error))
+            | DbErr::Query(RuntimeErr::SqlxError(error)) => match error.as_ref() {
+                SqlxError::Database(error) => error.code(),
+                _ => None,
+            },
             _ => None,
         };
         tracing::error!(category, code = code.as_deref(), "database request failed");
@@ -117,6 +121,7 @@ fn app(state: AppState) -> Router {
         .merge(magnet::routes())
         .merge(downloads::routes())
         .merge(qbittorrent::routes())
+        .merge(openlist::routes())
         .merge(resource_search::routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

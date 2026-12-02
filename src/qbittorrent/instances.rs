@@ -40,6 +40,7 @@ struct Stored {
     enabled: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Connection {
     pub(super) endpoint: String,
     pub(super) username: String,
@@ -239,6 +240,7 @@ pub(super) async fn available(
                 targets.push(Instance {
                     id,
                     name: record.name,
+                    browse_directories: user.username == state.owner,
                 });
             }
         }
@@ -252,9 +254,11 @@ pub(super) async fn resolve(
     state: &AppState,
     user: &User,
     headers: &HeaderMap,
+    origin: crate::downloads::Origin,
     id: &str,
-) -> Result<Connection> {
+) -> Result<(String, Connection)> {
     let tx = live(state, user, headers).await?;
+    origin.check(&tx, &user.username).await?;
     if !enabled(&tx, user).await? {
         return Err(Error::forbidden());
     }
@@ -263,7 +267,7 @@ pub(super) async fn resolve(
         return Err(missing());
     }
     tx.commit().await?;
-    Ok(record.into())
+    Ok((record.name.clone(), record.into()))
 }
 
 #[derive(Deserialize)]

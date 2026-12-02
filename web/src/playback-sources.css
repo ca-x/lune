@@ -83,6 +83,108 @@
 .playback-bulk-status:empty {
   margin: 0;
 }
+.site-source-bulk {
+  min-inline-size: 0;
+}
+.site-source-bulk search {
+  display: block;
+  max-inline-size: 32rem;
+}
+.site-source-bulk search input {
+  min-block-size: 44px;
+  font-size: 1rem;
+}
+.site-source-bulk .playback-bulk {
+  align-items: start;
+  flex-direction: column;
+  margin-block: 0.85rem 0.65rem;
+}
+.site-source-bulk .playback-bulk button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+.site-source-options,
+.site-source-editor {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+}
+.site-source-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  max-block-size: min(25rem, 46svh);
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 0.3rem;
+  gap: 0.2rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--panel);
+}
+.site-source-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.6rem;
+  min-block-size: 3rem;
+  margin: 0;
+  padding: 0.45rem 0.65rem;
+  border-radius: 0.45rem;
+  color: var(--text);
+  line-height: 1.3;
+  cursor: pointer;
+}
+.site-source-option:has(:checked) {
+  background: var(--soft);
+}
+.site-source-option:has(:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.site-source-option input[type="checkbox"] {
+  inline-size: 1.1rem;
+  block-size: 1.1rem;
+  margin: 0;
+  padding: 0;
+}
+.site-source-info {
+  display: grid;
+  gap: 0.2rem;
+  overflow-wrap: anywhere;
+}
+.site-source-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  color: var(--muted);
+  font-weight: 400;
+}
+.site-source-meta small {
+  font-size: 0.8rem;
+}
+.site-source-adult {
+  border: 1px solid currentColor;
+  border-radius: 0.3rem;
+  padding-inline: 0.3rem;
+  color: var(--issue);
+  font-weight: 650;
+}
+.site-source-empty {
+  color: var(--muted);
+}
+.site-source-editor {
+  border: 0;
+}
+.site-source-editor > details {
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+}
+@media (hover: hover) and (pointer: fine) {
+  .site-source-option:hover {
+    background: var(--soft);
+  }
+}
 .playback-source-list {
   margin: 0;
   padding: 0;

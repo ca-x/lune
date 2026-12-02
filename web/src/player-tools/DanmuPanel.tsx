@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type Artplayer from "artplayer";
 import type { Mode, Result as Danmuku } from "artplayer-plugin-danmuku";
 import { api, query } from "../api";
 import { overlay, type Comment } from "./overlay";
+import { savedValue, storeValue } from "./playback";
 import type { PlayerToolsProps, Text } from "../PlayerTools";
 
 type Episode = {
@@ -11,28 +12,72 @@ type Episode = {
   number: number | null;
 };
 type Show = { animeId: number; animeTitle: string; episodes: Episode[] };
+type Preferences = {
+  visible: boolean;
+  opacity: number;
+  fontSize: number;
+  antiOverlap: boolean;
+  blocked: string[];
+};
+
+function normalized(text: string) {
+  return text.normalize("NFKC").toLowerCase();
+}
+
+function keywords(lines: string[]) {
+  return [...new Map(lines.map((line) => line.trim()).filter(Boolean)
+    .map((line) => [normalized(line).slice(0, 80), line.slice(0, 80)])).values()].slice(0, 24);
+}
+
+function preferences(key: string): Preferences {
+  const defaults = { visible: true, opacity: 0.8, fontSize: 24, antiOverlap: true, blocked: [] };
+  try {
+    const data = JSON.parse(savedValue(key) ?? "null");
+    return !data ? defaults : {
+      visible: data.visible !== false,
+      opacity: typeof data.opacity === "number" && data.opacity >= 0.1 && data.opacity <= 1 ? data.opacity : defaults.opacity,
+      fontSize: Number.isInteger(data.fontSize) && data.fontSize >= 14 && data.fontSize <= 36 ? data.fontSize : defaults.fontSize,
+      antiOverlap: data.antiOverlap !== false,
+      blocked: Array.isArray(data.blocked) ? keywords(data.blocked.filter((term: unknown) => typeof term === "string")) : [],
+    };
+  } catch {
+    return defaults;
+  }
+}
+
 export function DanmuPanel({
   art,
+  account,
   title,
   episode,
   t,
   open,
-}: PlayerToolsProps & { art: Artplayer; t: Text; open: boolean }) {
+}: PlayerToolsProps & { art: Artplayer; account: string; t: Text; open: boolean }) {
   const [term, setTerm] = useState(title),
     [shows, setShows] = useState<Show[]>([]),
     [show, setShow] = useState(0);
   const [episodes, setEpisodes] = useState<Episode[]>([]),
     [pick, setPick] = useState(0),
     [items, setItems] = useState<Comment[]>([]);
-  const [visible, setVisible] = useState(true),
-    [busy, setBusy] = useState(false),
+  const [busy, setBusy] = useState(false),
     [status, setStatus] = useState("");
   const controller = useRef<AbortController | null>(null);
   const renderQueue = useRef(Promise.resolve());
   const [renderer, setRenderer] = useState<Danmuku>();
-  const [opacity, setOpacity] = useState(0.8);
-  const [fontSize, setFontSize] = useState(24);
-  const [antiOverlap, setAntiOverlap] = useState(true);
+  const preferenceKey = `lune.danmu:${JSON.stringify(account)}`;
+  const [settings, setSettings] = useState(() => preferences(preferenceKey));
+  const { visible, opacity, fontSize, antiOverlap, blocked } = settings;
+  const [draft, setDraft] = useState(() => blocked.join("\n"));
+  const [filterSaved, setFilterSaved] = useState(false);
+  const commentsToShow = useMemo(() => {
+    if (!blocked.length) return items;
+    const filters = blocked.map(normalized);
+    return items.filter(({ text }) => {
+      const message = normalized(text);
+      return !filters.some((filter) => message.includes(filter));
+    });
+  }, [blocked, items]);
+  useEffect(() => storeValue(preferenceKey, JSON.stringify(settings)), [preferenceKey, settings]);
   useEffect(() => () => controller.current?.abort(), []);
   const hasComments = items.length > 0;
   useEffect(() => {
@@ -61,7 +106,7 @@ export function DanmuPanel({
         if (!active || request !== revision || art.isDestroy || !renderer) return;
         renderer.config({
           ...renderer.option,
-          danmuku: items.map((comment) => ({
+          danmuku: commentsToShow.map((comment) => ({
             ...comment,
             mode: (comment.mode === 2 ? 2 : comment.mode === 1 || reduced.matches ? 1 : 0) satisfies Mode,
           })),
@@ -76,7 +121,7 @@ export function DanmuPanel({
       active = false;
       reduced.removeEventListener("change", load);
     };
-  }, [art, renderer, items]);
+  }, [art, renderer, commentsToShow]);
   useEffect(() => {
     if (!renderer) return;
     renderer.config({ ...renderer.option, opacity, fontSize, antiOverlap });
@@ -86,9 +131,9 @@ export function DanmuPanel({
   const trackName = t("弹幕", "Danmu");
   useEffect(() => {
     const video = art.video as HTMLVideoElement & { webkitDisplayingFullscreen?: boolean };
-    if (!visible || !items.length || !("webkitDisplayingFullscreen" in video)) return;
+    if (!visible || !commentsToShow.length || !("webkitDisplayingFullscreen" in video)) return;
     let cleanup: ReturnType<typeof overlay>;
-    function enter() { cleanup ??= overlay(video, items, trackName); }
+    function enter() { cleanup ??= overlay(video, commentsToShow, trackName); }
     function exit() { cleanup?.(); cleanup = undefined; }
     video.addEventListener("webkitbeginfullscreen", enter);
     video.addEventListener("webkitendfullscreen", exit);
@@ -98,7 +143,7 @@ export function DanmuPanel({
       video.removeEventListener("webkitendfullscreen", exit);
       exit();
     };
-  }, [art, items, trackName, visible]);
+  }, [art, commentsToShow, trackName, visible]);
   async function run(work: (signal: AbortSignal) => Promise<void>) {
     controller.current?.abort();
     const request = new AbortController();
@@ -123,7 +168,6 @@ export function DanmuPanel({
     );
     if (signal.aborted) return;
     setItems(data.danmu);
-    setVisible(true);
     setStatus(data.episode_id ? "loaded" : "nomatch");
   }
   function search() {
@@ -179,30 +223,42 @@ export function DanmuPanel({
         >
           {t("匹配本集", "Match this episode")}
         </button>
-        {!!items.length && (
           <label className="pt-check">
             <input
               type="checkbox"
               checked={visible}
-              onChange={(e) => setVisible(e.target.checked)}
+              onChange={(event) => setSettings({ ...settings, visible: event.target.checked })}
             />
             {t("显示弹幕", "Show comments")}
           </label>
-        )}
       </div>
-      {renderer && visible && (
+      <details className="art-danmu-settings">
+        <summary>{t("弹幕样式与屏蔽", "Comment style and filters")}</summary>
         <div className="art-danmu-style">
           <label>{t(`不透明度 ${Math.round(opacity * 100)}%`, `Opacity ${Math.round(opacity * 100)}%`)}
-            <input type="range" min="0.1" max="1" step="0.1" value={opacity} onChange={(event) => setOpacity(Number(event.target.value))} />
+            <input type="range" min="0.1" max="1" step="0.1" value={opacity} onChange={(event) => setSettings({ ...settings, opacity: Number(event.target.value) })} />
           </label>
           <label>{t(`字号 ${fontSize} px`, `Text size ${fontSize} px`)}
-            <input type="range" min="14" max="36" value={fontSize} onChange={(event) => setFontSize(Number(event.target.value))} />
+            <input type="range" min="14" max="36" value={fontSize} onChange={(event) => setSettings({ ...settings, fontSize: Number(event.target.value) })} />
           </label>
-          <label className="pt-check"><input type="checkbox" checked={antiOverlap} onChange={(event) => setAntiOverlap(event.target.checked)} />
+          <label className="pt-check"><input type="checkbox" checked={antiOverlap} onChange={(event) => setSettings({ ...settings, antiOverlap: event.target.checked })} />
             {t("防止弹幕重叠", "Prevent overlapping comments")}
           </label>
         </div>
-      )}
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          const next = keywords(draft.split("\n"));
+          setDraft(next.join("\n"));
+          setSettings({ ...settings, blocked: next });
+          setFilterSaved(true);
+        }}>
+          <label>{t("屏蔽关键词（每行一个）", "Blocked keywords (one per line)")}
+            <textarea rows={3} maxLength={1944} value={draft} onChange={(event) => { setDraft(event.target.value); setFilterSaved(false); }} />
+          </label>
+          <button type="submit">{t("保存屏蔽规则", "Save filters")}</button>
+          {filterSaved && <small role="status">{t("已更新屏蔽规则。", "Filters updated.")}</small>}
+        </form>
+      </details>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -284,10 +340,8 @@ export function DanmuPanel({
             : status === "loaded"
               ? items.length
                 ? t(
-                    `已载入 ${items.length} 条弹幕。`,
-                    items.length === 1
-                      ? "1 comment loaded."
-                      : `${items.length} comments loaded.`,
+                    `已载入 ${items.length} 条弹幕${commentsToShow.length < items.length ? `，已屏蔽 ${items.length - commentsToShow.length} 条` : ""}。`,
+                    `${items.length} ${items.length === 1 ? "comment" : "comments"} loaded${commentsToShow.length < items.length ? `, ${items.length - commentsToShow.length} filtered` : ""}.`,
                   )
                 : t("本集暂无弹幕。", "No comments for this episode yet.")
               : status === "empty"

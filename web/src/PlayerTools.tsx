@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Maximize, MessageSquareText, Minimize, Monitor, Settings2, X } from "lucide-react";
 import { useApi } from "./api";
 import { useText } from "./preferences";
+import { usePluginEnabled } from "./plugins";
 import type { ArtControls } from "./player-tools/ArtMedia";
 import { DanmuPanel } from "./player-tools/DanmuPanel";
 import { SkipPanel } from "./player-tools/SkipPanel";
@@ -43,6 +44,7 @@ export default function PlayerTools({
   const [open, setOpen] = useState<SettingsPage>();
   const [pinned, setPinned] = useState(() => savedValue("lune.autoHidePlayerTools") === "false");
   const capabilities = useApi<{ danmu: boolean; download: boolean }>("/api/player-tools/capabilities");
+  const serverDownload = usePluginEnabled("server-video-download") === true;
   const lastTrigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const panelOpen = open !== undefined;
@@ -153,8 +155,8 @@ export default function PlayerTools({
           )}
           <PlaybackPanel {...props} t={t} open={open === "playback"} />
           <SkipPanel {...props} t={t} open={open === "skip"} />
-          {danmuEnabled && <DanmuPanel {...props} t={t} art={controls.art} open={open === "danmu"} />}
-          {capabilities.data?.download && <OfflinePanel {...props} account={account} t={t} open={open === "offline"} />}
+          {danmuEnabled && <DanmuPanel key={account} {...props} account={account} t={t} art={controls.art} open={open === "danmu"} />}
+          {capabilities.data?.download && <OfflinePanel {...props} account={account} t={t} open={open === "offline"} serverDownload={serverDownload} />}
         </section>, controls.panel,
       )}
     </>

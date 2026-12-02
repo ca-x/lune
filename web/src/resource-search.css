@@ -30,6 +30,7 @@
   width: 6.25rem;
 }
 .resource-fields input,
+.resource-fields select,
 .resource-copy-field input {
   font-size: 1rem;
   font-weight: 400;
@@ -101,6 +102,23 @@
 .resource-actions .secondary {
   max-width: 100%;
 }
+.resource-health {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.65rem;
+  flex-basis: 100%;
+  min-inline-size: 0;
+}
+.resource-health button {
+  min-block-size: 44px;
+}
+.resource-health button[aria-disabled="true"] {
+  opacity: 0.6;
+}
+.resource-health small:empty {
+  display: none;
+}
 .resource-copy-field {
   flex-basis: 100%;
 }
@@ -123,7 +141,8 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .resource-query {
+  .resource-query,
+  .resource-source {
     grid-column: 1 / -1;
   }
   .resource-limit {

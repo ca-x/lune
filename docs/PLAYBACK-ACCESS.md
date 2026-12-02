@@ -1,6 +1,6 @@
 # 播放源权限与数据设计
 
-站点管理的播放源和直播源各有「列表」与「添加配置」。站长可在列表里编辑站点源及其成人标记。管理员可为可管理的账号配置播放源。LunaTV `d37fb8fc` 的账号规则优先于用户组。LibreTV `ddb96fd` 在源编辑中提供 `isAdult`，并用浏览器设置决定能否勾选。月白采用相同的标记入口，由服务端执行权限校验。[LunaTV 权限规则](https://github.com/SzeMeng76/LunaTV/blob/d37fb8fc/src/lib/config.ts) · [LibreTV 源管理](https://github.com/LibreSpark/LibreTV/blob/ddb96fd/src/components/source-manager.tsx)
+播放源页分为「我的播放源」「站点播放源」和「添加配置」。站长可以编辑连接信息。管理员可以维护站点源的成人标记与启停状态，也可以为可管理的账号配置播放源。LunaTV `d37fb8fc` 的账号规则优先于用户组。LibreTV `ddb96fd` 在源编辑中提供 `isAdult`，并用浏览器设置决定能否勾选。月白提供相同的标记入口，由服务端执行权限校验。[LunaTV 权限规则](https://github.com/SzeMeng76/LunaTV/blob/d37fb8fc/src/lib/config.ts) · [LibreTV 源管理](https://github.com/LibreSpark/LibreTV/blob/ddb96fd/src/components/source-manager.tsx)
 
 ## 权威数据与继承
 

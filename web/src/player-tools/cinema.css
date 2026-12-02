@@ -275,6 +275,11 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
 .art-lune-preferences label { display: inline-flex; align-items: center; gap: 0.45rem; }
 .art-lune-panel .pt-body { padding: 0.75rem; }
 .art-danmu-style label { min-width: 0; }
+.art-danmu-settings { inline-size: 100%; min-inline-size: 0; border-block: 1px solid var(--line); }
+.art-danmu-settings summary { min-block-size: 44px; align-content: center; cursor: pointer; }
+.art-danmu-settings[open] { padding-block-end: 0.65rem; }
+.art-danmu-settings form { margin-block-start: 0.55rem; }
+.art-danmu-settings textarea { inline-size: 100%; resize: vertical; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 0.55rem; padding: 0.45rem 0.68rem; }
 @container (max-width: 25rem) {
   .art-media .art-video-player .art-control-time { display: none; }
   .art-media .art-lune-panel { inset-inline: 0.4rem; inline-size: auto; }

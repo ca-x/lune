@@ -13,12 +13,13 @@ import SettingsTabs from "./SettingsTabs";
 import { DiscoverySettings, TVBoxSettings } from "./AdminServiceSettings";
 import { useSearchParams } from "react-router-dom";
 import { SourcePreferences } from "./PlaybackSources";
+import { cmsSourceEntries, DelegatedSourceMaintenance, OwnerSourceBulk } from "./SitePlaybackSources";
 import { LiveSourceChecks, LiveSourceSetup } from "./LiveSources";
 import Backup from "./Backup";
 import AdminEmby, { withEmbyTokens } from "./AdminEmby";
 import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
 import OidcDiagnostics from "./OidcDiagnostics";
-import { Archive, Check, Clapperboard, Compass, Info, List, Plus, Radio, Save, Settings2, ShieldCheck, Trash2, TvMinimalPlay, UsersRound } from "lucide-react";
+import { Archive, Check, Clapperboard, Compass, Info, List, Plus, Radio, RotateCcw, Save, Settings2, ShieldCheck, Trash2, TvMinimalPlay, UsersRound } from "lucide-react";
 import {
   ApiError,
   api,
@@ -34,6 +35,10 @@ import { Button, Empty, Problem, TextInput, Waiting } from "./ui";
 import { useLang, useText, type Lang } from "./preferences";
 import { localizedSiteName } from "./messages";
 import IdentityDialog from "./IdentityDialog";
+import LoadingMascot from "./LoadingMascot";
+import { CloudLibrarySettings } from "./CloudLibrarySettings";
+import { usePluginEnabled } from "./plugins";
+import { notifyDownloadChange } from "./DownloadAction";
 const Permissions = lazy(() => import("./Permissions"));
 const SourceDiagnostics = lazy(() => import("./SourceDiagnostics"));
 type Config = Record<string, unknown>;
@@ -352,13 +357,8 @@ function SourceSetup({ config, edit, mode, saved }: {
   useEffect(() => {
     if (saved) setFeedback("");
   }, [saved]);
-  const stored = config?.SourceConfig;
   const sources: Record<string, Config> = Object.create(null);
-  if (Array.isArray(stored)) {
-    for (const row of stored) {
-      if (typeof row?.key === "string" && !Object.hasOwn(sources, row.key)) sources[row.key] = row;
-    }
-  } else Object.assign(sources, config?.api_site);
+  for (const [key, row] of cmsSourceEntries(config)) if (!Object.hasOwn(sources, key)) sources[key] = row;
   const entries = Object.entries(sources);
   const source = adding ? undefined : sources[selected];
   const value = (key: string) => typeof source?.[key] === "string" ? String(source[key]) : "";
@@ -418,11 +418,11 @@ function SourceSetup({ config, edit, mode, saved }: {
           <TextInput type="url" name="url" required defaultValue={value("api")} />
         </label>
         <label className="check-label">
-          <input type="checkbox" name="adult" defaultChecked={source?.is_adult === true} />
+          <input type="checkbox" name="adult" key={String(source?.is_adult === true)} defaultChecked={source?.is_adult === true} />
           {t("标记为成人内容（18+）", "Mark as adult content (18+)")}
         </label>
         <label className="check-label">
-          <input type="checkbox" name="disabled" defaultChecked={source?.disabled === true} />
+          <input type="checkbox" name="disabled" key={String(source?.disabled === true)} defaultChecked={source?.disabled === true} />
           {t("停用片源", "Disable source")}
         </label>
         <div className="inline-actions">
@@ -835,18 +835,28 @@ function Accounts() {
 function SiteAbout() {
   const t = useText();
   const site = useApi<Site>("/api/server-config");
+  const [replay, setReplay] = useState(0);
   return (
-    <section className="identity-block">
-      <h2>{t("当前版本", "Current version")}</h2>
-      {site.data?.Version ? (
-        <code>{site.data.Version}</code>
-      ) : site.isPending ? (
-        <Waiting />
-      ) : (
-        <Problem retry={site.refetch}>
-          {t("无法读取版本信息。", "Could not read the version.")}
-        </Problem>
-      )}
+    <section className="site-about">
+      <div className="site-about-art" aria-hidden="true">
+        <LoadingMascot size="large" key={replay} />
+      </div>
+      <div className="site-about-copy">
+        <h2>{t("月白", "LUNE")}</h2>
+        {site.data?.Version ? (
+          <dl><dt>{t("版本", "Version")}</dt><dd><code>{site.data.Version}</code></dd></dl>
+        ) : site.isPending ? (
+          <Waiting />
+        ) : (
+          <Problem retry={site.refetch}>
+            {t("无法读取版本信息。", "Could not read the version.")}
+          </Problem>
+        )}
+        <Button className="text-action site-about-replay" type="button" onPress={() => setReplay((previous) => previous + 1)}>
+          <RotateCcw size={16} aria-hidden />
+          {t("重播动画", "Replay animation")}
+        </Button>
+      </div>
     </section>
   );
 }
@@ -883,8 +893,11 @@ function SourceListDisclosure({ label, children }: { label: string; children: Re
 
 export default function Admin() {
   const [params] = useSearchParams();
+  const operator = client.getQueryData<Session>(["/api/session"]);
+  const openlist = usePluginEnabled("openlist");
+  const xiaoya = usePluginEnabled("xiaoya");
   const t = useText(),
-    owner = client.getQueryData<Session>(["/api/session"])?.role === "owner",
+    owner = operator?.role === "owner",
     config = useQuery({
       queryKey: ["/api/admin/config_file", "editor"],
       enabled: owner,
@@ -954,6 +967,8 @@ export default function Admin() {
         ));
       if (!withEmbyTokens(obj, embyTokens.current))
         throw Error(t("请重新输入 Emby 令牌。", "Re-enter the Emby token."));
+      const librariesChanged = ["OpenListConfig", "XiaoyaConfig"].some((key) =>
+        JSON.stringify(obj[key]) !== JSON.stringify(config.data?.value[key]));
       await api("/api/admin/config_file", {
         method: "PUT",
         headers: baseVersion.current ? { "If-Match": baseVersion.current } : {},
@@ -964,6 +979,10 @@ export default function Admin() {
       setConflict(false);
       setChanged(false);
       setSaved(true);
+      if (librariesChanged) {
+        notifyDownloadChange();
+        void client.invalidateQueries({ queryKey: ["file-library"] });
+      }
       await client.invalidateQueries({
         predicate: (q) =>
           (q.queryKey[0] === "integrations" && (q.queryKey[1] === "/api/tvbox/status" ||
@@ -1001,6 +1020,7 @@ export default function Admin() {
               return;
             }
             setDraft(JSON.stringify(next.data.value, null, 2));
+            embyTokens.current.clear();
             baseVersion.current = next.data.version;
             setChanged(false);
             setConflict(false);
@@ -1017,7 +1037,7 @@ export default function Admin() {
         <Button
           type="submit"
           className="primary"
-          disabled={busy || !changed}
+          disabled={busy || conflict || !changed}
         >
           <Save size={16} aria-hidden />
           {busy
@@ -1047,6 +1067,7 @@ export default function Admin() {
     { id: "about", label: t("关于", "About"), icon: Info },
   ];
   const section = items.find(({ id }) => id === params.get("section"))?.id ?? items[0].id;
+  const sourceTab = owner && params.get("sourcesTab") === "add" ? "add" : "mine";
   const sourceDraft = readDraft(draft);
   function sourceEditor(children: ReactNode) {
     if (config.isError) return <Problem retry={config.refetch}>{message(config.error)}</Problem>;
@@ -1070,42 +1091,51 @@ export default function Admin() {
         items={items}
       >
         <TabPanel id="sources">
-          <SourceManagementTabs
-            label={t("播放源分区", "Playback source sections")}
-            list={<>
+          <SettingsTabs key={sourceTab} compact label={t("播放源分区", "Playback source sections")} defaultSelectedKey={sourceTab} items={[
+            { id: "mine", label: t("我的播放源", "My playback sources"), icon: List },
+            ...(operator?.admin ? [{ id: "site", label: t("站点播放源", "Site playback sources"), icon: Clapperboard }] : []),
+            ...(owner ? [{ id: "add", label: t("添加配置", "Add sources"), icon: Plus }] : []),
+          ]}>
+            <TabPanel id="mine" shouldForceMount><SourcePreferences /></TabPanel>
+            {operator?.admin && <TabPanel id="site" className="source-list-panel" shouldForceMount>
+              {owner ? sourceEditor(<>
+                {sourceDraft && <OwnerSourceBulk config={sourceDraft} edit={editDraft} busy={busy || conflict} changed={changed} />}
+                <fieldset className="site-source-editor" disabled={busy || conflict}>
+                  <legend className="sr-only">{t("单个播放源维护", "Individual source maintenance")}</legend>
+                  <SourceListDisclosure label={t("编辑单个播放源", "Edit an individual source")}>
+                    <div className="identity-block config-tools">
+                      <SourceSetup config={sourceDraft} edit={editDraft} mode="manage" saved={saved} />
+                      <AdminEmby config={sourceDraft} edit={editDraft} secrets={embyTokens.current} mode="manage" saved={saved} />
+                      {openlist && <CloudLibrarySettings kind="openlist" config={sourceDraft} edit={editDraft} mode="manage" saved={saved} />}
+                      {xiaoya && <CloudLibrarySettings kind="xiaoya" config={sourceDraft} edit={editDraft} mode="manage" saved={saved} />}
+                    </div>
+                  </SourceListDisclosure>
+                </fieldset>
+              </>) : <DelegatedSourceMaintenance key={operator.username} user={operator.username} />}
               <div className="source-list-tools">
                 <SourceListDisclosure label={t("为用户分配播放源", "Assign sources to a user")}>
                   <Suspense fallback={<Waiting />}>
                     <Permissions sourcesOnly />
                   </Suspense>
                 </SourceListDisclosure>
-                {owner && (
-                  <SourceListDisclosure label={t("编辑播放源与成人标记", "Edit sources and adult labels")}>
-                    {sourceEditor(
-                      <div className="identity-block config-tools">
-                        <SourceSetup config={sourceDraft} edit={editDraft} mode="manage" saved={saved} />
-                        <AdminEmby config={sourceDraft} edit={editDraft} secrets={embyTokens.current} mode="manage" saved={saved} />
-                      </div>,
-                    )}
-                  </SourceListDisclosure>
-                )}
                 <SourceListDisclosure label={t("检查播放源", "Check playback sources")}>
                   <Suspense fallback={<Waiting />}>
                     <SourceDiagnostics />
                   </Suspense>
                 </SourceListDisclosure>
               </div>
-              <SourcePreferences />
-            </>}
-            add={owner && sourceEditor(
+            </TabPanel>}
+            {owner && <TabPanel id="add" shouldForceMount>{sourceEditor(
               <section className="identity-block config-tools">
                 <h2>{t("站点播放源配置", "Site playback source setup")}</h2>
                 <SourceSetup config={sourceDraft} edit={editDraft} mode="add" saved={saved} />
                 <AdminEmby config={sourceDraft} edit={editDraft} secrets={embyTokens.current} mode="add" saved={saved} />
+                {openlist && <CloudLibrarySettings kind="openlist" config={sourceDraft} edit={editDraft} mode="add" saved={saved} />}
+                {xiaoya && <CloudLibrarySettings kind="xiaoya" config={sourceDraft} edit={editDraft} mode="add" saved={saved} />}
                 <Subscription draft={draft} edit={editDraft} />
               </section>,
-            )}
-          />
+            )}</TabPanel>}
+          </SettingsTabs>
         </TabPanel>
         <TabPanel id="live">
           <SourceManagementTabs

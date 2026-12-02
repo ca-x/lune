@@ -24,17 +24,45 @@ static VALUE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) fn info_hash(hash: &str) -> Option<String> {
-    if hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Some(hash.to_ascii_lowercase());
-    }
-    if hash.len() == 32
-        && hash
-            .bytes()
-            .all(|b| b.is_ascii_alphabetic() || (b'2'..=b'7').contains(&b))
+    if !(hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        || hash.len() == 32
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_alphabetic() || (b'2'..=b'7').contains(&b)))
     {
-        return Some(hash.to_ascii_uppercase());
+        return None;
     }
-    None
+    let parsed = librqbit::Magnet::parse(&format!(
+        "magnet:?xt=urn:btih:{}",
+        hash.to_ascii_uppercase()
+    ))
+    .ok()?;
+    parsed.as_id20().map(|id| id.as_string())
+}
+
+pub(super) fn hash_from_uri(raw: &str) -> Option<String> {
+    if raw.len() > 8192 {
+        return None;
+    }
+    let magnet = Url::parse(raw).ok()?;
+    if magnet.scheme() != "magnet"
+        || !magnet.path().is_empty()
+        || magnet.has_authority()
+        || magnet.fragment().is_some()
+    {
+        return None;
+    }
+    let mut hashes = magnet.query_pairs().filter_map(|(key, value)| {
+        if key != "xt" {
+            return None;
+        }
+        value
+            .to_ascii_lowercase()
+            .strip_prefix("urn:btih:")
+            .and_then(info_hash)
+    });
+    let hash = hashes.next()?;
+    hashes.next().is_none().then_some(hash)
 }
 
 pub(super) fn uri(hash: &str, title: &str) -> String {
@@ -80,26 +108,7 @@ fn detail(id: &str, html: &str) -> Option<Resource> {
     }
     let once = html_escape::decode_html_entities(raw);
     let raw = html_escape::decode_html_entities(&once);
-    let url = Url::parse(&raw).ok()?;
-    if url.scheme() != "magnet"
-        || !url.path().is_empty()
-        || url.has_authority()
-        || url.fragment().is_some()
-    {
-        return None;
-    }
-    let mut hashes = url
-        .query_pairs()
-        .filter(|(k, _)| k == "xt")
-        .filter_map(|(_, v)| {
-            v.to_ascii_lowercase()
-                .strip_prefix("urn:btih:")
-                .and_then(info_hash)
-        });
-    let hash = hashes.next()?;
-    if hashes.next().is_some() {
-        return None;
-    }
+    let hash = hash_from_uri(&raw)?;
     let size = SIZE
         .captures(html)
         .and_then(|cap| plain_text(cap.get(1)?.as_str(), 32));
@@ -113,12 +122,12 @@ fn detail(id: &str, html: &str) -> Option<Resource> {
         title,
         provider: "Cilisousuo",
         variants: vec![variant],
-        metadata: Metadata::Magnet {},
+        metadata: Metadata::Magnet { sources: vec![] },
     })
 }
 
 impl ResourceSearch {
-    pub(super) async fn magnets(
+    pub(super) async fn cilisousuo(
         &self,
         query: &Search,
         deadline: Instant,

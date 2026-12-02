@@ -11,7 +11,7 @@ function subscribe(onChange: () => void) {
 }
 const isMobile = () => matchMedia(mobile).matches;
 
-type Props = Pick<ComponentProps<typeof Tabs>, "defaultSelectedKey" | "selectedKey" | "onSelectionChange"> & {
+type Props = Pick<ComponentProps<typeof Tabs>, "defaultSelectedKey" | "selectedKey" | "onSelectionChange" | "keyboardActivation"> & {
   label: string;
   items: ReadonlyArray<{ id: string; label: string; icon: LucideIcon }>;
   children: ReactNode;

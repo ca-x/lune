@@ -13,16 +13,17 @@ type Provider = {
   id: string;
   name: string;
   accepts: string[];
-  instances: { id: string; name: string }[];
+  instances: { id: string; name: string; browseDirectories?: boolean }[];
 };
-type Target = {
+export type DownloadTarget = {
   key: string;
   provider: string;
   engine: string;
   instance: string;
   name: string;
+  browseDirectories?: boolean;
 };
-type Task = { magnet: string; submitted?: () => void };
+type Task = { magnet: string; submitted?: () => void; directory?: string };
 const deliveryErrors = {
   unavailable: [
     "下载实例已变更或无法访问。请重新选择。",
@@ -66,8 +67,9 @@ const channel =
 function refreshInstances() {
   const user = client.getQueryData<Session>(["/api/session"])?.username;
   if (!user) return;
-  for (const group of ["download-providers", "download-instances"]) {
-    void client.invalidateQueries({ queryKey: [group, user] });
+  for (const group of ["download-providers", "download-instances", "download-history", "download-directories"]) {
+    const queryKey = [group, user];
+    void client.cancelQueries({ queryKey }).then(() => client.invalidateQueries({ queryKey }));
   }
 }
 // Sharing applies site-wide; send only a change notice. Each tab reads its own grants.
@@ -126,9 +128,9 @@ export function useDownloadAction(origin: Origin) {
   const accountChanged = useDownloadAccountChanged(user);
   const enabled =
     !accountChanged &&
-    permissions?.enabled.has(
-      origin === "direct" ? "qbittorrent" : "resource-search",
-    ) === true;
+    (origin === "direct"
+      ? list.data?.plugins.some((plugin) => plugin.enabled && plugin.downloadManager)
+      : permissions?.enabled.has("resource-search")) === true;
   const discovery = useQuery({
     queryKey: ["download-providers", user, origin],
     queryFn: ({ signal }) =>
@@ -145,7 +147,7 @@ export function useDownloadAction(origin: Origin) {
     refetchOnMount: "always",
     networkMode: "always",
   });
-  const targets: Target[] =
+  const targets: DownloadTarget[] =
     enabled && discovery.isSuccess
       ? discovery.data.providers
           .filter(
@@ -161,6 +163,7 @@ export function useDownloadAction(origin: Origin) {
               engine: p.name,
               instance: i.id,
               name: i.name,
+              browseDirectories: i.browseDirectories,
             })),
           )
       : [];
@@ -177,7 +180,7 @@ export function useDownloadAction(origin: Origin) {
     }
   }, [accountChanged]);
   const selected = targets.find((target) => target.key === selection);
-  async function send(request: Task, target: Target) {
+  async function send(request: Task, target: DownloadTarget) {
     if (sending.current) return;
     sending.current = true;
     setTask(undefined);
@@ -193,11 +196,13 @@ export function useDownloadAction(origin: Origin) {
             instance: target.instance,
             magnet: request.magnet,
             origin,
+            directory: request.directory,
           }),
         },
       );
       if (result.status !== "submitted") throw new SyntaxError();
       setFeedback({ kind: "sent", name: target.name });
+      notifyDownloadChange();
       request.submitted?.();
     } catch (error) {
       if (isChangedDownloadAccount(error)) return;
@@ -215,7 +220,7 @@ export function useDownloadAction(origin: Origin) {
                 ? "failed"
                 : "uncertain";
       setFeedback({ kind, name: target.name });
-      refreshInstances();
+      notifyDownloadChange();
     } finally {
       sending.current = false;
     }
@@ -230,6 +235,13 @@ export function useDownloadAction(origin: Origin) {
     setFeedback(undefined);
     setSelection("");
     setTask(request);
+  }
+  function submitTo(magnet: string, targetKey: string, directory?: string) {
+    if (origin !== "direct" || task || sending.current) return false;
+    const target = targets.find((candidate) => candidate.key === targetKey);
+    if (!target || (directory !== undefined && !target.browseDirectories)) return false;
+    void send({ magnet, directory }, target);
+    return true;
   }
   const status = feedback?.kind,
     name = feedback?.name;
@@ -332,5 +344,5 @@ export function useDownloadAction(origin: Origin) {
       )}
     </>
   );
-  return { targets, busy, start, controls, discovery, accountChanged };
+  return { targets, busy, start, submitTo, controls, discovery, accountChanged };
 }

@@ -37,8 +37,15 @@ pub(super) async fn assignable_sources(
 ) -> std::result::Result<Json<Value>, Error> {
     admin(&user)?;
     let config = state.config().await?;
+    Ok(Json(playback_options(&state, &config)?))
+}
+
+pub(crate) fn playback_options(
+    state: &AppState,
+    config: &Value,
+) -> std::result::Result<Value, Error> {
     let mut seen = HashSet::new();
-    let cms: Vec<_> = super::Source::load(&config, &["SourceConfig", "api_site"], "api")
+    let cms: Vec<_> = super::Source::load(config, &["SourceConfig", "api_site"], "api")
         .into_iter()
         .filter(|source| seen.insert(source.key.clone()))
         .map(|source| {
@@ -48,8 +55,8 @@ pub(super) async fn assignable_sources(
     let emby = state
         .plugins
         .service::<EmbyProviders>()?
-        .source_options(&config);
-    Ok(Json(json!({"cms":cms,"emby":emby})))
+        .source_options(config);
+    Ok(json!({"cms":cms,"emby":emby}))
 }
 pub(super) async fn probe(
     State(state): State<AppState>,

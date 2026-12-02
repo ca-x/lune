@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Download, Pencil, Plus, Server, Trash2 } from "lucide-react";
-import { Link } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
+import { TabPanel } from "react-aria-components";
 import { ApiError, message, query, useApi, type Session } from "./api";
 import {
   downloadApi,
@@ -14,8 +15,10 @@ import IdentityDialog from "./IdentityDialog";
 import { usePlugins } from "./plugins";
 import { useText } from "./preferences";
 import { Button, Problem, Waiting } from "./ui";
-import { TaskFeedback } from "./player-tools/OfflinePanel";
-import { cancelVideoTask, removeVideoTask, useVideoTasks } from "./player-tools/videoDownloadTasks";
+import SettingsTabs from "./SettingsTabs";
+import DownloadTaskDialog from "./DownloadTaskDialog";
+import DownloadTasks, { downloadIcons } from "./DownloadTasks";
+import OpenListDownloadSettings from "./OpenListDownloadSettings";
 
 type Instance = {
   id: string;
@@ -547,180 +550,73 @@ function InstanceManager({ user }: { user: string }) {
   );
 }
 
-function DirectDownload({ owner }: { owner: boolean }) {
-  const t = useText(),
-    action = useDownloadAction("direct"),
-    [magnet, setMagnet] = useState("");
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const field = event.currentTarget.elements.namedItem(
-      "magnet",
-    ) as HTMLTextAreaElement;
-    try {
-      const value = magnet.trim(),
-        link = new URL(value);
-      const identifier =
-        /^urn:(?:btih:(?:[a-f0-9]{40}|[a-z2-7]{32})|btmh:1220[a-f0-9]{64})$/i;
-      if (
-        new TextEncoder().encode(value).length > 8192 ||
-        /[\u0000-\u001f\u007f-\u009f]/u.test(value) ||
-        link.protocol !== "magnet:" ||
-        link.pathname !== "" ||
-        !!link.host ||
-        !link.searchParams.getAll("xt").some((xt) => identifier.test(xt))
-      )
-        throw new Error();
-    } catch {
-      field.setCustomValidity(
-        t(
-          "请粘贴含种子标识的磁力链接。",
-          "Paste a magnet link with a torrent identifier.",
-        ),
-      );
-      field.reportValidity();
-      return;
-    }
-    action.start(magnet, () => setMagnet(""));
-  }
-  return (
-    <section className="download-section">
-      <header>
-        <h2>
-          <Download size={21} aria-hidden />
-          {t("新建任务", "New task")}
-        </h2>
-        <p>
-          {t(
-            "粘贴磁力链接，将任务发送到远程下载实例。",
-            "Paste a magnet link to send a task to a remote download instance.",
-          )}
-        </p>
-      </header>
-      <div className="download-card">
-        {action.discovery.isPending ? (
-          <Waiting />
-        ) : action.discovery.isError ? (
-          <Problem retry={action.discovery.refetch}>
-            {message(action.discovery.error)}
-          </Problem>
-        ) : action.targets.length ? (
-          <form onSubmit={submit} method="post">
-            <label htmlFor="download-magnet">
-              {t("磁力链接", "Magnet link")}
-            </label>
-            <textarea
-              id="download-magnet"
-              name="magnet"
-              required
-              rows={3}
-              placeholder="magnet:?xt=…"
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              readOnly={action.busy}
-              value={magnet}
-              onChange={(e) => {
-                e.target.setCustomValidity("");
-                setMagnet(e.target.value);
-              }}
-            />
-            <footer>
-              {action.targets.length === 1 && (
-                <small>
-                  {t(
-                    `下载到「${action.targets[0].name}」`,
-                    `Download to ${action.targets[0].name}`,
-                  )}
-                </small>
-              )}
-              <Button type="submit" className="primary" disabled={action.busy}>
-                {action.targets.length > 1
-                  ? t("选择实例", "Choose instance")
-                  : t("提交任务", "Submit task")}
-              </Button>
-            </footer>
-          </form>
-        ) : (
-          <p className="download-hint">
-            {owner
-              ? t(
-                  "添加并启用下载实例后即可提交任务。",
-                  "Add and enable a download instance to submit a task.",
-                )
-              : t(
-                  "暂无可用实例。请联系站长共享下载实例。",
-                  "No instances available. Ask the site owner to share a download instance.",
-                )}
-          </p>
-        )}
-        {action.controls}
-      </div>
-    </section>
-  );
-}
-
-function VideoDownloads({ user }: { user: string }) {
-  const t = useText();
-  const tasks = useVideoTasks(user);
-  const capabilities = useApi<{ download: boolean }>("/api/player-tools/capabilities");
-  if (!capabilities.data?.download && !tasks.length) return null;
-  return (
-    <section id="video-downloads" className="download-card video-downloads" aria-labelledby="video-downloads-heading">
-      <h2 id="video-downloads-heading">{t("视频下载任务", "Video downloads")}</h2>
-      {tasks.length ? (
-        <ul className="download-instances">
-          {tasks.map((task) => (
-            <li key={task.id}>
-              <div><strong>{task.filename}</strong><TaskFeedback task={task} t={t} /></div>
-              {task.status === "saving" ? (
-                <Button className="secondary" onPress={() => cancelVideoTask(task)}>{t("取消下载", "Cancel download")}</Button>
-              ) : task.status !== "finishing" && (
-                <Button className="secondary" onPress={() => removeVideoTask(task)}>{t("移除记录", "Remove entry")}</Button>
-              )}
-            </li>
-          ))}
-        </ul>
-      ) : <p className="download-hint">{t("此标签页暂无视频下载任务。", "No video downloads in this tab yet.")}</p>}
-    </section>
-  );
-}
+const managers = {
+  qbittorrent: InstanceManager,
+  openlist: OpenListDownloadSettings,
+};
 
 export default function DownloadsPage() {
-  const t = useText(),
-    { list, permissions, user } = usePlugins(),
-    session = useApi<Session>("/api/session");
+  const t = useText();
+  const { list, permissions, user } = usePlugins();
+  const session = useApi<Session>("/api/session");
+  const capabilities = useApi<{ download: boolean }>("/api/player-tools/capabilities");
+  const action = useDownloadAction("direct");
   const accountChanged = useDownloadAccountChanged(user);
-  const owner =
-    session.data?.username === user && session.data.role === "owner";
-  return (
-    <div className="downloads-page">
-      <header className="page-intro">
-        <h1>{t("下载", "Downloads")}</h1>
-      </header>
-      {!accountChanged && user && <VideoDownloads user={user} />}
-      {accountChanged ? (
-        <DownloadAccountChanged />
-      ) : list.isPending ? (
-        <Waiting />
-      ) : list.isError ? (
-        <Problem retry={list.refetch}>{message(list.error)}</Problem>
-      ) : !permissions?.enabled.has("qbittorrent") ? (
-        <p className="download-hint">
-          {t(
-            "启用 qBittorrent 插件后即可使用远程下载。",
-            "Enable qBittorrent to use remote downloads.",
-          )}{" "}
-          <Link className="text-action" to="/plugins">
-            {t("打开插件", "Open plugins")}
-          </Link>
-        </p>
-      ) : (
-        <>
-          <DirectDownload owner={owner} />
-          {owner && <InstanceManager user={user} />}
-        </>
-      )}
-    </div>
-  );
+  const [params, setParams] = useSearchParams();
+  const [creating, create] = useState(false);
+  const owner = session.data?.username === user && session.data.role === "owner";
+  const requested = params.get("tab");
+  const entries = owner && list.isSuccess ? list.data.plugins.filter((plugin) =>
+    plugin.enabled && plugin.downloadManager && Object.hasOwn(managers, plugin.id),
+  ) : [];
+  const selected = entries.some((plugin) => plugin.id === requested) ? requested! : "tasks";
+  const tabList = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!list.isSuccess || !requested || requested === selected) return;
+    const next = new URLSearchParams(params);
+    next.delete("tab");
+    setParams(next, { replace: true });
+    if (document.activeElement === document.body) tabList.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
+  }, [list.isSuccess, requested, selected, params, setParams]);
+
+  function select(tab: string) {
+    const next = new URLSearchParams(params);
+    if (tab === "tasks") next.delete("tab");
+    else next.set("tab", tab);
+    setParams(next, { replace: true });
+  }
+
+  return <div className="downloads-page">
+    <header className="page-intro download-heading">
+      <h1>{t("下载", "Downloads")}</h1>
+      {!accountChanged && action.targets.length > 0 && <Button className="primary" disabled={action.busy} onPress={() => create(true)}>
+        <Plus size={18} aria-hidden />{t("新建任务", "New task")}
+      </Button>}
+    </header>
+    {accountChanged ? <DownloadAccountChanged /> : <>
+      <div ref={tabList}>
+        <SettingsTabs compact keyboardActivation="manual" label={t("下载管理", "Download management")} selectedKey={selected}
+          onSelectionChange={(key) => select(String(key))} items={[
+            { id: "tasks", label: t("任务", "Tasks"), icon: Download },
+            ...entries.map((plugin) => ({ id: plugin.id, label: plugin.name ?? plugin.id, icon: downloadIcons[plugin.id as keyof typeof downloadIcons] ?? Server })),
+          ]}>
+          <TabPanel id="tasks">
+            <DownloadTasks key={user} user={user} serverEnabled={capabilities.data?.download === true && permissions?.enabled.has("server-video-download") === true} />
+          </TabPanel>
+          {entries.map(({ id }) => {
+            const Manager = managers[id as keyof typeof managers];
+            return <TabPanel key={id} id={id}><Manager key={user} user={user} /></TabPanel>;
+          })}
+        </SettingsTabs>
+      </div>
+      {list.isError && <Problem retry={list.refetch}>{message(list.error)}</Problem>}
+      {action.discovery.isError && <Problem retry={action.discovery.refetch}>{t("无法读取下载实例。", "Could not load download instances.")}</Problem>}
+      {creating && <DownloadTaskDialog user={user} action={action} dismiss={() => create(false)} dispatched={() => {
+        create(false);
+        setParams({ status: "remote" }, { replace: true });
+      }} />}
+      {action.controls}
+    </>}
+  </div>;
 }

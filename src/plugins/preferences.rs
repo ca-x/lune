@@ -25,6 +25,9 @@ pub(super) fn default_enabled(id: &str) -> bool {
         "nas-library"
             | "magnet-player"
             | "bing-wallpaper"
+            | crate::openlist::ID
+            | crate::openlist::XIAOYA
+            | crate::player_tools::ARCHIVE_PLUGIN
             | crate::rooms::PLUGIN_ID
             | crate::discovery::AI_PLUGIN_ID
     )

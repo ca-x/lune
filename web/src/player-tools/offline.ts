@@ -215,10 +215,10 @@ export function canStreamToDisk() {
       "createWritable" in FileSystemFileHandle.prototype)
   );
 }
-async function destination(filename: string): Promise<Destination> {
+async function destination(filename: string, chosen?: FileSystemFileHandle): Promise<Destination> {
   const choose = picker();
-  if (choose) {
-    const handle = await choose.call(window, { suggestedName: filename });
+  const handle = chosen ?? (choose && await choose.call(window, { suggestedName: filename }));
+  if (handle) {
     const disk = await handle.createWritable();
     return {
       disk,
@@ -237,9 +237,9 @@ async function destination(filename: string): Promise<Destination> {
       await dir.removeEntry(name).catch(() => {});
   }
   const name = `${Date.now()}-${crypto.randomUUID()}`;
-  const handle = await dir.getFileHandle(name, { create: true });
+  const temporary = await dir.getFileHandle(name, { create: true });
   const cleanup = () => dir.removeEntry(name).catch(() => {});
-  const disk = await handle.createWritable().catch(async (error) => {
+  const disk = await temporary.createWritable().catch(async (error) => {
     await cleanup();
     throw error;
   });
@@ -254,7 +254,7 @@ async function destination(filename: string): Promise<Destination> {
     },
     commit: async (signal) => {
       await disk.close();
-      const file = await handle.getFile();
+      const file = await temporary.getFile();
       signal.throwIfAborted();
       const objectUrl = URL.createObjectURL(file);
       const link = document.createElement("a");
@@ -274,8 +274,9 @@ async function destination(filename: string): Promise<Destination> {
 export async function saveEpisode(
   plan: Plan, format: ExportFormat, filename: string, signal: AbortSignal,
   update: (progress: Progress) => void, finishing: () => void,
+  handle?: FileSystemFileHandle,
 ) {
-  const output = await destination(filename);
+  const output = await destination(filename, handle);
   try {
     signal.throwIfAborted();
     await exportEpisode(plan, output.disk, signal, update, format);

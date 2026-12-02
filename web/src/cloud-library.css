@@ -1,0 +1,17 @@
+.cloud-library { max-inline-size: 64rem; margin-inline: auto; }
+.cloud-library-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 0.6rem 1rem; margin-block-end: 1rem; }
+.cloud-library-toolbar label { display: grid; gap: 0.35rem; min-inline-size: min(100%, 14rem); }
+.cloud-library-toolbar nav, .cloud-library-pages { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.cloud-library-toolbar :is(select, button), .cloud-library-pages button { min-block-size: 44px; }
+.cloud-library-toolbar nav button { overflow-wrap: anywhere; }
+.cloud-library-toolbar nav [aria-current] { color: var(--text); font-weight: 650; }
+.cloud-library-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 0.75rem; overflow: hidden; }
+.cloud-library-list li + li { border-block-start: 1px solid var(--line); }
+.cloud-library-item { display: flex; align-items: center; gap: 0.75rem; padding: 0.6rem 0.85rem; inline-size: 100%; min-block-size: 48px; text-align: start; overflow-wrap: anywhere; background: var(--panel); }
+.cloud-library-item svg { flex: none; color: var(--accent); }
+.cloud-library-item[data-hovered] { background: var(--soft); }
+.cloud-library-item[data-focus-visible] { outline-offset: -3px; }
+.cloud-library-pages { margin-block-start: 1rem; }
+.cloud-library-player { margin-block: 1.2rem; }
+.cloud-library-player h2 { margin-block: 0 0.6rem; overflow-wrap: anywhere; }
+.cloud-library-player video { display: block; inline-size: 100%; aspect-ratio: 16 / 9; max-block-size: 65svh; background: #000; border-radius: 0.75rem; }

@@ -191,6 +191,12 @@ async fn manage(
         }
     }
     tx.commit().await?;
+    if action == "deleteUser"
+        && let Ok(archive) = s.plugins.service::<crate::player_tools::Archive>()
+        && archive.prune(&s.db).await.is_err()
+    {
+        tracing::warn!("offline video cleanup will be retried at the next download");
+    }
     let mut result = json!({"ok":true,"success":true});
     if let Some(player) = magnet {
         let cleanup = tokio::time::timeout(

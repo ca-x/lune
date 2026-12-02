@@ -1,4 +1,6 @@
-//! Account-scoped adapters for the YTS, Cilisousuo and JOOX search contracts.
+//! Account-scoped resource search and on-demand torrent health checks.
+mod feeds;
+mod health;
 mod magnet;
 mod movie;
 mod music;
@@ -9,9 +11,9 @@ use std::{collections::HashSet, env, sync::Arc, time::Duration};
 
 use axum::{
     Extension, Json, Router,
-    extract::{Query, State},
+    extract::{DefaultBodyLimit, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::get,
+    routing::{get, post},
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -35,6 +37,8 @@ pub(crate) struct ResourceSearch {
     movies: Option<Url>,
     magnets: Option<Url>,
     music: Option<Url>,
+    feeds: [Option<Url>; 4],
+    health: health::TrackerHealth,
     slots: Arc<Semaphore>,
     request_timeout: Duration,
     search_timeout: Duration,
@@ -55,6 +59,13 @@ impl Default for ResourceSearch {
                 "JOOX_API_BASE_URL",
                 "https://cache.api.joox.com/openjoox/v2",
             ),
+            feeds: [
+                endpoint("MAGNET_MIKAN_BASE_URL", "https://mikanani.me"),
+                endpoint("MAGNET_NYAA_BASE_URL", "https://nyaa.si"),
+                endpoint("MAGNET_ACGRIP_BASE_URL", "https://acg.rip"),
+                endpoint("MAGNET_DMHY_BASE_URL", "https://share.dmhy.org"),
+            ],
+            health: health::TrackerHealth::default(),
             slots: Arc::new(Semaphore::new(6)),
             request_timeout: REQUEST_TIMEOUT,
             search_timeout: SEARCH_TIMEOUT,
@@ -111,6 +122,7 @@ struct Search {
     lang: Lang,
     limit: Option<usize>,
     quality: Option<String>,
+    provider: Option<feeds::Provider>,
 }
 
 impl Search {
@@ -122,6 +134,9 @@ impl Search {
         }
         if !(1..=20).contains(&self.limit()) {
             return Err(Error::bad("Invalid result limit"));
+        }
+        if self.provider.is_some() && self.kind != Kind::Magnet {
+            return Err(Error::bad("Invalid magnet provider"));
         }
         if let Some(value) = &self.quality
             && (self.kind != Kind::Movie
@@ -169,7 +184,10 @@ enum Metadata {
         #[serde(skip_serializing_if = "Option::is_none")]
         rating: Option<f64>,
     },
-    Magnet {},
+    Magnet {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        sources: Vec<&'static str>,
+    },
     Music {
         #[serde(skip_serializing_if = "Option::is_none")]
         artist: Option<String>,
@@ -335,5 +353,8 @@ async fn search(
 }
 
 pub(crate) fn routes() -> Router<AppState> {
-    Router::new().route("/api/resource-search", get(search))
+    Router::new()
+        .route("/api/resource-search", get(search))
+        .route("/api/resource-search/health", post(health::check))
+        .layer(DefaultBodyLimit::max(12 * 1024))
 }

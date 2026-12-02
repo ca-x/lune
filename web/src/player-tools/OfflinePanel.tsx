@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { availableFormats, canStreamToDisk, prepare, saveEpisode, type ExportFormat, type Plan } from "./offline";
 import { savedValue, storeValue } from "./playback";
+import { canSaveFolder, localVideoKey, saveToFolder } from "./localVideo";
+import { ServerEpisodeDownload } from "./serverVideoDownloads";
 import { cancelVideoTask, startVideoTask, useVideoTasks, type VideoTask } from "./videoDownloadTasks";
 import type { PlayerToolsProps, Text } from "../PlayerTools";
 
@@ -74,8 +76,8 @@ export function TaskFeedback({ task, t }: { task: VideoTask; t: Text }) {
   );
 }
 
-export function OfflinePanel({ account, source, id, title, episode, url, t, open }:
-  PlayerToolsProps & { account: string; t: Text; open: boolean }) {
+export function OfflinePanel({ account, source, id, title, episode, url, t, open, serverDownload }:
+  PlayerToolsProps & { account: string; t: Text; open: boolean; serverDownload: boolean }) {
   const key = JSON.stringify([source, id, episode]);
   const task = useVideoTasks(account).find((item) => item.id === key);
   const [plan, setPlan] = useState<Plan>();
@@ -139,8 +141,16 @@ export function OfflinePanel({ account, source, id, title, episode, url, t, open
           <p>{t("请使用支持文件写入的浏览器，通过 HTTPS 或本机地址打开本页。", "Open this page over HTTPS or localhost in a browser that supports saving files.")}</p>
         )}
       </div>
+      {plan && !busy && status !== "checking" && canSaveFolder() && (
+        <button type="button" onClick={() => void startVideoTask(account, key, filename, plan.size,
+          (signal, update, finishing) => saveToFolder(localVideoKey(account, source, id, episode), plan, filename, signal, update, finishing))}>
+          {t("保存到本地文件夹", "Save to a local folder")}
+        </button>
+      )}
       {task && <TaskFeedback task={task} t={t} />}
       {status && <p role="status">{status === "checking" ? t("正在检查片源…", "Checking the source…") : status === "cancelled" ? t("已取消。", "Cancelled.") : t(...(errors[error] ?? errors.network))}</p>}
+      {serverDownload && <ServerEpisodeDownload user={account} episode={{ source, videoId: id, episode }}
+        direct={/\.(?:mp4|m4v|webm)(?:[?#]|$)/i.test(url)} />}
     </div>
   );
 }

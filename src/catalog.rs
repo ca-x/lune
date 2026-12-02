@@ -13,6 +13,7 @@ mod tests;
 
 pub(crate) use self::cache::RedisCache;
 use self::cache::{CacheKind, CatalogCache};
+pub(crate) use self::diagnostics::playback_options;
 pub(crate) use self::plugins::{
     CmsProviders, IptvProviders, cms_for_user, device_sites, plugin_entries, smart_weights,
 };
@@ -391,6 +392,117 @@ impl Default for Catalog {
             relay: Default::default(),
         }
     }
+}
+impl Catalog {
+    pub(crate) async fn library_response(
+        &self,
+        configured: &Url,
+        address: Url,
+        headers: &axum::http::HeaderMap,
+    ) -> std::result::Result<reqwest::Response, crate::Error> {
+        Ok(self
+            .relay
+            .response(configured, "", address, Some(headers))
+            .await?
+            .1)
+    }
+}
+
+pub(crate) struct VideoAsset {
+    pub(crate) title: String,
+    pub(crate) source_revision: String,
+    pub(crate) media_revision: String,
+    pub(crate) adult: bool,
+    pub(crate) extension: &'static str,
+    source: Source,
+    address: Url,
+}
+
+impl VideoAsset {
+    pub(crate) async fn open(
+        &self,
+        state: &AppState,
+        headers: &axum::http::HeaderMap,
+    ) -> std::result::Result<reqwest::Response, crate::Error> {
+        Ok(state
+            .catalog
+            .relay
+            .response(
+                &url(&self.source.address)?,
+                &self.source.ua,
+                self.address.clone(),
+                Some(headers),
+            )
+            .await?
+            .1)
+    }
+}
+
+pub(crate) async fn video_asset(
+    state: &AppState,
+    user: &str,
+    source: &str,
+    id: &str,
+    episode: usize,
+) -> std::result::Result<VideoAsset, crate::Error> {
+    use sha2::{Digest, Sha256};
+    let input = state.config().await?;
+    let cfg = Sources::for_user(state, &input, user).await?;
+    let site = cfg.site(source)?;
+    let index = episode
+        .checked_sub(1)
+        .ok_or_else(|| crate::Error::bad("Invalid episode"))?;
+    cms::validate_id(id)?;
+    let video = cms::lookup_detail(state, site, cfg.ttl, id).await?;
+    let adult = cms::adult_item(&video);
+    if adult && !cfg.include_adult_categories(site) {
+        return Err(crate::Error::forbidden());
+    }
+    let address = video["episodes"]
+        .get(index)
+        .and_then(Value::as_str)
+        .ok_or_else(|| crate::Error::bad("Episode is unavailable"))?;
+    let address = url(address)?;
+    let ext = address.path().to_ascii_lowercase();
+    let extension = match ext.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("mp4" | "m4v") => "mp4",
+        Some("webm") => "webm",
+        _ => {
+            return Err(crate::Error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Server downloads require a direct video file".into(),
+            ));
+        }
+    };
+    Ok(VideoAsset {
+        title: video["title"]
+            .as_str()
+            .unwrap_or(id)
+            .chars()
+            .take(160)
+            .collect(),
+        source_revision: relay::fingerprint(site),
+        media_revision: format!("{:x}", Sha256::digest(address.as_str().as_bytes())),
+        adult,
+        extension,
+        source: site.clone(),
+        address,
+    })
+}
+
+pub(crate) async fn permits_video_archive(
+    state: &AppState,
+    user: &str,
+    key: &str,
+    source_revision: &str,
+    adult: bool,
+) -> std::result::Result<bool, crate::Error> {
+    let config = state.config().await?;
+    let scope = Sources::for_user(state, &config, user).await?;
+    Ok(scope.site(key).is_ok_and(|source| {
+        relay::fingerprint(source) == source_revision
+            && (!adult || scope.include_adult_categories(source))
+    }))
 }
 fn http_failure(err: reqwest::Error) -> Failure {
     if err.is_timeout() {

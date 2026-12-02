@@ -153,7 +153,14 @@ pub(crate) fn content_type_is(response: &reqwest::Response, mime: &str) -> bool 
 }
 
 pub(crate) async fn bounded_body(
+    response: reqwest::Response,
+) -> Result<Vec<u8>, Failure<ClientAction>> {
+    bounded_body_with_limit(response, 4096).await
+}
+
+pub(crate) async fn bounded_body_with_limit(
     mut response: reqwest::Response,
+    limit: usize,
 ) -> Result<Vec<u8>, Failure<ClientAction>> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response
@@ -161,7 +168,7 @@ pub(crate) async fn bounded_body(
         .await
         .map_err(Failure::wrap(ClientAction::ReadResponseBody))?
     {
-        if chunk.len() > 4096 - bytes.len() {
+        if chunk.len() > limit - bytes.len() {
             return Err(Failure::from_action(ClientAction::ValidateResponse));
         }
         bytes.extend_from_slice(&chunk);

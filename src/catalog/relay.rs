@@ -50,7 +50,7 @@ struct Grant {
     a: String,
     e: u64,
 }
-fn fingerprint(source: &Source) -> String {
+pub(super) fn fingerprint(source: &Source) -> String {
     let mut digest = Sha256::new();
     for field in [&source.address, &source.detail, &source.ua] {
         digest.update((field.len() as u64).to_be_bytes());
@@ -280,7 +280,7 @@ impl Relay {
     ) -> Result<(Url, reqwest::Response)> {
         self.response(configured, ua, target, None).await
     }
-    async fn response(
+    pub(super) async fn response(
         &self,
         configured: &Url,
         ua: &str,

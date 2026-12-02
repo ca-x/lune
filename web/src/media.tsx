@@ -5,10 +5,12 @@ import { safeMedia } from "./api";
 import { useText } from "./preferences";
 import { Problem } from "./ui";
 import { bindHlsAudio } from "./player-tools/audio";
+import { readLocalVideo, type LocalVideo } from "./player-tools/localVideo";
 
 type Props = {
   url: string;
   relay?: string;
+  localKey?: string;
   preferMse?: boolean;
   poster?: string;
   title: string;
@@ -33,6 +35,7 @@ export type MediaPlayerProps = {
 export default function Media({
   url,
   relay,
+  localKey,
   preferMse = false,
   poster,
   title,
@@ -61,12 +64,29 @@ export default function Media({
     [failed, setFailed] = useState(false),
     [attempt, retry] = useState(0),
     [forceRelay, useRelay] = useState("");
+  const [local, setLocal] = useState<{ key: string; video?: LocalVideo }>();
+  const pendingLocal = !!localKey && local?.key !== localKey;
+  const localFile = local?.key === localKey && local?.video ? local.video : undefined;
+  const usingLocal = !!localFile && forceRelay !== localFile.url;
   const cover = useProviderPoster(safeMedia(poster));
   probe.current = startup;
   callback.current = onProgress;
   resumeRef.current = resume;
   seekRef.current = seek;
   applied.current = onSeekApplied;
+  useEffect(() => {
+    if (!localKey) return;
+    let active = true;
+    let selected: LocalVideo | undefined;
+    const timer = window.setTimeout(() => { active = false; setLocal({ key: localKey }); }, 1200);
+    void readLocalVideo(localKey).then((video) => {
+      if (!active) { video?.dispose(); return; }
+      clearTimeout(timer);
+      selected = video;
+      setLocal({ key: localKey, video });
+    });
+    return () => { active = false; clearTimeout(timer); selected?.dispose(); };
+  }, [localKey]);
   useEffect(() => {
     onElement?.(element);
     return () => onElement?.(null);
@@ -79,14 +99,15 @@ export default function Media({
   useEffect(() => {
     const direct = safeMedia(url),
       fallback = safeMedia(relay);
-    const src =
+    const remote =
       fallback &&
       (forceRelay === url ||
         (location.protocol === "https:" && direct.startsWith("http:")))
         ? fallback
         : direct;
+    const src = usingLocal && localFile ? localFile.url : remote;
     const el = element;
-    if (!el) return;
+    if (!el || pendingLocal) return;
     if (!src) {
       setFailed(true);
       return;
@@ -160,14 +181,14 @@ export default function Media({
     const pageHide = () => save(true);
     const error = () => {
       if (!active) return;
-      if (fallback && src !== fallback) {
+      if ((usingLocal && remote) || (fallback && src !== fallback)) {
         relayPlay.current = playIntent.current || !el.paused;
         relayTime.current =
           el.currentTime || seekRef.current || resumeRef.current;
-        useRelay(url);
+        useRelay(usingLocal ? src : url);
       } else setFailed(true);
     };
-    const canRelay = !!fallback && src !== fallback;
+    const canRelay = usingLocal ? !!remote : !!fallback && src !== fallback;
     // A failed initial manifest can leave Hls without a level for startLoad() to resume.
     // Give the same source's signed transport a chance before the aggregate deadline.
     const directDeadline =
@@ -186,13 +207,13 @@ export default function Media({
     el.addEventListener("error", error);
     window.addEventListener("pagehide", pageHide);
     document.addEventListener("visibilitychange", hide);
-    const isHls = /\.m3u8(?:$|[?#/])/i.test(src);
-    if (isHls && (preferMse || !el.canPlayType("application/vnd.apple.mpegurl"))) {
+    const isHls = usingLocal ? localFile?.playlist : /\.m3u8(?:$|[?#/])/i.test(src);
+    if (isHls && (usingLocal || preferMse || !el.canPlayType("application/vnd.apple.mpegurl"))) {
       void import("hls.js")
         .then(({ default: Hls }) => {
           if (!active) return;
           if (!Hls.isSupported()) {
-            if (el.canPlayType("application/vnd.apple.mpegurl")) el.src = src;
+            if (!usingLocal && el.canPlayType("application/vnd.apple.mpegurl")) el.src = src;
             else error();
             return;
           }
@@ -242,8 +263,9 @@ export default function Media({
         })
         .catch(error);
     } else if (
-      /\.flv(?:$|[?#/])/i.test(direct) ||
+      !usingLocal && (/\.flv(?:$|[?#/])/i.test(direct) ||
       (live && /\.(?:ts|m2ts)(?:$|[?#/])/i.test(direct))
+      )
     ) {
       void import("mpegts.js")
         .then(({ default: mpegts }) => {
@@ -284,7 +306,7 @@ export default function Media({
       el.removeAttribute("src");
       el.load();
     };
-  }, [element, url, relay, forceRelay, attempt, live, preferMse]);
+  }, [element, url, relay, forceRelay, attempt, live, preferMse, localFile, pendingLocal, usingLocal]);
   useEffect(() => {
     if (failed) probe.current?.onFailure();
   }, [failed]);
@@ -347,7 +369,7 @@ export default function Media({
   }, [element, speed, url]);
   const preload = live ? "none" : startup ? "auto" : "metadata";
   return (
-    <div className="media-block">
+    <div className="media-block" data-local-video={usingLocal || undefined}>
       {renderPlayer ? renderPlayer({ onVideo: setElement, title, cover, preload }) : (
         <video ref={setElement} aria-label={title} controls playsInline preload={preload} poster={cover || undefined} />
       )}

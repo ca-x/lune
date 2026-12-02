@@ -42,7 +42,7 @@ async fn migrate(tx: &DatabaseTransaction) -> Result<(), DbErr> {
             .await?;
     }
     let schema = Schema::new(backend);
-    tx.execute(
+    tx.execute_raw(
         backend.build(
             schema
                 .create_table_from_entity(setting::Entity)
@@ -69,12 +69,12 @@ async fn migrate(tx: &DatabaseTransaction) -> Result<(), DbErr> {
         schema.create_table_from_entity(nas::source::Entity),
         schema.create_table_from_entity(nas::item::Entity),
     ] {
-        tx.execute(backend.build(table.if_not_exists())).await?;
+        tx.execute_raw(backend.build(table.if_not_exists())).await?;
     }
     for mut index in schema.create_index_from_entity(session::Entity) {
-        tx.execute(backend.build(index.if_not_exists())).await?;
+        tx.execute_raw(backend.build(index.if_not_exists())).await?;
     }
-    tx.execute(
+    tx.execute_raw(
         backend.build(
             sea_orm::sea_query::Index::create()
                 .name("nas_items_parent_name")

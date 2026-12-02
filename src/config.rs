@@ -1,5 +1,6 @@
 //! Deployment defaults and owner-managed settings shared by all adapters.
 mod collections;
+mod playback;
 mod subscription;
 use std::env;
 pub(crate) use subscription::refresh_subscriptions;
@@ -11,7 +12,7 @@ use axum::{
     extract::State,
     routing::{get, post},
 };
-use sea_orm::{ConnectionTrait, TransactionTrait};
+use sea_orm::TransactionTrait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -111,6 +112,8 @@ pub(super) async fn initialize(state: &AppState) -> anyhow::Result<()> {
         let bytes = tokio::fs::read(file).await.context("read CONFIG_FILE")?;
         let imported: Value = serde_json::from_slice(&bytes).context("parse CONFIG_FILE")?;
         validate(&imported).map_err(|e| anyhow::anyhow!("invalid CONFIG_FILE: {}", e.1))?;
+        crate::openlist::validate(&imported)
+            .map_err(|e| anyhow::anyhow!("invalid CONFIG_FILE: {}", e.1))?;
         let target = value
             .as_object_mut()
             .context("build configuration defaults")?;
@@ -137,7 +140,7 @@ pub(super) async fn public(State(state): State<AppState>) -> Reply {
     let require = users["RequireInviteCode"].as_bool().unwrap_or(false);
     Ok(Json(
         json!({"providerRoutes":crate::discovery::provider_defaults(&value),"SiteName":site["SiteName"].as_str().unwrap_or("月白"),"Announcement":site["Announcement"].as_str().unwrap_or_default(),
-        "StorageType":match state.db.get_database_backend() {sea_orm::DbBackend::Sqlite => "sqlite", sea_orm::DbBackend::Postgres => "postgres", sea_orm::DbBackend::MySql => "mysql"},"Version":env!("CARGO_PKG_VERSION"),"AllowRegister":users["AllowRegister"].as_bool().unwrap_or(true),"RequireInviteCode":require,"requireInviteCode":require,
+        "StorageType":match state.db.get_database_backend() {sea_orm::DbBackend::Sqlite => "sqlite", sea_orm::DbBackend::Postgres => "postgres", _ => "unknown"},"Version":env!("CARGO_PKG_VERSION"),"AllowRegister":users["AllowRegister"].as_bool().unwrap_or(true),"RequireInviteCode":require,"requireInviteCode":require,
         "FluidSearch":site["FluidSearch"].as_bool().unwrap_or(true),"custom_category":category_rows(&value).iter().filter(|c| c["disabled"] != true).map(|c|json!({"name":c["name"].as_str().filter(|s| !s.is_empty()).or_else(|| c["query"].as_str()),"type":c["type"].as_str(),"query":c["query"].as_str()})).collect::<Vec<_>>() }),
     ))
 }
@@ -151,6 +154,7 @@ fn owner(user: &User, state: &AppState) -> Result<(), Error> {
 
 pub(super) fn routes() -> Router<AppState> {
     collections::routes()
+        .merge(playback::routes())
         .route(
             "/api/admin/config_file",
             get(raw).put(save).post(legacy_save),
@@ -162,7 +166,7 @@ pub(super) fn routes() -> Router<AppState> {
             post(subscription::fetch),
         )
 }
-fn version(value: &Value) -> String {
+pub(crate) fn version(value: &Value) -> String {
     format!("\"{:x}\"", Sha256::digest(value.to_string().as_bytes()))
 }
 async fn raw(
@@ -174,12 +178,14 @@ async fn raw(
     let tag = version(&value);
     let mut value = value;
     crate::integrations::mask_emby_keys(&mut value);
+    crate::openlist::mask(&mut value);
     Ok(([(header::ETAG, tag)], Json(value)))
 }
 async fn full(State(state): State<AppState>, Extension(user): Extension<User>) -> Reply {
     owner(&user, &state)?;
     let mut value = state.config().await?;
     crate::integrations::mask_emby_keys(&mut value);
+    crate::openlist::mask(&mut value);
     value["ConfigFile"] = Value::String(value.to_string());
     Ok(Json(json!({"Role":"owner","Config":value})))
 }
@@ -209,6 +215,7 @@ async fn save(
         crate::discovery::validate_ai_settings(&value, &current)?;
     }
     crate::integrations::restore_emby_keys(&mut value, &current)?;
+    crate::openlist::restore(&mut value, &current)?;
     storage::save_config(&tx, &value).await?;
     tx.commit().await?;
     Ok(Json(json!({"success":true})))
@@ -263,6 +270,7 @@ async fn legacy_save(
     validate(&imported)?;
     edit(&state, |value| {
         crate::integrations::restore_emby_keys(&mut imported, value)?;
+        crate::openlist::restore(&mut imported, value)?;
         for key in [
             "api_site",
             "custom_category",

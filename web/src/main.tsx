@@ -72,6 +72,7 @@ const Admin = lazy(() => import("./Admin"));
 const Discovery = lazy(() => import("./Discovery"));
 const Rooms = lazy(() => import("./Rooms"));
 const NasLibrary = lazy(() => import("./NasLibrary"));
+const CloudLibrary = lazy(() => import("./CloudLibrary"));
 const DownloadsPage = lazy(() => import("./DownloadsPage"));
 const ResourceSearch = lazy(() => import("./ResourceSearch"));
 const MagnetPlayer = lazy(() => import("./MagnetPlayer"));
@@ -497,6 +498,8 @@ function App() {
               <Route path="/discover" element={<Discovery />} />
               <Route path="/watch-room" element={<WatchTogetherRoute />} />
               <Route path="/nas" element={<NasLibrary />} />
+              <Route path="/openlist" element={<CloudLibrary kind="openlist" />} />
+              <Route path="/xiaoya" element={<CloudLibrary kind="xiaoya" />} />
               <Route path="/emby" element={<Integrations />} />
               <Route path="/tvbox" element={<Integrations />} />
               <Route

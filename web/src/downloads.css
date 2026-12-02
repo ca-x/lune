@@ -6,6 +6,75 @@
 .downloads-page .page-intro {
   margin-block-end: clamp(1.5rem, 4vw, 2.75rem);
 }
+.download-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+.download-heading h1 { margin: 0; }
+.download-filters {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  border-block-end: 1px solid var(--line);
+}
+.download-filters button {
+  min-block-size: 44px;
+  border: 0;
+  border-block-end: 2px solid transparent;
+  border-radius: 0;
+  padding-inline: 0.6rem;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.download-filters button[aria-pressed="true"] { border-block-end-color: currentColor; color: var(--accent); }
+.download-task-list, .download-folder-picker ul { list-style: none; padding: 0; margin: 0; }
+.download-task-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1.5fr) minmax(6rem, 1fr) auto;
+  align-items: center;
+  gap: 0.55rem 0.9rem;
+  min-block-size: 4.25rem;
+  padding-block: 0.65rem;
+}
+.download-task-list li + li { border-block-start: 1px solid var(--line); }
+.download-tool-icon {
+  display: grid;
+  place-items: center;
+  inline-size: 2.45rem;
+  block-size: 2.45rem;
+  border-radius: 0.65rem;
+  background: var(--soft);
+  color: var(--accent);
+}
+.download-task-name, .download-task-state { min-inline-size: 0; display: grid; gap: 0.2rem; }
+.download-task-list small { color: var(--muted); }
+.download-task-state .pt-transfer { grid-template-columns: minmax(0, 1fr); }
+.download-task-state progress { inline-size: 100%; max-inline-size: 16rem; }
+.download-empty { padding-block: clamp(2rem, 8vw, 5rem); text-align: center; }
+.download-player { width: 100%; max-block-size: 65vh; background: #000; border-radius: 0.6rem; }
+.download-dialog-actions { display: flex; flex-wrap: wrap; gap: 0.55rem; justify-content: end; }
+.download-editor textarea { inline-size: 100%; resize: vertical; overflow-wrap: anywhere; }
+.download-preview-title, .download-preview-item { margin: 0; }
+.download-preview-title:focus { outline: none; }
+.download-preview-item { display: grid; gap: 0.25rem; padding: 0.75rem; background: var(--soft); border-radius: 0.55rem; }
+.download-choice-list { min-inline-size: 0; padding: 0.35rem 0.65rem; border: 1px solid var(--line); border-radius: 0.55rem; }
+.download-editor .download-choice-list label { display: flex; align-items: center; gap: 0.65rem; min-block-size: 44px; cursor: pointer; }
+.download-choice-list label + label { border-block-start: 1px solid var(--line); }
+.download-choice-list label span { display: grid; min-inline-size: 0; overflow-wrap: anywhere; }
+.download-folder-picker { display: grid; gap: 0.45rem; min-inline-size: 0; border: 1px solid var(--line); border-radius: 0.55rem; padding: 0.65rem; }
+.download-folder-picker header, .download-folder-picker footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.35rem; }
+.download-folder-picker .download-folder-current { background: var(--soft); padding: 0.5rem; border-radius: 0.4rem; overflow-wrap: anywhere; }
+.download-folder-picker ul { max-block-size: min(18rem, 35vh); overflow: auto; }
+.download-folder-picker li button { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; min-block-size: 44px; text-align: start; width: 100%; padding: 0.4rem; }
+.download-folder-picker li span { overflow-wrap: anywhere; }
+.server-episode-download { border-block-start: 1px solid var(--line); padding-block-start: 0.7rem; display: grid; gap: 0.45rem; }
+.server-episode-download h3, .server-episode-download p { margin: 0; }
+.server-episode-download button { justify-self: start; }
 .download-section {
   display: grid;
   grid-template-columns: minmax(12rem, 0.74fr) minmax(0, 1.26fr);
@@ -150,6 +219,7 @@
   background: var(--soft);
 }
 .identity-dialog .download-choice input[type="radio"],
+.identity-dialog .download-choice-list input[type="radio"],
 .download-editor input[type="checkbox"] {
   flex: none;
   width: 1.15rem;
@@ -181,6 +251,9 @@
   .download-card {
     gap: 0.75rem;
   }
+  .download-task-list li { grid-template-columns: auto minmax(0, 1fr); }
+  .download-task-list li > :nth-child(n + 3) { grid-column: 2; justify-self: start; }
+  .download-task-list .download-instance-actions { justify-content: start; }
 }
 
 .download-test {
