@@ -361,6 +361,10 @@ async fn restore_checked(
                     && crate::qbittorrent::instances::valid_backup_entry(&item.key, &item.value)
             }
             super::home_douban::KIND => super::home_douban::valid_backup(&item.key, &item.value),
+            super::home_layout::KIND => super::home_layout::valid_backup(&item.key, &item.value),
+            super::live_favorites::KIND => {
+                super::live_favorites::valid_backup(&item.key, &item.value)
+            }
             crate::plugins::preferences::KIND | crate::plugins::preferences::OPT_IN => {
                 crate::plugins::preferences::valid_backup_entry(&item.kind, &item.key, &item.value)
             }

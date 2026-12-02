@@ -11,10 +11,48 @@ type Photo = {
   copyright: string;
   link: string;
 };
-function useDailyPhoto() {
+const loginArtworkKey = "lune.loginBingWallpaper";
+let loginArtwork = false;
+
+function savedLoginArtwork() {
+  try {
+    return window.localStorage.getItem(loginArtworkKey) === "true";
+  } catch {
+    return loginArtwork;
+  }
+}
+
+export function useLoginArtwork() {
+  const [enabled, setEnabled] = useState(savedLoginArtwork);
+  useEffect(() => {
+    function sync(event: StorageEvent) {
+      if (event.key === loginArtworkKey || event.key === null)
+        setEnabled(savedLoginArtwork());
+    }
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+  return enabled;
+}
+
+export function useRememberLoginArtwork(enabled: boolean | undefined) {
+  useEffect(() => {
+    if (enabled === undefined) return;
+    loginArtwork = enabled;
+    try {
+      if (enabled) window.localStorage.setItem(loginArtworkKey, "true");
+      else window.localStorage.removeItem(loginArtworkKey);
+    } catch {
+      /* The setting still applies during this navigation. */
+    }
+  }, [enabled]);
+}
+
+function useDailyPhoto(enabled: boolean) {
   const lang = useLang();
   const { data } = useQuery<Photo>({
     queryKey: ["public-daily-wallpaper", lang],
+    enabled,
     queryFn: async ({ signal }) => {
       const res = await fetch(`/api/bing-wallpaper?lang=${lang}`, {
         signal,
@@ -29,6 +67,7 @@ function useDailyPhoto() {
     refetchInterval: 300_000,
   });
   const candidate =
+    enabled &&
     data?.source === "bing" &&
     new RegExp(`^/api/bing-wallpaper/image/${lang}/[a-f0-9]{64}\\.jpg$`).test(
       data.url,
@@ -49,7 +88,7 @@ function useDailyPhoto() {
   return { candidate, ready: candidate?.url === decoded, onLoad };
 }
 
-export function DailyArtwork() {
+export function DailyArtwork({ bing = false }: { bing?: boolean }) {
   const t = useText();
   const fallback = {
     title: t("地出", "Earthrise"),
@@ -59,7 +98,7 @@ export function DailyArtwork() {
     ),
     link: "https://images.nasa.gov/details/as08-14-2383",
   };
-  const { candidate, ready, onLoad } = useDailyPhoto();
+  const { candidate, ready, onLoad } = useDailyPhoto(bing);
   const caption = ready && candidate ? candidate : fallback;
   return (
     <figure
@@ -104,35 +143,8 @@ export function DailyArtwork() {
   );
 }
 
-export function SiteWallpaper() {
-  const { candidate, ready, onLoad } = useDailyPhoto();
-  if (!candidate) return null;
-  return (
-    <>
-      <div className="site-wallpaper" data-ready={ready || undefined} aria-hidden="true">
-        <img
-          key={candidate.url}
-          src={candidate.url}
-          alt=""
-          width="1366"
-          height="768"
-          decoding="async"
-          fetchPriority="low"
-          onLoad={onLoad}
-        />
-      </div>
-      {ready && (
-        <footer className="site-wallpaper-credit">
-          <a href={candidate.link} target="_blank" rel="noreferrer">
-            {candidate.title} · {candidate.copyright}
-          </a>
-        </footer>
-      )}
-    </>
-  );
-}
 export function Startup() {
-  // A fast authenticated navigation should not briefly flash the photo or request the archive.
+  // Keep fast startup transitions free of image flashes.
   const [show, setShow] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => setShow(true), 200);

@@ -25,6 +25,7 @@ use std::{
 use url::Url;
 
 type Reply = Result<Json<Value>, Error>;
+pub(crate) const PLUGIN_ID: &str = "watch-together";
 const EMPTY_TTL: Duration = Duration::from_secs(30 * 60);
 
 /// Shared room registry. The synchronous lock only protects bounded in-memory operations.
@@ -34,6 +35,11 @@ pub(crate) struct Rooms(Arc<Mutex<HashMap<String, Room>>>);
 impl Rooms {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Room>> {
         self.0.lock().expect("watch room registry poisoned")
+    }
+    pub(crate) fn disconnect(&self, username: &str) {
+        for room in self.lock().values() {
+            room.disconnect(username);
+        }
     }
     fn prune(&self) -> MutexGuard<'_, HashMap<String, Room>> {
         let mut rooms = self.lock();
@@ -68,12 +74,11 @@ fn web_url(value: &str) -> Option<Url> {
 async fn config(state: &AppState) -> Result<Value, Error> {
     Ok(state.config().await?["WatchRoomConfig"].take())
 }
-async fn enabled(state: &AppState) -> Result<Value, Error> {
-    let cfg = config(state).await?;
-    if cfg["enabled"] != true {
+async fn enabled(state: &AppState, username: &str) -> Result<Value, Error> {
+    if !crate::plugins::preferences::enabled(&state.db, username, PLUGIN_ID).await? {
         return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "rooms_disabled"));
     }
-    Ok(cfg)
+    config(state).await
 }
 
 /// Mount inside the session middleware so HTTP and WebSocket upgrades share the same identity.
@@ -90,14 +95,10 @@ pub(crate) fn routes() -> Router<AppState> {
 }
 
 async fn settings(State(state): State<AppState>, Extension(user): Extension<User>) -> Reply {
-    let cfg = config(&state).await?;
-    let on = cfg["enabled"] == true;
-    let external = cfg["externalPageUrl"]
-        .as_str()
-        .and_then(web_url)
-        .filter(|_| on);
+    let cfg = enabled(&state, &user.username).await?;
+    let external = cfg["externalPageUrl"].as_str().and_then(web_url);
     Ok(Json(
-        json!({"enabled":on,"externalPageUrl":external.map(|u| u.to_string()),"externalConfigured":on && cfg["serverUrl"].as_str().and_then(web_url).is_some(), "admin":user.admin}),
+        json!({"enabled":true,"externalPageUrl":external.map(|u| u.to_string()),"externalConfigured":cfg["serverUrl"].as_str().and_then(web_url).is_some(), "admin":user.admin}),
     ))
 }
 
@@ -105,7 +106,7 @@ async fn external_status(State(state): State<AppState>, Extension(user): Extensi
     if !user.admin {
         return Err(Error::forbidden());
     }
-    let cfg = enabled(&state).await?;
+    let cfg = enabled(&state, &user.username).await?;
     let base = cfg["serverUrl"]
         .as_str()
         .and_then(web_url)
@@ -143,7 +144,7 @@ async fn probe(request: reqwest::RequestBuilder) -> Option<Value> {
 }
 
 async fn owned(State(state): State<AppState>, Extension(user): Extension<User>) -> Reply {
-    enabled(&state).await?;
+    enabled(&state, &user.username).await?;
     let rooms = state.rooms.prune();
     let mut owned: Vec<_> = rooms
         .iter()
@@ -158,8 +159,8 @@ async fn owned(State(state): State<AppState>, Extension(user): Extension<User>) 
     )))
 }
 
-async fn public_rooms(State(state): State<AppState>, Extension(_): Extension<User>) -> Reply {
-    enabled(&state).await?;
+async fn public_rooms(State(state): State<AppState>, Extension(user): Extension<User>) -> Reply {
+    enabled(&state, &user.username).await?;
     let rooms = state.rooms.prune();
     let mut listed: Vec<_> = rooms.iter().filter(|(_, room)| room.listed).collect();
     listed.sort_unstable_by(|(a_id, a), (b_id, b)| a.name.cmp(&b.name).then(a_id.cmp(b_id)));
@@ -182,7 +183,7 @@ async fn create(
     Extension(user): Extension<User>,
     Json(body): Json<Create>,
 ) -> Reply {
-    enabled(&state).await?;
+    enabled(&state, &user.username).await?;
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 80 {
         return Err(Error::bad("invalid_name"));
@@ -209,7 +210,7 @@ async fn admit(
     headers: HeaderMap,
     Json(body): Json<Admission>,
 ) -> Reply {
-    enabled(&state).await?;
+    enabled(&state, &user.username).await?;
     let session = crate::account::session_digest(&headers)?;
     let mut rooms = state.rooms.prune();
     let room = rooms.get_mut(&id).ok_or_else(missing)?;
@@ -235,7 +236,7 @@ async fn info(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
-    enabled(&state).await?;
+    enabled(&state, &user.username).await?;
     let rooms = state.rooms.prune();
     let room = rooms.get(&id).ok_or_else(missing)?;
     require_admission(
@@ -250,7 +251,7 @@ async fn close(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> Reply {
-    enabled(&state).await?;
+    enabled(&state, &user.username).await?;
     let mut rooms = state.rooms.prune();
     let room = rooms.get(&id).ok_or_else(missing)?;
     if room.host != user.username {

@@ -900,9 +900,12 @@ export default function Discovery() {
     staleTime: 0,
     retry: false,
   });
+  const visibleProviders = providerIds.filter(
+    (p) => p !== 'netdisk' || status.data?.providers.some((info) => info.id === p && info.available),
+  );
   const id =
-    providerIds.find((p) => p === params.get('provider')) ??
-    providerIds.find((p) => status.data?.providers.some((info) => info.id === p && info.available)) ??
+    visibleProviders.find((p) => p === params.get('provider')) ??
+    visibleProviders.find((p) => status.data?.providers.some((info) => info.id === p && info.available)) ??
     'bangumi';
   const saved = location.state?.discovery as DiscoveryHistory | undefined;
   const entry = saved?.provider === id ? saved : undefined;
@@ -910,7 +913,7 @@ export default function Discovery() {
     <section className="discovery-page">
       <h1>{t('发现', 'Discover')}</h1>
       <nav className="discovery-nav" aria-label={t('内容服务', 'Content providers')}>
-        {providerIds.map((p) => (
+        {visibleProviders.map((p) => (
           <Link key={p} to={query('/discover', { provider: p })} aria-current={p === id ? 'page' : undefined}>
             {t(names[p][0], names[p][1])}
           </Link>

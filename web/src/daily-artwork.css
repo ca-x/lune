@@ -45,55 +45,6 @@
 .startup .waiting {
   justify-content: center;
 }
-#root:has(.site-wallpaper[data-ready]) {
-  isolation: isolate;
-}
-.site-wallpaper {
-  position: fixed;
-  z-index: -1;
-  inset: 0;
-  pointer-events: none;
-  visibility: hidden;
-}
-.site-wallpaper[data-ready] {
-  visibility: visible;
-}
-.site-wallpaper img {
-  display: block;
-  inline-size: 100%;
-  block-size: 100%;
-  object-fit: cover;
-}
-.site-wallpaper::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg) 84%, transparent),
-    color-mix(in srgb, var(--bg) 94%, transparent)
-  );
-}
-.site-wallpaper-credit {
-  margin: 0 auto 6rem;
-  padding-inline: 1rem;
-  color: var(--muted);
-  font-size: 0.8rem;
-  text-align: center;
-  overflow-wrap: anywhere;
-}
-.site-wallpaper-credit a {
-  display: inline-block;
-  padding: 0.4rem 0.7rem;
-  border-radius: 0.4rem;
-  background: var(--bg);
-  text-decoration: underline;
-}
-@media (forced-colors: active) {
-  .site-wallpaper {
-    display: none;
-  }
-}
 @media (max-width: 690px) {
   .daily-art figcaption {
     right: 16px;

@@ -22,7 +22,7 @@ pub(super) async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
-    let cfg = enabled(&state).await?;
+    let cfg = enabled(&state, &user.username).await?;
     let site = std::env::var("SITE_BASE").ok();
     let origin = cfg["publicOrigin"]
         .as_str()
@@ -141,7 +141,7 @@ async fn session(
             if !room.allows(&name, &session_id) {
                 return Err("admission_required");
             }
-            room.join(name, &ice)
+            room.join(name.clone(), &ice)
         });
     let Connection {
         id: peer,
@@ -154,6 +154,13 @@ async fn session(
             return;
         }
     };
+    if enabled(&state, &name).await.is_err() {
+        if let Some(room) = state.rooms.lock().get_mut(&id) {
+            room.leave(&peer);
+        }
+        finish(&mut socket, "rooms_disabled").await;
+        return;
+    }
     let mut heartbeat = interval(Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
     heartbeat.tick().await;
@@ -173,7 +180,7 @@ async fn session(
                 if let Some(gate) = state.rooms.lock().get_mut(&id).and_then(|r| r.gate.as_mut()) {
                     gate.refresh(&session_id);
                 }
-                match enabled(&state).await {
+                match enabled(&state, &name).await {
                     Ok(_) => Some(Message::Text(r#"{"type":"heartbeat"}"#.into())),
                     Err(error) if error.1 == "rooms_disabled" => break Some("rooms_disabled"),
                     Err(_) => break Some("slow_connection"),

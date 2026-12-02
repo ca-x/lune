@@ -106,9 +106,13 @@ def check_account_switch(browser, app, member, secret, route, post, zh, evidence
             search = old.get_by_role('search')
             search.get_by_role('searchbox').fill('Local fixture')
             if post:
-                result = {'kind': 'movie', 'partial': False, 'results': [{'id': 'local', 'provider': 'fixture',
+                result = {'kind': 'magnet', 'partial': False, 'results': [{'id': 'local', 'provider': 'fixture',
                           'title': 'Account-scoped result', 'variants': [{'magnet': MAGNET}]}]}
-                old.route('**/api/resource-search?*', lambda request: request.fulfill(json=result))
+                def resource_fixture(request):
+                    params = parse_qs(urlsplit(request.request.url).query)
+                    assert params['kind'] == ['magnet'] and 'quality' not in params
+                    request.fulfill(json=result)
+                old.route('**/api/resource-search?*', resource_fixture)
                 search.get_by_role('button').click()
                 old.get_by_role('button', name='选择下载实例' if zh else 'Choose download instance').click()
         if post:

@@ -38,6 +38,7 @@ const fixed: Record<string, readonly [string, string]> = {
   "bangumi-image": ["番组计划图片加速", "Bangumi image acceleration"],
   "nas-library": ["局域网媒体库", "NAS library"],
   "magnet-player": ["磁力播放", "Magnet player"],
+  "watch-together": ["一起看", "Watch together"],
   "resource-search": ["资源搜索", "Resource search"],
   "qbittorrent": ["qBittorrent 远程下载", "qBittorrent downloads"],
   "remote-backup": ["远程备份与恢复", "Remote backup and restore"],
@@ -121,7 +122,7 @@ function hint(kind: PluginKind, t: ReturnType<typeof useText>) {
       "Enabled tools are available from their respective pages.",
     );
   if (kind === "appearance")
-    return t("在登录后的页面使用必应当日图片作为背景。", "Use today’s Bing image as the background after signing in.");
+    return t("在此浏览器的登录页图片框中显示必应当日图片。", "Show today’s Bing photo in the sign-in image panel on this browser.");
   return t("管理媒体播放功能。", "Manage media playback features.");
 }
 export default function PluginsPage() {

@@ -77,3 +77,12 @@
 .playback-source-row .plugin-toggle {
   padding-inline-start: 0.4rem;
 }
+.live-source-config-list {
+  display: grid;
+  gap: 0.5rem;
+  padding-inline-start: 0;
+  list-style: none;
+}
+.live-source-config-list summary {
+  overflow-wrap: anywhere;
+}

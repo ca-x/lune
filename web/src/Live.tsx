@@ -1,150 +1,39 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
-  CalendarDays,
   Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ListVideo,
   Radio,
   Search,
+  Star,
 } from "lucide-react";
 import { usePluginSources } from "./plugins";
 import { query, useApi, message, safeMedia } from "./api";
 import { Button, Empty, More, Problem, Waiting } from "./ui";
-import { useLang, useText } from "./preferences";
+import { useText } from "./preferences";
 import Media from "./media";
+import ProgrammeGuide from "./LiveProgramme";
+import { useLiveFavorites } from "./useLiveFavorites";
 import "./live.css";
 type Channel = {
   id: string;
   tvgId: string;
+  favoriteKey: string;
   name: string;
   group: string;
   url: string;
   playback_url?: string;
   logo: string;
 };
-type Programme = { title: string; start: string; end: string };
-
-function xmltvTime(raw: string) {
-  const match =
-    /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?(?:\s+([+-]\d{2})(\d{2})|\s+UTC)?$/i.exec(
-      raw.trim(),
-    );
-  if (!match) return;
-  const [
-    ,
-    year,
-    month,
-    day,
-    hour,
-    minute,
-    second = "00",
-    offset,
-    offsetMinutes,
-  ] = match;
-  const iso = `${year}-${month}-${day}T${hour}:${minute}:${second}${offset ? `${offset}:${offsetMinutes}` : "Z"}`;
-  const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? new Date(ms) : undefined;
-}
-
-function ProgrammeGuide({
-  channel,
-  source,
-}: {
-  channel: Channel;
-  source: string;
-}) {
-  const t = useText(),
-    lang = useLang();
-  const [open, setOpen] = useState(false),
-    [limit, setLimit] = useState(30);
-  const epg = useApi<{ data: { programs: Programme[] } }>(
-    query("/api/live/epg", { source, tvgId: channel.tvgId || channel.name }),
-    open,
-  );
-  const programs = epg.data?.data.programs ?? [];
-  const date = new Intl.DateTimeFormat(lang, {
-    month: "short",
-    day: "numeric",
-  });
-  const time = new Intl.DateTimeFormat(lang, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return (
-    <details
-      className="programme-guide"
-      onToggle={(e) => setOpen(e.currentTarget.open)}
-    >
-      <summary>
-        <CalendarDays size={18} aria-hidden="true" />
-        {t("节目单", "Programme guide")}
-        <ChevronDown size={17} aria-hidden="true" />
-      </summary>
-      {open &&
-        (epg.isPending ? (
-          <Waiting />
-        ) : epg.isError ? (
-          <Problem retry={() => epg.refetch()}>
-            {t("节目单暂时无法读取。", "The programme guide is unavailable.")}
-          </Problem>
-        ) : programs.length ? (
-          <>
-            <ol>
-              {programs.slice(0, limit).map((p, i) => {
-                const start = xmltvTime(p.start),
-                  end = xmltvTime(p.end);
-                return (
-                  <li key={`${p.start}-${i}`}>
-                    <span className="programme-time">
-                      {start ? (
-                        <time dateTime={start.toISOString()}>
-                          {date.format(start)} · {time.format(start)}
-                        </time>
-                      ) : (
-                        p.start
-                      )}{" "}
-                      –{" "}
-                      {end ? (
-                        <time dateTime={end.toISOString()}>
-                          {start &&
-                            date.format(start) !== date.format(end) &&
-                            `${date.format(end)} · `}
-                          {time.format(end)}
-                        </time>
-                      ) : (
-                        p.end
-                      )}
-                    </span>
-                    <span>{p.title}</span>
-                  </li>
-                );
-              })}
-            </ol>
-            {limit < programs.length && (
-              <Button
-                className="secondary"
-                onPress={() => setLimit((n) => n + 30)}
-              >
-                {t("更多节目", "More programmes")}
-              </Button>
-            )}
-          </>
-        ) : (
-          <p>
-            {t(
-              "暂无此频道的节目单。",
-              "No programme guide is available for this channel.",
-            )}
-          </p>
-        ))}
-    </details>
-  );
-}
-
 function ChannelMark({ channel }: { channel: Channel }) {
   const [failed, setFailed] = useState("");
   const logo = safeMedia(channel.logo);
@@ -165,15 +54,18 @@ function ChannelMark({ channel }: { channel: Channel }) {
   );
 }
 
-export default function Live({ admin }: { admin: boolean }) {
+export default function Live() {
   const t = useText(),
     nav = useNavigate(),
     location = useLocation();
   const [params, setParams] = useSearchParams(),
     [term, setTerm] = useState(""),
     [group, setGroup] = useState(""),
+    [favoritesOnly, setFavoritesOnly] = useState(false),
     [limit, setLimit] = useState(60);
   const directory = useRef<HTMLElement>(null),
+    favoriteFilter = useRef<HTMLButtonElement>(null),
+    picks = useRef<HTMLDivElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
     lastChannel = useRef(""),
     toPlayer = useRef(false),
@@ -186,6 +78,7 @@ export default function Live({ admin }: { admin: boolean }) {
     source =
       sources.data?.find((s) => s.key === params.get("source")) ||
       sources.data?.[0];
+  const favorites = useLiveFavorites(!!source);
   const listing = useApi<{ data: Channel[] }>(
       query("/api/live/channels", { source: source?.key }),
       !!source,
@@ -197,6 +90,7 @@ export default function Live({ admin }: { admin: boolean }) {
     matches = channels.filter(
       (c) =>
         (!group || c.group === group) &&
+        (!favoritesOnly || favorites.selected.has(c.favoriteKey)) &&
         c.name.toLowerCase().includes(term.trim().toLowerCase()),
     );
   const groupName = (value: string) =>
@@ -250,6 +144,35 @@ export default function Live({ admin }: { admin: boolean }) {
       },
     );
   }
+  function moveChannelFocus(event: KeyboardEvent<HTMLButtonElement>) {
+    const up = event.key === "ArrowUp";
+    if (
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      (!up && event.key !== "ArrowDown")
+    )
+      return;
+    const buttons = Array.from(
+      picks.current?.querySelectorAll<HTMLButtonElement>(".channel-pick") ?? [],
+    );
+    const index = buttons.indexOf(event.currentTarget);
+    const next = buttons[index + (up ? -1 : 1)];
+    if (next) {
+      event.preventDefault();
+      next.focus();
+    }
+  }
+  if (favorites.accountChanged)
+    return (
+      <Problem retry={() => window.location.reload()}>
+        {t(
+          "当前账号已切换，请刷新页面。",
+          "The active account changed. Refresh the page.",
+        )}
+      </Problem>
+    );
   return (
     <div className="live-page">
       <header className="page-intro live-intro">
@@ -269,28 +192,33 @@ export default function Live({ admin }: { admin: boolean }) {
         ) : (
           <h1>{t("电视直播", "Live TV")}</h1>
         )}
-        {source && (
-          <label className="live-source">
-            {t("直播源", "Live source")}
-            <select
-              value={source.key}
-              onChange={(e) => {
-                setGroup("");
-                setTerm("");
-                setLimit(60);
-                lastChannel.current = "";
-                continueOn.current = "";
-                setParams({ source: e.target.value });
-              }}
-            >
-              {sources.data?.map((s) => (
-                <option key={s.key} value={s.key}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
+        <div className="live-source-actions">
+          <More to="/live-sources">
+            {t("管理直播源", "Manage live TV sources")}
+          </More>
+          {source && (
+            <label className="live-source">
+              {t("直播源", "Live source")}
+              <select
+                value={source.key}
+                onChange={(e) => {
+                  setGroup("");
+                  setTerm("");
+                  setLimit(60);
+                  lastChannel.current = "";
+                  continueOn.current = "";
+                  setParams({ source: e.target.value });
+                }}
+              >
+                {sources.data?.map((s) => (
+                  <option key={s.key} value={s.key}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
       </header>
       {sources.isPending ? (
         <Waiting />
@@ -299,7 +227,7 @@ export default function Live({ admin }: { admin: boolean }) {
           {message(sources.error)}
         </Problem>
       ) : !source && sources.available ? (
-        <Empty title={t("直播源均已停用", "All live TV sources are off")} action={<More to="/plugins">{t("管理插件", "Manage plugins")}</More>} />
+        <Empty title={t("直播源均已停用", "All live TV sources are off")} />
       ) : !source ? (
         <Empty
           title={t("暂无直播源", "No live sources")}
@@ -307,13 +235,6 @@ export default function Live({ admin }: { admin: boolean }) {
             "添加直播订阅后，可在这里收看频道。",
             "Add a live subscription to watch channels here.",
           )}
-          action={
-            admin && (
-              <More to="/admin">
-                {t("管理直播源", "Configure live sources")}
-              </More>
-            )
-          }
         />
       ) : listing.isPending ? (
         <Waiting />
@@ -385,7 +306,7 @@ export default function Live({ admin }: { admin: boolean }) {
               <ProgrammeGuide
                 key={`${source.key}-${current.id}`}
                 source={source.key}
-                channel={current}
+                guideId={current.tvgId || current.name}
               />
             </section>
           )}
@@ -418,6 +339,20 @@ export default function Live({ admin }: { admin: boolean }) {
                   }}
                 />
               </label>
+              <button
+                type="button"
+                className="channel-favorites-filter secondary"
+                ref={favoriteFilter}
+                aria-pressed={favoritesOnly}
+                disabled={!favorites.status.data}
+                onClick={() => {
+                  setFavoritesOnly((value) => !value);
+                  setLimit(60);
+                }}
+              >
+                <Star size={16} aria-hidden="true" />
+                {t("收藏", "Favorites")}
+              </button>
               {!!groups.length && (
                 <select
                   aria-label={t("分组", "Group")}
@@ -436,27 +371,80 @@ export default function Live({ admin }: { admin: boolean }) {
                 </select>
               )}
             </div>
+            {favorites.status.isError && !favorites.status.data ? (
+              <Problem retry={() => void favorites.status.refetch()}>
+                {t(
+                  "暂时无法读取频道收藏。",
+                  "Could not load your favorite channels.",
+                )}
+              </Problem>
+            ) : (
+              Boolean(favorites.error) && (
+                <Problem>
+                  {t(
+                    "无法确认收藏更改，请查看当前状态后再试。",
+                    "Could not confirm the favorite change. Check the current state before trying again.",
+                  )}
+                </Problem>
+              )
+            )}
             <div className="channel-viewport">
-              <div className="channels">
-                {matches.slice(0, limit).map((c) => (
-                  <button
-                    type="button"
-                    id={`live-channel-${c.id}`}
-                    aria-pressed={current?.id === c.id}
-                    className={current?.id === c.id ? "chosen" : ""}
-                    key={c.id}
-                    onClick={() => tune(c, true)}
-                  >
-                    <ChannelMark channel={c} />
-                    <span className="channel-text">
-                      <strong>{c.name}</strong>
-                      {c.group && <small>{groupName(c.group)}</small>}
-                    </span>
-                    {current?.id === c.id && (
-                      <Check size={17} aria-hidden="true" />
-                    )}
-                  </button>
-                ))}
+              <div className="channels" ref={picks}>
+                {matches.slice(0, limit).map((c) => {
+                  const saved = favorites.selected.has(c.favoriteKey);
+                  const pending = favorites.saving.has(c.favoriteKey);
+                  const chosen = current?.id === c.id;
+                  return (
+                    <div
+                      className={chosen ? "channel-row chosen" : "channel-row"}
+                      key={c.id}
+                    >
+                      <button
+                        type="button"
+                        id={`live-channel-${c.id}`}
+                        aria-pressed={chosen}
+                        className="channel-pick"
+                        onClick={() => tune(c, true)}
+                        onKeyDown={moveChannelFocus}
+                      >
+                        <ChannelMark channel={c} />
+                        <span className="channel-text">
+                          <strong>{c.name}</strong>
+                          {c.group && <small>{groupName(c.group)}</small>}
+                        </span>
+                        {chosen && <Check size={17} aria-hidden="true" />}
+                      </button>
+                      {favorites.status.data && (
+                        <button
+                          type="button"
+                          className="channel-favorite"
+                          aria-label={t(`收藏 ${c.name}`, `Favorite ${c.name}`)}
+                          aria-pressed={saved}
+                          aria-disabled={pending}
+                          onClick={(event) => {
+                            if (pending) return;
+                            const button = event.currentTarget;
+                            void favorites
+                              .change(c.favoriteKey, !saved)
+                              .then((changed) => {
+                                if (
+                                  changed &&
+                                  saved &&
+                                  favoritesOnly &&
+                                  (document.activeElement === button ||
+                                    (!button.isConnected &&
+                                      document.activeElement === document.body))
+                                )
+                                  favoriteFilter.current?.focus();
+                              });
+                          }}
+                        >
+                          <Star size={18} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
               {matches.length > limit && (
                 <div className="pagination">
@@ -472,9 +460,17 @@ export default function Live({ admin }: { admin: boolean }) {
               {!matches.length && (
                 <Empty
                   title={
-                    channels.length
-                      ? t("没有匹配的频道", "No matching channels")
-                      : t("暂无频道", "No channels available")
+                    favoritesOnly &&
+                    !channels.some((channel) =>
+                      favorites.selected.has(channel.favoriteKey),
+                    )
+                      ? t(
+                          "这个直播源还没有收藏频道",
+                          "No favorites in this live source yet",
+                        )
+                      : channels.length
+                        ? t("没有匹配的频道", "No matching channels")
+                        : t("暂无频道", "No channels available")
                   }
                 />
               )}

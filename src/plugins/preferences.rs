@@ -20,7 +20,10 @@ pub(crate) const KIND: &str = "plugin_disabled";
 pub(crate) const OPT_IN: &str = "plugin_enabled";
 
 pub(super) fn default_enabled(id: &str) -> bool {
-    !matches!(id, "nas-library" | "magnet-player" | "bing-wallpaper")
+    !matches!(
+        id,
+        "nas-library" | "magnet-player" | "bing-wallpaper" | crate::rooms::PLUGIN_ID
+    )
 }
 
 fn preference_kind(id: &str) -> &'static str {
@@ -34,7 +37,7 @@ fn rows(user: &str) -> sea_orm::Select<entry::Entity> {
 }
 
 // Source IDs may contain arbitrary Unicode. Keep the index bounded and the original ID lossless.
-fn key(id: &str) -> String {
+pub(crate) fn key(id: &str) -> String {
     format!("{:x}", Sha256::digest(id.as_bytes()))
 }
 

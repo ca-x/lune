@@ -1,5 +1,5 @@
 import { useProviderPoster } from "./useProviderPoster";
-import { useEffect, useState, useRef, useLayoutEffect } from "react";
+import { Fragment, useEffect, useState, useRef, useLayoutEffect, type ReactNode } from "react";
 import {
   SearchField,
   Input,
@@ -57,7 +57,8 @@ import "./aggregateLibrary.css";
 import "./browse-categories.css";
 import "./watch-timeline.css";
 import { useSavedFilms } from "./catalogPosters";
-import { HomeDouban, LibrarySections } from "./HomeDouban";
+import { HomeDouban } from "./HomeDouban";
+import { defaultHomeLayout, HomeLayoutControls, useHomeLayout, type HomeSection } from "./HomeLayout";
 import { CategoryLinks } from "./collections";
 import { useEnabledSourceKeys, usePluginEnabled, usePluginSources } from "./plugins";
 import { useSourceSearch } from "./useSourceSearch";
@@ -314,7 +315,7 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
   const t = useText(),
     [params, setParams] = useSearchParams();
   const sources = usePluginSources("playback");
-  const history = useApi<Collection>("/api/playrecords");
+  const { pathname } = useLocation();
   const requested = params.get("source") || "";
   const source = sources.data?.find((s) => s.key === requested);
   const selected = requested ? (source ? [source] : []) : sources.data || [];
@@ -331,7 +332,18 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
   const [showFilters, setShowFilters] = useState(
     !!(term || year || sort !== "source"),
   );
-  const list = useCatalogPages(selected, page, source ? category : "", term);
+  const landing =
+    !category && !genre && !term && !year && page === 1 && sort === "source";
+  const home = pathname === "/" && landing && !requested;
+  const { user, layout } = useHomeLayout(home);
+  const sections = layout.data?.sections ?? defaultHomeLayout;
+  const history = useApi<Collection>("/api/playrecords", !home || sections.includes("continue"));
+  const list = useCatalogPages(
+    !home || sections.includes("catalog") || sections.includes("spotlight") ? selected : [],
+    page,
+    source ? category : "",
+    term,
+  );
   function filter(values: Record<string, string>) {
     const next = new URLSearchParams(params);
     for (const [k, v] of Object.entries(values)) {
@@ -378,31 +390,20 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
           ),
         ),
       ].map((name) => ({ type_name: name, type_id: name }));
-  const landing =
-    !category && !genre && !term && !year && page === 1 && sort === "source";
   const douban = usePluginEnabled("douban-catalog") === true;
-  const showDouban = douban && landing && !requested;
+  const visible = sections.filter((id) => id !== "douban" || douban);
   const featured = landing ? catalog.slice(0, 5) : [];
-  return (
-    <>
-      <header className="page-intro library-intro">
-        <div>
-          <h1>{t("片库", "Library")}</h1>
-          {site.Announcement && <p>{site.Announcement}</p>}
-        </div>
-        <SearchBox />
-      </header>
-      {landing && !requested && <LibrarySections douban={showDouban} />}
-      {featured.length > 0 ? (
-        <Spotlight key={source?.key} films={featured} />
-      ) : landing && (sources.isPending || list.pending) ? (
-        <div className="spotlight spotlight-loading" aria-hidden="true">
-          <i />
-          <i />
-        </div>
-      ) : null}
-      <ContinueShelf records={history.data} />
-      {douban && <CategoryLinks site={site} />}
+  const spotlight = featured.length > 0 ? (
+    <Spotlight key={source?.key} films={featured} />
+  ) : landing && (sources.isPending || list.pending) ? (
+    <div className="spotlight spotlight-loading" aria-hidden="true">
+      <i />
+      <i />
+    </div>
+  ) : null;
+  const continueWatching = <ContinueShelf records={history.data} />;
+  const collections = douban && <CategoryLinks site={site} />;
+  const catalogSection = (
       <section id="source-catalog" className="library-section catalog-section">
         <div className="section-head">
           <h2>{t("浏览影片", "Browse titles")}</h2>
@@ -458,7 +459,7 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
           />
         ) : !selected.length && sources.available ? (
           <Empty title={t("播放源均已停用", "All playback sources are off")}
-            action={<More to="/plugins">{t("管理插件", "Manage plugins")}</More>} />
+            action={<More to="/playback-sources">{t("管理播放源", "Manage playback sources")}</More>} />
         ) : !selected.length ? (
           <div className="first-run">
             <div>
@@ -475,7 +476,7 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
                     )}
               </p>
               {admin && (
-                <Link to="/admin" className="primary">
+                <Link to="/admin?section=sources" className="primary">
                   {t("配置影视源", "Configure sources")}
                   <ChevronRight size={17} />
                 </Link>
@@ -612,7 +613,34 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
           </>
         )}
       </section>
-      {showDouban && <HomeDouban />}
+  );
+  const content: Record<HomeSection, ReactNode> = {
+    douban: <HomeDouban />,
+    spotlight,
+    continue: continueWatching,
+    collections,
+    catalog: catalogSection,
+  };
+  return (
+    <>
+      <header className="page-intro library-intro">
+        <div>
+          <h1>{t("片库", "Library")}</h1>
+          {site.Announcement && <p>{site.Announcement}</p>}
+        </div>
+        <SearchBox />
+      </header>
+      {home ? (
+        <>
+          <HomeLayoutControls key={user} user={user} layout={layout.data} visible={visible}
+            retry={layout.isError ? () => void layout.refetch() : undefined} />
+          {layout.isPending ? <Waiting /> : !visible.length ? (
+            <Empty title={t("首页分区已隐藏", "Home sections are hidden")} />
+          ) : visible.map((id) => <Fragment key={id}>{content[id]}</Fragment>)}
+        </>
+      ) : (
+        <>{spotlight}{continueWatching}{collections}{catalogSection}</>
+      )}
     </>
   );
 }

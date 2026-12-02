@@ -85,7 +85,7 @@ def configure(app, server):
 
 def browser_test(app, server, browser, reader):
     owner = app.client
-    ctx = browser.new_context(base_url=owner.origin, locale='zh-CN', viewport={'width': 1280, 'height': 850})
+    ctx = browser.new_context(base_url=owner.origin, locale='zh-CN', viewport={'width': 1280, 'height': 420})
     ctx.add_cookies([{'name': c.name, 'value': c.value, 'url': owner.origin} for c in owner.cookies])
     p = ctx.new_page()
     requests, errors = [], []
@@ -104,6 +104,7 @@ def browser_test(app, server, browser, reader):
     groups = home.locator('.douban-shelf h3')
     expect(groups).to_have_text(['热门电影', '热门剧集', '热门动漫', '热门综艺'])
     assert all(parse_qs(q)['type'][0] in ('tv', '全部') for path, _, q in server.events if path == '/data')
+    p.set_viewport_size({'width': 1280, 'height': 850})
     p.locator('.library-destinations a[href="#home-douban"]').click()
     server.movies.set()
     expect(home.get_by_role('region', name='热门电影').locator('.film-card')).to_have_count(len(TITLES))

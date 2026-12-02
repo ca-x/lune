@@ -6,7 +6,13 @@ use axum::http::header;
 use futures_util::{StreamExt, stream};
 use regex::Regex;
 use serde::Serialize;
-use std::{collections::HashMap, fmt::Write as _, io::Read, sync::LazyLock};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write as _,
+    io::Read,
+    sync::LazyLock,
+};
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -108,7 +114,14 @@ pub(super) fn playlist(key: &str, base: &Url, document: &str) -> Playlist {
             });
         }
     }
+    let mut seen = HashSet::new();
     result
+        .channels
+        .retain(|channel| seen.insert(stream_identity(&channel.url).to_owned()));
+    result
+}
+fn stream_identity(url: &str) -> &str {
+    url.split_once('#').map_or(url, |(address, _)| address)
 }
 pub(super) async fn load(state: &AppState, source: &Source, ttl: Duration) -> Result<Playlist> {
     let base = url(&source.address)?;
@@ -180,6 +193,20 @@ pub(super) async fn sources(cfg: Sources) -> Result<Json<Value>> {
         json!({"success":true,"data":cfg.lives.iter().map(Source::summary).collect::<Vec<_>>()}),
     ))
 }
+fn favorite_key(source: &str, channel: &Channel, shared_ids: &HashSet<String>) -> String {
+    let (kind, value) = if channel.tvg_id.is_empty() || shared_ids.contains(&channel.tvg_id) {
+        ("stream", stream_identity(&channel.url))
+    } else {
+        ("tvg", channel.tvg_id.as_str())
+    };
+    let mut hash = Sha256::new();
+    hash.update((source.len() as u64).to_be_bytes());
+    hash.update(source);
+    hash.update(kind);
+    hash.update(value);
+    format!("{:x}", hash.finalize())
+}
+
 pub(super) async fn channels(
     State(state): State<AppState>,
     cfg: Sources,
@@ -187,6 +214,13 @@ pub(super) async fn channels(
 ) -> Result<Json<Value>> {
     let site = cfg.live(field(&params, "source")?)?;
     let list = load(&state, site, cfg.ttl).await?;
+    let mut known_ids = HashSet::new();
+    let mut shared_ids = HashSet::new();
+    for channel in &list.channels {
+        if !channel.tvg_id.is_empty() && !known_ids.insert(channel.tvg_id.as_str()) {
+            shared_ids.insert(channel.tvg_id.clone());
+        }
+    }
     let channels = list
         .channels
         .into_iter()
@@ -194,6 +228,7 @@ pub(super) async fn channels(
             let playback = state.catalog.relay.live(&cfg, site, &channel.url);
             let mut data = json!(channel);
             data["playback_url"] = json!(playback);
+            data["favoriteKey"] = json!(favorite_key(&site.key, &channel, &shared_ids));
             data
         })
         .collect::<Vec<_>>();
@@ -213,10 +248,14 @@ pub(super) async fn merged(
         .collect::<Vec<_>>();
     let mut sources = stream::iter(requests).buffered(4);
     let mut output = String::from("#EXTM3U\n");
+    let mut seen = HashSet::new();
     let escape = |s: &str| s.replace(['\r', '\n', '"'], " ");
     while let Some((source, result)) = sources.next().await {
         if let Ok(list) = result {
             for c in list.channels {
+                if !seen.insert(stream_identity(&c.url).to_owned()) {
+                    continue;
+                }
                 let group = if c.group == "无分组" {
                     &source.name
                 } else {

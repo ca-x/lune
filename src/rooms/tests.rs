@@ -221,6 +221,31 @@ async fn directory_discloses_only_live_opt_in_rooms_and_public_fields() {
         admin: false,
         role: "user",
     });
+    let denied = public_rooms(State(state.clone()), Extension(user.0.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.1, "rooms_disabled");
+    let plugin = crate::plugins::preferences::OPT_IN;
+    use sea_orm::{ActiveModelTrait, Set};
+    crate::storage::entities::viewer::ActiveModel {
+        username: Set(user.0.username.clone()),
+        hash: Set("test-hash".into()),
+        admin: Set(false),
+        banned: Set(false),
+        created: Set(0),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    crate::storage::put(
+        &state.db,
+        &user.0.username,
+        plugin,
+        &crate::plugins::preferences::key(PLUGIN_ID),
+        json!(PLUGIN_ID),
+    )
+    .await
+    .unwrap();
     let Json(directory) = public_rooms(State(state), user).await.unwrap();
     assert_eq!(
         directory,

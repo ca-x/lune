@@ -186,6 +186,7 @@ function AccountPanel({
   const t = useText(),
     [appearance, setAppearance] = useState(false);
   const nas = usePluginEnabled("nas-library");
+  const watchTogether = usePluginEnabled("watch-together");
   const resourceSearch = usePluginEnabled("resource-search");
   const magnet = usePluginEnabled("magnet-player");
   const downloads = usePluginEnabled("qbittorrent");
@@ -309,10 +310,17 @@ function AccountPanel({
               {downloads && <Link className="account-action" to="/downloads" aria-current={current("/downloads")} onClick={close}>
                 <Download size={18} aria-hidden />{t("远程下载", "Remote downloads")}
               </Link>}
-              <Link className="account-action" to="/watch-room" aria-current={current("/watch-room")} onClick={close}>
-                <Users size={18} aria-hidden />
-                {t("一起看", "Watch together")}
-              </Link>
+              {watchTogether && (
+                <Link
+                  className="account-action"
+                  to="/watch-room"
+                  aria-current={current("/watch-room")}
+                  onClick={close}
+                >
+                  <Users size={18} aria-hidden />
+                  {t("一起看", "Watch together")}
+                </Link>
+              )}
               {nas && <Link className="account-action" to="/nas" aria-current={current("/nas")} onClick={close}>
                 <Network size={18} aria-hidden />{t("局域网媒体库", "NAS library")}
               </Link>}

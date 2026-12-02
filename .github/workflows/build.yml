@@ -127,6 +127,7 @@ jobs:
           "$RUNNER_TEMP/lune-browser/bin/python" scripts/profile-smoke.py target/debug/lune
           "$RUNNER_TEMP/lune-browser/bin/python" scripts/provider-proxy-smoke.py target/debug/lune
           "$RUNNER_TEMP/lune-browser/bin/python" scripts/home-douban-smoke.py target/debug/lune
+          "$RUNNER_TEMP/lune-browser/bin/python" scripts/live-experience-smoke.py target/debug/lune
   package:
     needs: check
     strategy:

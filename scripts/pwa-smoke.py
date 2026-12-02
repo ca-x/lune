@@ -383,6 +383,11 @@ def run(context, binary, updated, chinese):
         cfg['WatchRoomConfig'] = {'enabled': True}
         cfg['SourceConfig'] = [{'key': 'fast', 'name': 'PWA fixture', 'api': upstream.origin + '/cms/fast'}]
         app.client.open(CONFIG, method='PUT', data=cfg).close()
+        plugins = f'/api/plugins?expectedUser={app.owner}'
+        def enable_watch_together():
+            if any(p['id'] == 'watch-together' for p in app.client.json(plugins)['plugins']):
+                app.client.open(plugins, method='PUT', data={'id': 'watch-together', 'enabled': True}).close()
+        enable_watch_together()
         rid = app.client.json('/api/watch-room/rooms', method='POST', data={'name': 'Private screening'})['id']
         invite = origin + '/watch-room?room=' + rid
         context.add_cookies([{'name': c.name, 'value': c.value, 'url': origin} for c in app.client.cookies])
@@ -478,6 +483,7 @@ def run(context, binary, updated, chinese):
         if updated:
             shutil.copy2(updated, app.binary)
             app.start()
+            enable_watch_together()
             # Keep the legacy tab open throughout activation. Earlier releases
             # can miss the online event; a second tab visits the new production app.
             legacy = page

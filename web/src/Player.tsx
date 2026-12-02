@@ -34,7 +34,7 @@ import {
 import { remember, unsent } from "./progress";
 import { usePlaybackPoster } from "./catalogPosters";
 import { Button, Empty, Problem, Waiting } from "./ui";
-import { useEnabledSourceKeys, usePlugins } from "./plugins";
+import { useEnabledSourceKeys, usePluginEnabled, usePlugins } from "./plugins";
 import { useText } from "./preferences";
 import Media from "./media";
 import { canReadMirrors, signedRelayUrl } from "./smartSources";
@@ -124,6 +124,7 @@ function Watch({
   startup?: AggregatePlayback;
   matches?: AggregateMatches;
 }) {
+  const watchTogether = usePluginEnabled("watch-together");
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const stage = useRef<HTMLDivElement>(null);
   const webToggle = useRef<HTMLButtonElement>(null);
@@ -316,19 +317,21 @@ function Watch({
             video={video}
             matches={matches}
           />
-          <Link
-            className="text-action"
-            to={query("/watch-room", {
-              media: new URL(
-                query("/play", { source: film.source, id: film.id, episode }),
-                location.origin,
-              ).href,
-              title: film.title,
-            })}
-          >
-            <UsersRound size={16} aria-hidden="true" />
-            {t("一起看", "Watch together")}
-          </Link>
+          {watchTogether && (
+            <Link
+              className="text-action"
+              to={query("/watch-room", {
+                media: new URL(
+                  query("/play", { source: film.source, id: film.id, episode }),
+                  location.origin,
+                ).href,
+                title: film.title,
+              })}
+            >
+              <UsersRound size={16} aria-hidden="true" />
+              {t("一起看", "Watch together")}
+            </Link>
+          )}
           <Button
             className="cinema-favorite"
             onClick={favorite}

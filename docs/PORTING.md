@@ -28,7 +28,7 @@
 | `HomePageConfig` | `showHotMovies`、`showHotTvShows`、`showNewAnime`、`showHotVariety` 依次控制热门电影、热门剧集、热门动漫、热门综艺，缺省全开。账号可在「片库 → 豆瓣推荐 → 选择分类」保存顺序、清空或恢复站点默认。动漫行使用豆瓣动漫榜，Bangumi 每日放送可在「发现」访问。 |
 | `emby` | `sources` 数组，每项含 `id`、`name`、`url`、`api_key` 和 `user_id`。`url` 指向 Emby API 基址。 |
 | `tvbox` | `enabled`、`public_url`、`device_token`。专用随机 token 使用字母、数字、`_`、`-`，长度 32 至 160 字符。可选 `username` 将设备绑定至一个有效 Lune 账号并应用其 CMS 权限与插件选择。未绑定的设备独立使用配置。`enabledApis` 和 `showAdultContent` 可进一步限定设备可访问的 CMS。 |
-| `WatchRoomConfig` | `enabled` 启用内置房间，`publicOrigin` 可填写公网源站。需要跨 NAT 语音和共享时配置 `iceServers` 的 TURN 地址和凭证。 |
+| `WatchRoomConfig` | 在账户的「插件」中启用「一起看」即可使用内置房间。`publicOrigin` 可填写公网源站。需要跨 NAT 语音和共享时配置 `iceServers` 的 TURN 地址和凭证。 |
 | `OIDCProviders` | 数组项含 `id`、`name`、`enabled`、`issuer`、`clientId`、可选 `clientSecret` 和 `enableRegistration`。注册 `SITE_BASE/api/auth/oidc/callback/<id>`，提供商须支持 discovery、签名 ID Token 和 S256 PKCE。 |
 | `TelegramAuthConfig` | `enabled`、`botToken`、`botUsername`、`autoRegister`、`webhookSecret`。注册 `SITE_BASE/api/telegram/webhook`，将同一个随机 secret 配入 Telegram 的 `secret_token`。 |
 | `YouTubeConfig` | `enabled`、`apiKey`、`enableDemo: false` 和可选的 `enabledRegions`。 |

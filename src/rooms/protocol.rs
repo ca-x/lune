@@ -147,6 +147,11 @@ impl Room {
     fn presence(&self) {
         self.broadcast(json!({"type":"peers","peers":self.members()}));
     }
+    pub(super) fn disconnect(&self, username: &str) {
+        for peer in self.peers.values().filter(|peer| peer.name == username) {
+            peer.cancel.send_replace("rooms_disabled");
+        }
+    }
     pub(super) fn end(&self, reason: &'static str) {
         for peer in self.peers.values() {
             peer.cancel.send_replace(reason);

@@ -10,7 +10,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { usePluginEnabled } from "./plugins";
+import { usePluginEnabled, usePlugins } from "./plugins";
 import { ProviderRouteSettings } from "./providerRoutes";
 import { createRoot } from "react-dom/client";
 import {
@@ -59,7 +59,7 @@ import { AccountMenu, Preferences } from "./AccountMenu";
 import "./style.css";
 import "./settings.css";
 import "./navigation.css";
-import { DailyArtwork, SiteWallpaper, Startup } from "./DailyArtwork";
+import { DailyArtwork, Startup, useLoginArtwork, useRememberLoginArtwork } from "./DailyArtwork";
 const Plugins = lazy(() => import("./PluginsPage"));
 const PlaybackSources = lazy(() => import("./PlaybackSources"));
 const Profile = lazy(() => import("./Profile"));
@@ -92,6 +92,7 @@ function destination(pathname: string, search: string, hash: string) {
   return "/";
 }
 function Auth({ site }: { site: Site }) {
+  const bing = useLoginArtwork();
   const t = useText(),
     loc = useLocation(),
     nav = useNavigate(),
@@ -131,7 +132,7 @@ function Auth({ site }: { site: Site }) {
         <Preferences />
       </header>
       <main className="auth-layout">
-        <DailyArtwork />
+        <DailyArtwork bing={bing} />
         <div className="auth-form">
           <h1>
             {signup
@@ -221,6 +222,16 @@ function Auth({ site }: { site: Site }) {
     </div>
   );
 }
+function WatchTogetherRoute() {
+  const enabled = usePluginEnabled("watch-together");
+  const { list } = usePlugins();
+  if (enabled === undefined)
+    return list.isError ? (
+      <Problem retry={list.refetch}>{message(list.error)}</Problem>
+    ) : <Waiting />;
+  return enabled ? <Rooms /> : <Navigate to="/" replace />;
+}
+
 function Shell({
   user,
   site,
@@ -250,7 +261,7 @@ function Shell({
     return () => window.removeEventListener("online", sync);
   }, [user.username]);
   const nas = usePluginEnabled("nas-library");
-  const wallpaper = usePluginEnabled("bing-wallpaper");
+  useRememberLoginArtwork(usePluginEnabled("bing-wallpaper"));
   const tabs = [
     ["/", t("片库", "Library"), LibraryBig],
     ...(nas ? [["/nas", "NAS", HardDrive] as const] : []),
@@ -318,7 +329,6 @@ function Shell({
       >
         {children}
       </main>
-      {wallpaper && <SiteWallpaper />}
       <nav
         className="bottom-nav"
         aria-label={t("移动导航", "Mobile navigation")}
@@ -430,6 +440,12 @@ function App() {
                   <Navigate to="/admin?section=sources" replace />
                 ) : <PlaybackSources />}
               />
+              <Route
+                path="/live-sources"
+                element={session.data.admin ? (
+                  <Navigate to="/admin?section=live" replace />
+                ) : <PlaybackSources kind="iptv" />}
+              />
               <Route path="/downloads" element={<DownloadsPage />} />
               <Route path="/resources" element={<ResourceSearch />} />
               <Route path="/magnet" element={<MagnetPlayer />} />
@@ -447,7 +463,7 @@ function App() {
               />
               <Route
                 path="/live"
-                element={<Live admin={session.data.role === "owner"} />}
+                element={<Live />}
               />
               <Route
                 path="/douban"
@@ -459,7 +475,7 @@ function App() {
                 }
               />
               <Route path="/discover" element={<Discovery />} />
-              <Route path="/watch-room" element={<Rooms />} />
+              <Route path="/watch-room" element={<WatchTogetherRoute />} />
               <Route path="/nas" element={<NasLibrary />} />
               <Route path="/emby" element={<Integrations />} />
               <Route path="/tvbox" element={<Integrations />} />

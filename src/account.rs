@@ -7,8 +7,10 @@ pub(crate) mod remote_backup;
 pub(crate) use credentials::{lock_live_session, require_live_session};
 mod federation;
 mod home_douban;
+mod home_layout;
 mod library;
 mod library_revision;
+mod live_favorites;
 mod permissions;
 mod profile;
 mod stats;
@@ -82,6 +84,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/change-password", post(credentials::change))
         .merge(profile::routes())
         .merge(home_douban::routes())
+        .merge(home_layout::routes())
+        .merge(live_favorites::routes())
         .merge(library::routes())
         .merge(admin::routes())
         .merge(backup::routes())

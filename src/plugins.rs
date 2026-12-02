@@ -87,6 +87,7 @@ impl Runtime {
             fixed_service!("bangumi-data", Metadata, Acceleration::<2>);
             fixed_service!("bangumi-image", Metadata, Acceleration::<3>);
             fixed_service!("smart-source", Tool, SmartSource::default());
+            fixed.push(Entry::new(crate::rooms::PLUGIN_ID.into(), Kind::Tool, None));
             fixed.push(Entry::new("bing-wallpaper".into(), Kind::Appearance, None));
             anyhow::Ok(())
         }
@@ -260,6 +261,9 @@ async fn update(
             .await?;
     } else {
         persist.await?;
+        if choice.id == crate::rooms::PLUGIN_ID && !choice.enabled {
+            state.rooms.disconnect(&username);
+        }
     }
     Ok(Json(choice))
 }

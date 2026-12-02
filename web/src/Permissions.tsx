@@ -52,6 +52,12 @@ function manageable(me: Session, user: Member) {
     (user.role === "user" || (me.role === "owner" && user.role === "admin"))
   );
 }
+function canEditRules(me: Session, user: Member) {
+  return (
+    manageable(me, user) ||
+    (me.role === "owner" && user.role === "owner" && me.username === user.username)
+  );
+}
 function same(a?: string[], b?: string[]) {
   return (
     JSON.stringify([...(a ?? [])].sort()) ===
@@ -72,9 +78,14 @@ function changed(t: T) {
     ),
   );
 }
-async function currentMember(me: Session, name: string, t: T) {
+async function currentMember(
+  me: Session,
+  name: string,
+  t: T,
+  allowed = manageable,
+) {
   const { users } = await api<Directory>(USERS);
-  const user = users.find((u) => u.username === name && manageable(me, u));
+  const user = users.find((u) => u.username === name && allowed(me, u));
   if (!user) throw changed(t);
   return user;
 }
@@ -285,7 +296,7 @@ function MemberRules({
         if (!dirty) return;
         void save(
           async () => {
-            const latest = await currentMember(me, user.username, t);
+            const latest = await currentMember(me, user.username, t, canEditRules);
             if (latest.role !== user.role || !sameRules(latest, user))
               throw changed(t);
             return post(USERS, {
@@ -340,7 +351,7 @@ function Memberships({
           async () => {
             const latest = await api<Directory>(USERS);
             const target = latest.users.find(
-              (u) => u.username === user.username && manageable(me, u),
+              (u) => u.username === user.username && canEditRules(me, u),
             );
             if (
               !target ||
@@ -1032,7 +1043,7 @@ function Panel({ me }: { me: Session }) {
         )}
       </Problem>
     );
-  const targets = directory.users.filter((u) => manageable(me, u)),
+  const targets = directory.users.filter((u) => canEditRules(me, u)),
     user = targets.find((u) => u.username === name);
   return (
     <section
@@ -1060,9 +1071,11 @@ function Panel({ me }: { me: Session }) {
               {targets.map((u) => (
                 <option value={u.username} key={u.username}>
                   {u.username}
-                  {u.role === "admin"
-                    ? t("（管理员）", " (administrator)")
-                    : ""}
+                  {u.role === "owner"
+                    ? t("（站长）", " (Site owner)")
+                    : u.role === "admin"
+                      ? t("（管理员）", " (administrator)")
+                      : ""}
                   {u.banned ? t("（已封禁）", " (suspended)") : ""}
                 </option>
               ))}
@@ -1092,7 +1105,9 @@ function Panel({ me }: { me: Session }) {
                 groups={directory.tags}
                 save={save}
               />
-              <AccountActions busy={busy} user={user} me={me} save={save} />
+              {manageable(me, user) && (
+                <AccountActions busy={busy} user={user} me={me} save={save} />
+              )}
             </div>
           )}
         </section>

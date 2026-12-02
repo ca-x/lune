@@ -53,12 +53,12 @@ function SourceRow({ source, selected, readOnly, onSelect, onToggle }: {
   );
 }
 
-export function SourcePreferences() {
+export function SourcePreferences({ kind = "playback" }: { kind?: "playback" | "iptv" }) {
   const t = useText();
   const { list, user } = usePlugins();
   const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
   const saving = useRef(false);
-  const mutationKey = ["playback-source-preferences", user];
+  const mutationKey = ["source-preferences", kind, user];
   const busy = useIsMutating({ mutationKey, exact: true }) > 0;
   const mutation = useMutation({
     mutationKey,
@@ -79,7 +79,9 @@ export function SourcePreferences() {
     },
     onSettled: () => { saving.current = false; },
   });
-  const sources = list.data?.plugins.filter((source) => playbackSourceType(source.id)) ?? [];
+  const sources = list.data?.plugins.filter(({ id }) =>
+    kind === "iptv" ? id.startsWith("iptv:") : id.startsWith("cms:") || id.startsWith("emby:"),
+  ) ?? [];
   const selected = sources.filter((source) => selection.has(source.id));
   function save(rows: Plugin[], enabled: boolean) {
     if (busy || saving.current) return;
@@ -93,13 +95,13 @@ export function SourcePreferences() {
   return (
     <section className="admin-section playback-preferences">
       <header>
-        <h2>{t("当前账号的播放源", "Playback sources for this account")}</h2>
-        <p>{t("启用要浏览和播放的片源。更改只影响当前账号。", "Choose which sources to browse and play on this account.")}</p>
+        <h2>{kind === "iptv" ? t("当前账号的直播源", "Live TV sources for this account") : t("当前账号的播放源", "Playback sources for this account")}</h2>
+        <p>{t("更改只影响当前账号。", "Changes apply to this account.")}</p>
       </header>
       {list.isPending ? <Waiting /> : list.isError ? (
         <Problem retry={list.refetch}>{message(list.error)}</Problem>
       ) : !sources.length ? (
-        <Empty title={t("暂无可配置的播放源", "No playback sources available")} />
+        <Empty title={kind === "iptv" ? t("暂无可配置的直播源", "No live TV sources available") : t("暂无可配置的播放源", "No playback sources available")} />
       ) : (
         <>
           <div className="playback-bulk">
@@ -158,12 +160,12 @@ export function SourcePreferences() {
   );
 }
 
-export default function PlaybackSources() {
+export default function PlaybackSources({ kind = "playback" }: { kind?: "playback" | "iptv" }) {
   const t = useText();
   return (
     <div className="identity-admin">
-      <header className="page-intro"><h1>{t("播放源", "Playback sources")}</h1></header>
-      <SourcePreferences />
+      <header className="page-intro"><h1>{kind === "iptv" ? t("直播源", "Live TV sources") : t("播放源", "Playback sources")}</h1></header>
+      <SourcePreferences kind={kind} />
     </div>
   );
 }

@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  ArrowDown,
-  ArrowUp,
   ChevronLeft,
   ChevronRight,
   Settings2,
@@ -11,7 +9,7 @@ import { Link } from "react-router-dom";
 import { api, ApiError, client, message, query, type Session } from "./api";
 import { providerListing } from "./providerData";
 import { dataRoute, useProviderRoutes } from "./providerRoutes";
-import { usePluginEnabled } from "./plugins";
+import { HomeSectionChoices } from "./HomeSectionChoices";
 import { useText } from "./preferences";
 import { Button, Poster, Problem, Waiting } from "./ui";
 import "./home-douban.css";
@@ -54,22 +52,6 @@ const all = Object.keys(groups) as Group[];
 const endpoint = "/api/home/douban";
 const keyFor = (username: string) => [endpoint, username];
 const urlFor = (expectedUser: string) => query(endpoint, { expectedUser });
-
-export function LibrarySections({ douban }: { douban: boolean }) {
-  const nas = usePluginEnabled("nas-library") === true;
-  const t = useText();
-  if (!nas && !douban) return null;
-  return (
-    <nav
-      className="library-destinations"
-      aria-label={t("片库分区", "Library sections")}
-    >
-      <a href="#source-catalog">{t("影视片源", "Video sources")}</a>
-      {douban && <a href="#home-douban">{t("豆瓣推荐", "Douban picks")}</a>}
-      {nas && <Link to="/nas">{t("局域网媒体库", "NAS library")}</Link>}
-    </nav>
-  );
-}
 
 function Shelf({ id, eager }: { id: Group; eager: boolean }) {
   const t = useText(),
@@ -197,12 +179,6 @@ function Editor({
   const [selected, setSelected] = useState(initial.sections),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const ordered = [...selected, ...all.filter((id) => !selected.includes(id))];
-  const swap = (i: number, step: number) => {
-    const next = [...selected];
-    [next[i], next[i + step]] = [next[i + step], next[i]];
-    setSelected(next);
-  };
   async function save(reset: boolean) {
     setBusy(true);
     setError("");
@@ -234,53 +210,12 @@ function Editor({
         aria-label={t("首页显示的分类", "Categories on your home page")}
         disabled={busy}
       >
-        <ol>
-          {ordered.map((id, i) => {
-            const group = groups[id],
-              label = t(group.zh, group.en),
-              on = selected.includes(id);
-            return (
-              <li key={id}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={on}
-                    onChange={() =>
-                      setSelected(
-                        on
-                          ? selected.filter((entry) => entry !== id)
-                          : [...selected, id],
-                      )
-                    }
-                  />
-                  <span>{label}</span>
-                </label>
-                {on && (
-                  <div className="douban-order">
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      disabled={!i}
-                      aria-label={t(`上移${label}`, `Move ${label} up`)}
-                      onClick={() => swap(i, -1)}
-                    >
-                      <ArrowUp size={16} aria-hidden />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      disabled={i === selected.length - 1}
-                      aria-label={t(`下移${label}`, `Move ${label} down`)}
-                      onClick={() => swap(i, 1)}
-                    >
-                      <ArrowDown size={16} aria-hidden />
-                    </button>
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ol>
+        <HomeSectionChoices
+          items={all}
+          selected={selected}
+          label={(id) => t(groups[id].zh, groups[id].en)}
+          change={setSelected}
+        />
         {error && <Problem>{error}</Problem>}
         <div className="douban-actions">
           <Button className="primary" onPress={() => void save(false)}>

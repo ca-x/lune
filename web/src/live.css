@@ -77,6 +77,35 @@
 .programme-guide {
   border-block: 1px solid var(--line);
 }
+.programme-highlights {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+  gap: 0.75rem;
+  margin: 0 0 1rem;
+}
+.programme-highlights > div {
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+.programme-highlights dt,
+.programme-status {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.programme-highlights dd {
+  display: grid;
+  gap: 0.2rem;
+  margin: 0.25rem 0 0;
+}
+.programme-highlights progress {
+  width: 100%;
+  height: 0.55rem;
+  margin-top: 0.3rem;
+  accent-color: var(--accent);
+}
 .programme-guide summary {
   display: flex;
   list-style: none;
@@ -140,9 +169,29 @@
 }
 .channel-filters {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.6rem;
   align-items: stretch;
   margin-bottom: 1rem;
+}
+.channel-favorites-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 44px;
+  padding: 0.35rem 0.72rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.channel-favorites-filter[aria-pressed="true"],
+.live-directory .channels .channel-favorite[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--soft);
+}
+.channel-favorites-filter[aria-pressed="true"] svg,
+.channel-favorite[aria-pressed="true"] svg {
+  fill: currentColor;
 }
 .channel-filters > select {
   max-width: 46%;
@@ -180,7 +229,18 @@
   gap: 0.5rem 1.1rem;
   margin: 0;
 }
-.live-directory .channels button {
+.channel-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.15rem;
+  align-items: center;
+  min-width: 0;
+  padding-inline-end: 0.25rem;
+  border: 1px solid transparent;
+  border-radius: 10px;
+}
+.live-directory .channels .channel-pick {
+  grid-column: 1;
   width: 100%;
   min-width: 0;
   min-height: 64px;
@@ -189,6 +249,20 @@
   background: transparent;
   border: 1px solid transparent;
   border-radius: 10px;
+}
+.live-directory .channels .channel-favorite {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  border-color: transparent;
+}
+.live-directory .channels .channel-favorite[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: wait;
 }
 .live-directory .channels .chosen {
   color: var(--accent);
@@ -247,10 +321,8 @@
   .with-player .channel-filters {
     flex-wrap: wrap;
   }
-  .with-player .channel-filters > select,
   .with-player .channel-searchbox {
-    width: 100%;
-    max-width: none;
+    flex-basis: 100%;
   }
   .with-player .channels {
     grid-template-columns: minmax(0, 1fr);
@@ -275,6 +347,9 @@
     grid-template-columns: 1fr;
     gap: 0.12rem;
   }
+  .channel-searchbox {
+    flex-basis: 100%;
+  }
   .channel-controls button {
     padding-inline: 0.7rem;
   }
@@ -294,4 +369,11 @@
   .channel-controls button:active {
     transform: scale(0.97);
   }
+}
+.live-source-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  min-inline-size: 0;
 }

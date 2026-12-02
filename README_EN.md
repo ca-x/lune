@@ -52,13 +52,13 @@ cargo build --release --locked
 
 Search displays each source as soon as it responds. Playback supports HLS, progressive video and browser-decodable FLV/MPEG-TS streams. You can retry a failed stream or look for the same title on another source. Live TV can display each channel's XMLTV schedule. When you switch sources, LUNE matches the episode and resumes at your position. If the episode lists differ and there is no clear match, you can pick an episode to play from the beginning. Returning to search restores the results, filters and scroll position.
 
-The sign-in page displays the bundled Earthrise photograph while the daily Bing image loads. In Appearance, choose Moonlight, Tide or Amber. Each palette supports light, dark and system appearance. The browser saves your preferences and synchronizes them across open tabs.
+The sign-in page displays the bundled Earthrise photograph by default. In Appearance, choose Moonlight, Tide or Amber. Each palette supports light, dark and system appearance. The browser saves your preferences and synchronizes them across open tabs.
 
 ### Manage your plugins
 
 In **Administration → Playback sources**, use **Configuration** to enable or disable video sources, Emby servers and IPTV subscriptions for your account, individually or in bulk. **Checks** contains source diagnostics. Members can open **Playback sources** from their account menu and choose among the sources they have permission to use.
 
-Open **Plugins** from the account menu. Douban and Bangumi have separate data and image acceleration switches. Smart source selection is on by default. Enable the NAS library and the magnet player when you need them. Under **Appearance**, turn on **Bing daily wallpaper** to use today’s image as the background after signing in.
+Open **Plugins** from the account menu. Douban and Bangumi have separate data and image acceleration switches. Smart source selection is on by default. Enable the NAS library and the magnet player when you need them. Under **Appearance**, turn on **Bing daily wallpaper** to show today’s image in the sign-in artwork panel of the current browser.
 
 ### Browse a NAS and choose home lists
 
