@@ -30,6 +30,35 @@
 .account-fields p:empty {
   margin: 0;
 }
+.oidc-accounts {
+  grid-column: 1 / -1;
+}
+.oidc-account-row,
+.oidc-account-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+.oidc-account-row {
+  justify-content: space-between;
+  padding-block: 0.5rem;
+  border-block-end: 1px solid var(--line);
+}
+.oidc-account-row p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.oidc-account-actions:not(:empty) {
+  margin-block-start: 0.75rem;
+}
+.oidc-accounts :is(button, .text-action) {
+  min-block-size: 44px;
+}
+.oidc-accounts .text-action {
+  display: inline-flex;
+  align-items: center;
+}
 .avatar-field {
   border: 0;
   padding: 0;

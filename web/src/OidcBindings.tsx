@@ -1,15 +1,24 @@
 import { localizedOidcName } from "./messages";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, useApi } from "./api";
-import { Button, Problem } from "./ui";
+import { api, clearAuthenticatedSession, post, query } from "./api";
+import { Button, Problem, Waiting } from "./ui";
 import IdentityDialog from "./IdentityDialog";
 import { useText } from "./preferences";
 
 type Binding = { id: string; issuer: string };
-type Methods = { bindings: Binding[]; localSession: boolean };
+type Methods = {
+  bindings: Binding[];
+  providers: { id: string; name: string }[];
+  siteReady: boolean;
+  localSession: boolean;
+};
 const base = "/api/auth/oidc";
-export default function OidcBindings({ accountKey }: { accountKey: string }) {
+export default function OidcBindings({ accountKey, owner, needsPassword }: {
+  accountKey: string;
+  owner: boolean;
+  needsPassword: boolean;
+}) {
   const t = useText(),
     headers = { "X-Lune-Account": accountKey };
   const methods = useQuery({
@@ -19,11 +28,9 @@ export default function OidcBindings({ accountKey }: { accountKey: string }) {
     staleTime: 0,
     gcTime: 0,
   });
-  const providers = useApi<{ oidc: { id: string; name: string }[] }>(
-    "/api/auth/providers",
-  );
   const [pending, setPending] = useState(false),
     [remove, setRemove] = useState<Binding>();
+  const inFlight = useRef(false);
   const [status, setStatus] = useState(
     () => new URLSearchParams(location.search).get("oidc") || "",
   );
@@ -41,6 +48,8 @@ export default function OidcBindings({ accountKey }: { accountKey: string }) {
     if (status === "removed" && !pending) heading.current?.focus();
   }, [status, pending]);
   async function act(path: string, data: unknown) {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setPending(true);
     setStatus("");
     try {
@@ -61,65 +70,108 @@ export default function OidcBindings({ accountKey }: { accountKey: string }) {
       setStatus("failed");
       setRemove(undefined);
     } finally {
+      inFlight.current = false;
+      setPending(false);
+    }
+  }
+  async function signInLocally() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setPending(true);
+    setStatus("");
+    try {
+      await post("/api/logout", {});
+      clearAuthenticatedSession();
+      window.location.assign(query("/login", {
+        method: "local",
+        redirect: "/play-stats?section=account",
+      }));
+    } catch {
+      setStatus("signout-failed");
+      inFlight.current = false;
       setPending(false);
     }
   }
   if (
     !methods.isError &&
     !methods.data?.bindings.length &&
-    !providers.data?.oidc.length &&
+    !methods.data?.providers.length &&
     !status
   )
     return null;
   return (
     <section
-      className="track-panel account-fields"
+      className="track-panel account-fields oidc-accounts"
       aria-labelledby="oidc-heading"
     >
       <h2 id="oidc-heading" ref={heading} tabIndex={-1}>
-        {t("外部账号", "Linked accounts")}
+        {t("外部登录账号", "Linked sign-in accounts")}
       </h2>
-      {methods.isError ? (
+      {methods.isPending ? <Waiting /> : methods.isError ? (
         <Problem retry={methods.refetch}>
           {t("无法读取绑定信息。", "Could not load linked accounts.")}
         </Problem>
+      ) : owner ? (
+        <p>{t(
+          "部署站长账号用于恢复站点，通过本地密码登录。普通账号和委派管理员可在这里关联或解绑外部登录账号。",
+          "The deployment owner signs in with a local password for site recovery. Members and delegated administrators can link or unlink sign-in accounts here.",
+        )}</p>
       ) : (
         methods.data && (
           <>
-            {methods.data?.bindings.map((b) => (
-              <div key={b.id}>
+            {!methods.data.bindings.length && (
+              <p>{t("尚未关联外部登录账号。", "No external sign-in accounts are linked.")}</p>
+            )}
+            {methods.data.bindings.map((b) => (
+              <div key={b.id} className="oidc-account-row">
                 <p dir="auto">
                   {b.issuer} · {b.id.slice(-8)}
                 </p>
                 <Button
                   className="secondary"
-                  disabled={!methods.data.localSession || pending}
+                  disabled={!methods.data.siteReady || !methods.data.localSession || pending}
                   onPress={() => setRemove(b)}
+                  aria-label={t(`解除 ${b.issuer} 的绑定`, `Unlink ${b.issuer}`)}
                 >
                   {t("解除绑定", "Unlink account")}
                 </Button>
               </div>
             ))}
-            {methods.data?.localSession ? (
-              <>
-                {providers.data?.oidc.map((p) => (
+            {!methods.data.siteReady ? (
+              <p>{t(
+                "站点需要先配置公开的 HTTPS 地址才能管理关联。",
+                "This site needs a public HTTPS address before you can manage linked accounts.",
+              )}</p>
+            ) : methods.data.localSession ? (
+              <div className="oidc-account-actions">
+                {methods.data.providers.map((p) => (
                   <Button
                     key={p.id}
                     className="secondary"
                     disabled={pending}
                     onPress={() => void act("bind", { provider: p.id })}
                   >
-                    {t(`绑定 ${localizedOidcName(p.name)}`, `Link ${p.name}`)}
+                    {t(`关联 ${localizedOidcName(p.name)}`, `Link ${p.name}`)}
                   </Button>
                 ))}
-              </>
+              </div>
             ) : (
-              <p>
-                {t(
-                  "请先设置本地密码，再使用密码登录以管理绑定。",
-                  "Set a local password if needed, then sign in with it to manage linked accounts.",
+              <>
+                <p>{needsPassword ? t(
+                  "先设置本地密码，再用密码登录，即可关联或解绑。",
+                  "Set a local password first, then sign in with it to link or unlink an account.",
+                ) : t(
+                  "请用本地密码重新登录以管理关联。",
+                  "Sign in again with your local password to manage linked accounts.",
+                )}</p>
+                {needsPassword ? (
+                  <a className="text-action" href="#credential-heading">{t("前往密码设置", "Go to password settings")}</a>
+                ) : (
+                  <Button className="secondary" disabled={pending} onPress={() => void signInLocally()}>
+                    {t("退出并使用密码登录", "Sign out and sign in with a password")}
+                  </Button>
                 )}
-              </p>
+              </>
             )}
           </>
         )
@@ -131,6 +183,9 @@ export default function OidcBindings({ accountKey }: { accountKey: string }) {
             "Could not complete the request. Use the original password session and an external account that is available to link.",
           )}
         </Problem>
+      )}
+      {status === "signout-failed" && (
+        <Problem>{t("无法退出登录，请重试。", "Could not sign out. Try again.")}</Problem>
       )}
       {status === "linked" && (
         <p role="status">{t("账号已绑定。", "Account linked.")}</p>

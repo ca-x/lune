@@ -37,8 +37,8 @@ POSTER = {'douban': 'https://img9.doubanio.com/view/photo/public/p817.jpg',
 BUILTINS = {'qbittorrent': 'tool', 'nas-library': 'playback', 'magnet-player': 'playback',
             'resource-search': 'tool', 'remote-backup': 'tool', 'douban-catalog': 'metadata',
             'douban-data': 'metadata', 'douban-image': 'metadata', 'bangumi-data': 'metadata',
-            'bangumi-image': 'metadata', 'smart-source': 'tool'}
-DEFAULT_OFF = {'nas-library', 'magnet-player'}
+            'bangumi-image': 'metadata', 'smart-source': 'tool', 'bing-wallpaper': 'appearance'}
+DEFAULT_OFF = {'nas-library', 'magnet-player', 'bing-wallpaper'}
 LABELS = {'cms:slow': '南站 Archive', 'cms:fast': 'North·观测台', 'iptv:fast': '海岸 Coast',
           'iptv:slow': '南站 Live', 'emby:fast': '家庭 Cinema'}
 VIEWER = 'plugin_viewer'

@@ -59,8 +59,9 @@ import { AccountMenu, Preferences } from "./AccountMenu";
 import "./style.css";
 import "./settings.css";
 import "./navigation.css";
-import { DailyArtwork, Startup } from "./DailyArtwork";
+import { DailyArtwork, SiteWallpaper, Startup } from "./DailyArtwork";
 const Plugins = lazy(() => import("./PluginsPage"));
+const PlaybackSources = lazy(() => import("./PlaybackSources"));
 const Profile = lazy(() => import("./Profile"));
 const FederatedLogin = lazy(() => import("./FederatedLogin"));
 const Player = lazy(() => import("./Player"));
@@ -249,6 +250,7 @@ function Shell({
     return () => window.removeEventListener("online", sync);
   }, [user.username]);
   const nas = usePluginEnabled("nas-library");
+  const wallpaper = usePluginEnabled("bing-wallpaper");
   const tabs = [
     ["/", t("片库", "Library"), LibraryBig],
     ...(nas ? [["/nas", "NAS", HardDrive] as const] : []),
@@ -316,6 +318,7 @@ function Shell({
       >
         {children}
       </main>
+      {wallpaper && <SiteWallpaper />}
       <nav
         className="bottom-nav"
         aria-label={t("移动导航", "Mobile navigation")}
@@ -421,6 +424,12 @@ function App() {
               />
               <Route path="/play" element={<Player />} />
               <Route path="/plugins" element={<Plugins />} />
+              <Route
+                path="/playback-sources"
+                element={session.data.admin ? (
+                  <Navigate to="/admin?section=sources" replace />
+                ) : <PlaybackSources />}
+              />
               <Route path="/downloads" element={<DownloadsPage />} />
               <Route path="/resources" element={<ResourceSearch />} />
               <Route path="/magnet" element={<MagnetPlayer />} />

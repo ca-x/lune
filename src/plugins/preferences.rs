@@ -20,7 +20,7 @@ pub(crate) const KIND: &str = "plugin_disabled";
 pub(crate) const OPT_IN: &str = "plugin_enabled";
 
 pub(super) fn default_enabled(id: &str) -> bool {
-    !matches!(id, "nas-library" | "magnet-player")
+    !matches!(id, "nas-library" | "magnet-player" | "bing-wallpaper")
 }
 
 fn preference_kind(id: &str) -> &'static str {

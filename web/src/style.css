@@ -291,21 +291,27 @@ html:lang(en) .brand {
   font-size: 0.875rem;
 }
 .auth {
-  max-width: 1380px;
+  display: flex;
+  flex-direction: column;
+  max-width: 81rem;
+  min-block-size: 100svh;
   margin: 0 auto;
-  padding: 0 clamp(20px, 5vw, 76px) 48px;
+  padding: 0 clamp(20px, 5vw, 76px) clamp(24px, 5svh, 56px);
+  row-gap: clamp(12px, 2svh, 24px);
 }
 .auth > header {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   height: 80px;
 }
 .auth-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.18fr) minmax(310px, 0.82fr);
+  grid-template-columns: minmax(0, 1.12fr) minmax(310px, 0.88fr);
   align-items: center;
-  min-height: min(700px, calc(100svh - 125px));
+  min-height: clamp(28rem, calc(100svh - 10rem), 42rem);
+  margin-block: auto;
   overflow: hidden;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -317,6 +323,9 @@ html:lang(en) .brand {
   align-self: stretch;
   background: #070708;
   min-height: 540px;
+}
+.auth-layout .moon-photo {
+  min-height: clamp(26rem, 61svh, 34rem);
 }
 .moon-photo img {
   width: 100%;
@@ -352,10 +361,11 @@ html:lang(en) .brand {
   max-width: 450px;
   width: 100%;
   justify-self: center;
-  padding: clamp(26px, 4.4vw, 65px);
+  padding: clamp(24px, 5svh, 56px) clamp(26px, 4.4vw, 62px);
 }
 .auth-form h1 {
   font-size: clamp(1.85rem, 3.1vw, 2.8rem);
+  line-height: 1.14;
   overflow-wrap: anywhere;
 }
 .auth-form > p {
@@ -851,6 +861,7 @@ html:lang(en) .brand {
 }
 @media (max-width: 690px) {
   .auth {
+    min-block-size: 0;
     padding: 0 20px 36px;
   }
   .auth > header {
@@ -862,6 +873,7 @@ html:lang(en) .brand {
     align-items: stretch;
     gap: 22px;
     min-height: 0;
+    margin-block: 0;
     background: transparent;
     border: 0;
     border-radius: 0;
@@ -871,9 +883,9 @@ html:lang(en) .brand {
     max-width: 100%;
     padding: 0 2px;
   }
-  .moon-photo {
+  .auth-layout .moon-photo {
     min-height: 0;
-    height: clamp(150px, 27vh, 250px);
+    height: clamp(128px, 24svh, 224px);
     border-radius: 10px;
   }
   .moon-photo img {

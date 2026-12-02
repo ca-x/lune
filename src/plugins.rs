@@ -87,6 +87,7 @@ impl Runtime {
             fixed_service!("bangumi-data", Metadata, Acceleration::<2>);
             fixed_service!("bangumi-image", Metadata, Acceleration::<3>);
             fixed_service!("smart-source", Tool, SmartSource::default());
+            fixed.push(Entry::new("bing-wallpaper".into(), Kind::Appearance, None));
             anyhow::Ok(())
         }
         .await;
@@ -139,6 +140,7 @@ pub(crate) enum Kind {
     Metadata,
     Iptv,
     Tool,
+    Appearance,
 }
 
 #[derive(Clone, Serialize)]

@@ -60,6 +60,7 @@ async fn target(state: &AppState, headers: &HeaderMap, flows: &Flows) -> Result<
 
 pub(super) async fn list(
     State(state): State<AppState>,
+    Extension(flows): Extension<Arc<Flows>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, Error> {
     let user = account::authenticate(&state, &headers).await?;
@@ -72,9 +73,19 @@ pub(super) async fn list(
             }
         }
     }
-    Ok(Json(
-        json!({"bindings":rows,"localSession":user.role != "owner" && account::cookie_token(&headers).is_some_and(|s| !s.starts_with("f.")) && !account::credentials::unconfirmed_provider(&state.db, &user.username).await?}),
-    ))
+    let configured: Vec<_> = providers(&state.config().await?)
+        .iter()
+        .map(|provider| json!({"id":provider.id,"name":provider.label()}))
+        .collect();
+    let local_session = user.role != "owner"
+        && account::cookie_token(&headers).is_some_and(|s| !s.starts_with("f."))
+        && !account::credentials::unconfirmed_provider(&state.db, &user.username).await?;
+    Ok(Json(json!({
+        "bindings": rows,
+        "providers": configured,
+        "siteReady": flows.site().is_ok(),
+        "localSession": local_session,
+    })))
 }
 
 pub(super) async fn start(

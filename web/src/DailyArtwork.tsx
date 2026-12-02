@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type SyntheticEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLang, useText } from "./preferences";
 import { Waiting } from "./ui";
@@ -11,17 +11,8 @@ type Photo = {
   copyright: string;
   link: string;
 };
-export function DailyArtwork() {
-  const lang = useLang(),
-    t = useText();
-  const fallback = {
-    title: t("地出", "Earthrise"),
-    copyright: t(
-      "阿波罗八号 · 美国国家航空航天局 · 1968",
-      "Apollo 8 · NASA · 1968",
-    ),
-    link: "https://images.nasa.gov/details/as08-14-2383",
-  };
+function useDailyPhoto() {
+  const lang = useLang();
   const { data } = useQuery<Photo>({
     queryKey: ["public-daily-wallpaper", lang],
     queryFn: async ({ signal }) => {
@@ -45,8 +36,31 @@ export function DailyArtwork() {
       ? data
       : undefined;
   const [decoded, setDecoded] = useState("");
-  const ready = !!candidate && decoded === candidate.url;
-  const caption = ready ? candidate : fallback;
+  async function onLoad(event: SyntheticEvent<HTMLImageElement>) {
+    const img = event.currentTarget;
+    try {
+      await img.decode();
+      if (img.isConnected && img.naturalWidth && candidate)
+        setDecoded(candidate.url);
+    } catch {
+      /* Keep the fallback until the image decodes. */
+    }
+  }
+  return { candidate, ready: candidate?.url === decoded, onLoad };
+}
+
+export function DailyArtwork() {
+  const t = useText();
+  const fallback = {
+    title: t("地出", "Earthrise"),
+    copyright: t(
+      "阿波罗八号 · 美国国家航空航天局 · 1968",
+      "Apollo 8 · NASA · 1968",
+    ),
+    link: "https://images.nasa.gov/details/as08-14-2383",
+  };
+  const { candidate, ready, onLoad } = useDailyPhoto();
+  const caption = ready && candidate ? candidate : fallback;
   return (
     <figure
       className="moon-photo daily-art"
@@ -77,16 +91,7 @@ export function DailyArtwork() {
           height="768"
           decoding="async"
           fetchPriority="low"
-          onLoad={async (event) => {
-            const img = event.currentTarget;
-            try {
-              await img.decode();
-              if (img.isConnected && img.naturalWidth)
-                setDecoded(candidate.url);
-            } catch {
-              /* Keep the embedded photo and its credit until pixels are available. */
-            }
-          }}
+          onLoad={onLoad}
         />
       )}
       <figcaption>
@@ -96,6 +101,34 @@ export function DailyArtwork() {
         </a>
       </figcaption>
     </figure>
+  );
+}
+
+export function SiteWallpaper() {
+  const { candidate, ready, onLoad } = useDailyPhoto();
+  if (!candidate) return null;
+  return (
+    <>
+      <div className="site-wallpaper" data-ready={ready || undefined} aria-hidden="true">
+        <img
+          key={candidate.url}
+          src={candidate.url}
+          alt=""
+          width="1366"
+          height="768"
+          decoding="async"
+          fetchPriority="low"
+          onLoad={onLoad}
+        />
+      </div>
+      {ready && (
+        <footer className="site-wallpaper-credit">
+          <a href={candidate.link} target="_blank" rel="noreferrer">
+            {candidate.title} · {candidate.copyright}
+          </a>
+        </footer>
+      )}
+    </>
   );
 }
 export function Startup() {

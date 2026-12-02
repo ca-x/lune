@@ -43,12 +43,12 @@ def verify(browser, app, feed, token, mobile):
         page.goto(origin + path, wait_until='domcontentloaded')
         return page
 
-    plugins = visit('/plugins')
+    sources = visit('/admin?section=sources')
 
     def toggle(key, enabled):
-        control = plugins.locator(f'input[name="cms:{key}"]')
+        control = sources.locator(f'input[name="cms:{key}"]')
         control.focus()
-        with plugins.expect_response(lambda r: urlsplit(r.url).path == '/api/plugins'
+        with sources.expect_response(lambda r: urlsplit(r.url).path == '/api/plugins'
                                      and r.request.method == 'PUT' and r.ok):
             control.press('Space')
         expect(control).to_be_checked(checked=enabled)
@@ -67,7 +67,8 @@ def verify(browser, app, feed, token, mobile):
             expect(card(page, 'Drama Indigo')).to_be_visible()
 
         admin = visit('/admin')
-        admin.get_by_role('tab', name='源检测' if zh else 'Diagnostics').click()
+        admin.get_by_role('tab', name='播放源' if zh else 'Playback sources', exact=True).click()
+        admin.get_by_role('tab', name='检查' if zh else 'Checks', exact=True).click()
         probe = admin.locator('section').filter(has=admin.get_by_role('heading', name='影视源检测' if zh else 'Test a video source'))
         probe.locator('select').select_option('fast')
         probe.locator('input').fill('Drama')

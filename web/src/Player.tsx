@@ -12,8 +12,8 @@ import {
   SkipForward,
   UsersRound,
   Gauge,
-  Eye,
-  EyeOff,
+  Pin,
+  PinOff,
   Maximize,
   Minimize,
   Monitor,
@@ -134,7 +134,6 @@ function Watch({
   const [autoHideTools, setAutoHideTools] = useState(
     () => savedValue("lune.autoHidePlayerTools") === "true",
   );
-  const [toolsRevealed, setToolsRevealed] = useState(false);
   useEffect(() => {
     function sync() {
       setNativeFullscreen(stage.current === document.fullscreenElement);
@@ -439,7 +438,6 @@ function Watch({
           <div
             className="cinema-toolbar"
             data-autohide={autoHideTools || undefined}
-            data-revealed={toolsRevealed || undefined}
           >
             <div className="cinema-toolbar-content" id={toolsId}>
               <Suspense fallback={null}>
@@ -488,35 +486,28 @@ function Watch({
               </label>
             </div>
             <div className="cinema-utility">
-              {autoHideTools && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-controls={toolsId}
-                  aria-pressed={toolsRevealed}
-                  aria-label={t("显示播放工具", "Show player tools")}
-                  title={t("显示播放工具", "Show player tools")}
-                  onClick={() => setToolsRevealed((shown) => !shown)}
-                >
-                  <Eye size={17} aria-hidden />
-                </button>
-              )}
               <button
                 type="button"
                 className="icon-btn"
-                aria-pressed={autoHideTools}
-                aria-label={t("自动隐藏播放工具", "Auto-hide player tools")}
-                title={t("自动隐藏播放工具", "Auto-hide player tools")}
+                aria-controls={toolsId}
+                aria-pressed={!autoHideTools}
+                aria-label={t("固定播放工具", "Pin player tools")}
+                title={
+                  autoHideTools
+                    ? t("固定播放工具", "Pin player tools")
+                    : t("取消固定 · 自动隐藏", "Unpin and auto-hide player tools")
+                }
                 onClick={() => {
-                  setAutoHideTools(!autoHideTools);
-                  setToolsRevealed(false);
-                  storeValue(
-                    "lune.autoHidePlayerTools",
-                    String(!autoHideTools),
-                  );
+                  const next = !autoHideTools;
+                  setAutoHideTools(next);
+                  storeValue("lune.autoHidePlayerTools", String(next));
                 }}
               >
-                <EyeOff size={17} aria-hidden />
+                {autoHideTools ? (
+                  <PinOff size={17} aria-hidden />
+                ) : (
+                  <Pin size={17} aria-hidden />
+                )}
               </button>
               <button
                 type="button"

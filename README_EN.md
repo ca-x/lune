@@ -25,7 +25,7 @@ docker compose up -d --build
 
 Open `http://localhost:3000` and sign in with the owner credentials. Compose persists the database in the `lune-data` volume. Set `LUNE_PORT` to change the host port.
 
-To use the published image, add `LUNE_IMAGE=ghcr.io/ca-x/lune:0.3.1` to `.env`, then run `docker compose pull` and `docker compose up -d --no-build`. Images are available for Linux amd64 and arm64.
+To use the published image, add `LUNE_IMAGE=ghcr.io/ca-x/lune:0.3.2` to `.env`, then run `docker compose pull` and `docker compose up -d --no-build`. Images are available for Linux amd64 and arm64.
 
 The LazyCat MicroServer package, installation guide and release history are available in the [LazyCat packaging repository](https://github.com/lazycat-contrib/lune-lzcapp).
 
@@ -46,7 +46,7 @@ cargo build --release --locked
 
 ## Add your first source
 
-1. Open the account menu and choose **Administration → Configuration**.
+1. Open the account menu and choose **Administration → Playback sources → Configuration**.
 2. Open **Import sources from a subscription**. Enter an HTTP(S) address serving JSON or Base58-encoded JSON and select **Fetch subscription**. You can also add an Apple CMS JSON endpoint or an M3U playlist under **Add a video or live TV source**.
 3. Review the draft, select **Save configuration** and return to the library. Enable daily refresh to pick up subscription changes. Sources you add manually are retained.
 
@@ -56,7 +56,9 @@ The sign-in page displays the bundled Earthrise photograph while the daily Bing 
 
 ### Manage your plugins
 
-Open **Plugins** from the account menu to switch individual video sources, Emby servers and IPTV subscriptions on or off. Douban and Bangumi have separate data and image acceleration switches. Turning off acceleration uses the official endpoints and preserves your selected routes. Smart source selection is on by default and uses the site’s weights and available network measurements. You can still change sources manually. Enable the NAS library and the magnet player explicitly when you need them. Preferences follow your account and apply to the sources the administrator allows you to access.
+In **Administration → Playback sources**, use **Configuration** to enable or disable video sources, Emby servers and IPTV subscriptions for your account, individually or in bulk. **Checks** contains source diagnostics. Members can open **Playback sources** from their account menu and choose among the sources they have permission to use.
+
+Open **Plugins** from the account menu. Douban and Bangumi have separate data and image acceleration switches. Smart source selection is on by default. Enable the NAS library and the magnet player when you need them. Under **Appearance**, turn on **Bing daily wallpaper** to use today’s image as the background after signing in.
 
 ### Browse a NAS and choose home lists
 

@@ -10,7 +10,7 @@ import { useQuery, type QueryKey } from "@tanstack/react-query";
 import { api, ApiError, client, query, type Session, type Source } from "./api";
 import { isChangedDownloadAccount, recordDownloadAccountChange } from "./downloadAccount";
 
-export type PluginKind = "playback" | "metadata" | "iptv" | "tool";
+export type PluginKind = "playback" | "metadata" | "iptv" | "tool" | "appearance";
 export type Plugin = {
   id: string;
   kind: PluginKind;
@@ -20,6 +20,11 @@ export type Plugin = {
 type Catalog = { plugins: Plugin[] };
 type Change = Pick<Plugin, "id" | "enabled">;
 type SourceKind = "playback" | "iptv" | "emby";
+export function playbackSourceType(id: string) {
+  if (id.startsWith("cms:")) return "CMS";
+  if (id.startsWith("emby:")) return "Emby";
+  if (id.startsWith("iptv:")) return "IPTV";
+}
 const endpoint = "/api/plugins";
 const syncKey = "lune.plugins.changed";
 const listKey = (user: string) => [endpoint, user];

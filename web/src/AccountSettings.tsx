@@ -356,9 +356,13 @@ export default function AccountSettings({ user }: { user: Session }) {
     );
   return (
     <div className="account-settings">
+      <OidcBindings
+        accountKey={profile.data.accountKey}
+        owner={user.role === "owner"}
+        needsPassword={profile.data.canSetPassword || profile.data.reconnectProvider}
+      />
       <IdentityFields user={user} profile={profile.data} />
       <PasswordFields user={user} profile={profile.data} />
-      {user.role !== "owner" && <OidcBindings accountKey={profile.data.accountKey} />}
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
   ArrowLeft,
   Check,
   ChevronRight,
+  Clapperboard,
   Download,
   Languages,
   LogOut,
@@ -189,9 +190,9 @@ function AccountPanel({
   const magnet = usePluginEnabled("magnet-player");
   const downloads = usePluginEnabled("qbittorrent");
   const location = useLocation();
-  const localSettings = new URLSearchParams(location.search).get("section") === "settings";
-  function current(path: string, settings = false) {
-    return location.pathname === path && (path !== "/play-stats" || settings === localSettings) ? "page" : undefined;
+  const profileSection = new URLSearchParams(location.search).get("section");
+  function current(path: string, section: string | null = null) {
+    return location.pathname === path && (path !== "/play-stats" || section === profileSection) ? "page" : undefined;
   }
   const back = useRef<HTMLButtonElement>(null),
     open = useRef<HTMLButtonElement>(null);
@@ -259,6 +260,15 @@ function AccountPanel({
               />
             </Link>
             <AccountGroup title={t("偏好设置", "Preferences")}>
+              <Link
+                className="account-action"
+                to="/play-stats?section=account"
+                aria-current={current("/play-stats", "account")}
+                onClick={close}
+              >
+                <Settings2 size={18} aria-hidden />
+                {t("账号设置", "Account settings")}
+              </Link>
               <LanguageButton labeled />
               <button
                 type="button"
@@ -276,7 +286,7 @@ function AccountPanel({
               </button>
               <Link
                 className="account-action"
-                to="/play-stats?section=settings" aria-current={current("/play-stats", true)}
+                to="/play-stats?section=settings" aria-current={current("/play-stats", "settings")}
                 onClick={close}
               >
                 <SlidersHorizontal size={18} aria-hidden />
@@ -284,6 +294,12 @@ function AccountPanel({
               </Link>
             </AccountGroup>
             <AccountGroup title={t("播放与扩展", "Playback and extensions")}>
+              {!user.admin && (
+                <Link className="account-action" to="/playback-sources" aria-current={current("/playback-sources")} onClick={close}>
+                  <Clapperboard size={18} aria-hidden />
+                  {t("播放源", "Playback sources")}
+                </Link>
+              )}
               {resourceSearch && <Link className="account-action" to="/resources" aria-current={current("/resources")} onClick={close}>
                 <Search size={18} aria-hidden />{t("资源搜索", "Resource search")}
               </Link>}

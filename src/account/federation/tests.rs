@@ -742,6 +742,22 @@ async fn binding_requires_original_local_session_and_survives_a_closed_registrat
             account::issue(&state.db, name).await.unwrap()
         ));
     }
+    let disconnected = router(Some(SITE.into()), no_oidc()).with_state(state.clone());
+    let listed = call(
+        &disconnected,
+        "/api/auth/oidc/bindings",
+        &[
+            ("cookie", &sessions[0]),
+            ("x-lune-account", &account::digest("alice")),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(listed).await,
+        json!({"bindings":[], "providers":[{"id":"oidc","name":"oidc"}], "siteReady":true, "localSession":true})
+    );
     let begin = "/api/auth/oidc/bind";
     let body = || Some(json!({"provider":"oidc"}));
     for (i, name, origin) in [

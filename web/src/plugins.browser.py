@@ -59,28 +59,74 @@ def run(binary, browser, evidence):
             return page
         plugins = visit('/plugins')
         expect(plugins.get_by_role('switch', name='Smart source selection')).to_be_checked()
-        assert plugins.get_by_role('switch', name='Observatory', exact=True).count() == 2
+        expect(plugins.get_by_role('switch', name='Observatory', exact=True)).to_have_count(0)
+        sources = visit('/admin?section=sources')
+        expect(sources.get_by_role('heading', name='Site playback source setup')).to_be_visible()
+        expect(sources.get_by_role('switch', name='Observatory', exact=True)).to_have_count(2)
         for key, kind in [('cms:fast', 'CMS'), ('emby:fast', 'Emby')]:
-            expect(control(plugins, key)).to_have_accessible_description(kind)
+            expect(control(sources, key)).to_have_accessible_description(kind)
         check_layout(plugins)
+        check_layout(sources)
         search = visit('/search?q=Zenith')
         title = search.locator('a.film-card').filter(has_text='Zenith')
         expect(title).to_be_visible()
         live = visit('/live?source=local&channel=local-0')
         expect(live.get_by_role('heading', name='Lune One')).to_be_visible()
-        peer = visit('/plugins')
-        tap(plugins, 'cms:fast', False)
+        peer = visit('/admin?section=sources')
+        tap(sources, 'cms:fast', False)
         expect(control(peer, 'cms:fast')).not_to_be_checked()
         expect(title).to_have_count(0)
         assert search.locator('option[value="fast"]').count() == 0
-        tap(plugins, 'iptv:local', False)
+        tap(sources, 'iptv:local', False)
         expect(live.get_by_role('heading', name='All live TV sources are off')).to_be_visible()
         expect(live.locator('video')).to_have_count(0)
-        tap(plugins, 'cms:fast', True)
+        tap(sources, 'cms:fast', True)
         expect(title).to_be_visible()
-        tap(plugins, 'iptv:local', True)
+        tap(sources, 'iptv:local', True)
         expect(live.get_by_role('heading', name='Lune One')).to_be_visible()
         print('PASS  Keyboard and focus, disambiguated CMS/Emby labels, cross-tab live/search cache removal and restoration', flush=True)
+
+        checks = sources.get_by_role('tab', name='Checks', exact=True)
+        configuration = sources.get_by_role('tablist', name='Playback source sections').get_by_role('tab', name='Configuration', exact=True)
+        configuration.press('ArrowRight')
+        expect(checks).to_have_attribute('aria-selected', 'true')
+        expect(sources.get_by_role('heading', name='Test a video source')).to_be_visible()
+        checks.press('ArrowLeft')
+        enable = sources.get_by_role('button', name='Enable selected', exact=True)
+        disable = sources.get_by_role('button', name='Disable selected', exact=True)
+        expect(disable).to_be_disabled()
+        sources.get_by_role('checkbox', name='Select Observatory CMS', exact=True).press('Space')
+        sources.get_by_role('checkbox', name='Select Observatory Emby', exact=True).check()
+        expect(sources.get_by_text('2 selected', exact=True)).to_be_visible()
+        disable.click()
+        expect(sources.get_by_text('Saved 2 changes.')).to_be_visible()
+        expect(control(sources, 'cms:fast')).not_to_be_checked()
+        expect(control(peer, 'emby:fast')).not_to_be_checked()
+        expect(control(sources, 'iptv:local')).to_be_checked()
+        enable.click()
+        expect(control(peer, 'cms:fast')).to_be_checked()
+        expect(control(peer, 'emby:fast')).to_be_checked()
+
+        writes = []
+        def fail_second(route):
+            if route.request.method != 'PUT':
+                return route.continue_()
+            writes.append(route.request.post_data_json['id'])
+            if len(writes) == 2:
+                return route.fulfill(status=503, json={'error': 'Service unavailable'})
+            route.continue_()
+        sources.route('**/api/plugins?*', fail_second)
+        sources.get_by_role('button', name='Select all', exact=True).click()
+        disable.click()
+        expect(sources.get_by_text(re.compile('Saved 1. Could not confirm the change'))).to_be_visible()
+        assert len(writes) == 2 and current(owner)[writes[1]]
+        assert not current(owner)[writes[0]]
+        sources.unroute('**/api/plugins?*', fail_second)
+        enable.click()
+        expect(sources.get_by_text('Saved 1 change.', exact=True)).to_be_visible()
+        sources.get_by_role('button', name='Clear selection', exact=True).click()
+        expect(disable).to_be_disabled()
+        print('PASS  Diagnostics keyboard navigation, batch selection, successful writes, partial failure and manual recovery', flush=True)
 
         held = []
         def hold_write(route):
@@ -104,6 +150,7 @@ def run(binary, browser, evidence):
             evidence.mkdir(parents=True, exist_ok=True)
             plugins.evaluate('window.scrollTo(0, 0)')
             plugins.screenshot(path=evidence / 'desktop-en.png', full_page=True)
+            sources.screenshot(path=evidence / 'sources-desktop-en.png', full_page=True)
         print('PASS  Pending and failed writes retain the confirmed switch, preserve focus and accept retries', flush=True)
 
         peer.goto(origin + '/plugins')
@@ -118,15 +165,19 @@ def run(binary, browser, evidence):
             peer.screenshot(path=evidence / 'mobile-zh.png')
             peer.evaluate('window.scrollTo(0, document.body.scrollHeight)')
             peer.screenshot(path=evidence / 'mobile-zh-settings.png')
+        peer.goto(origin + '/admin?section=sources')
+        expect(peer.get_by_role('heading', name='当前账号的播放源')).to_be_visible()
+        check_layout(peer)
+        if evidence:
+            peer.screenshot(path=evidence / 'sources-mobile-zh.png', full_page=True)
         print('PASS  320px Chinese, reduced motion, saved state after reload', flush=True)
 
         # The cookie can change between rendering A’s switches and saving from its old tab.
         ctx.add_cookies(cookies(member))
         user_path = re.compile(r'/api/plugins\?expectedUser=other_viewer')
         with plugins.expect_response(lambda r: bool(user_path.search(r.url)) and r.ok), plugins.expect_response(lambda r: urlsplit(r.url).path == '/api/plugins' and r.status == 409):
-            control(plugins, 'cms:fast').press('Space')
-        expect(control(plugins, 'cms:fast')).to_be_checked()
-        current = lambda client: {p['id']: p['enabled'] for p in client.json('/api/plugins')['plugins']}
+            control(plugins, 'smart-source').press('Space')
+        expect(control(plugins, 'smart-source')).to_be_checked()
         assert not current(owner)['smart-source'] and current(member)['smart-source']
         assert current(owner)['cms:fast'] and current(member)['cms:fast']
         print('PASS  A stale tab cannot write a different viewer’s preferences; account and switch data reload together', flush=True)
@@ -149,8 +200,18 @@ def run(binary, browser, evidence):
         tap(page, 'smart-source', False)
         expect(control(other, 'smart-source')).not_to_be_checked()
         assert other.evaluate("localStorage.getItem('lune.plugins.changed')") is None
+        page.get_by_role('button', name='Account menu').click()
+        page.get_by_role('link', name='Playback sources', exact=True).click()
+        expect(page.get_by_role('heading', name='Playback sources', exact=True)).to_be_visible()
+        expect(page.get_by_role('heading', name='Site playback source setup')).to_have_count(0)
+        tap(page, 'cms:fast', False)
+        assert current(owner)['cms:fast'] and not current(member)['cms:fast']
         print('PASS  List failure, network retry and cross-tab storage-event fallback with no stored choices', flush=True)
         fallback.close()
+
+
+def current(client):
+    return {p['id']: p['enabled'] for p in client.json('/api/plugins')['plugins']}
 
 
 if __name__ == '__main__':

@@ -25,7 +25,7 @@ docker compose up -d --build
 
 访问 `http://localhost:3000`，用 `.env` 中的站长账号登录。Compose 使用名为 `lune-data` 的持久卷。设置 `LUNE_PORT` 可以更改宿主机端口。
 
-也可直接使用已构建镜像。在 `.env` 中加入 `LUNE_IMAGE=ghcr.io/ca-x/lune:0.3.1`，运行 `docker compose pull` 和 `docker compose up -d --no-build`。镜像支持 Linux amd64 和 arm64。
+也可直接使用已构建镜像。在 `.env` 中加入 `LUNE_IMAGE=ghcr.io/ca-x/lune:0.3.2`，运行 `docker compose pull` 和 `docker compose up -d --no-build`。镜像支持 Linux amd64 和 arm64。
 
 懒猫微服适配包、安装说明和版本记录见[月白懒猫适配仓库](https://github.com/lazycat-contrib/lune-lzcapp)。
 
@@ -46,7 +46,7 @@ cargo build --release --locked
 
 ## 第一次添加片源
 
-1. 打开账户菜单，进入「站点管理 → 站点配置」。
+1. 打开账户菜单，进入「站点管理 → 播放源 → 配置」。
 2. 展开「从订阅导入影视源」，填入返回 JSON 或 Base58 编码 JSON 的 HTTP(S) 地址，点击「读取订阅」。也可以展开「添加单个影视源或直播源」，添加苹果 CMS JSON 接口或 M3U 播放列表。
 3. 检查配置草稿，点击「保存配置」，回到片库。勾选自动更新后，服务会定期检查订阅。管理员手动加入的源会保留。
 
@@ -56,7 +56,9 @@ cargo build --release --locked
 
 ### 管理个人插件
 
-在账户菜单打开「插件」。每个影视源、Emby 媒体库和 IPTV 订阅都可以单独开关。豆瓣与番组计划分别提供数据和图片加速开关。关闭加速后使用官方地址，原先的线路选择会保留。智能选源默认开启，按站点权重和当前网络的检测结果挑选候选；可随时手动换源。NAS 和磁力播放器首次使用时需手动开启。每个人的选择随账号保存，只对站点已授权的内容生效。
+站点管理的「播放源」包含「配置」和「检查」。配置可单独或批量启用、停用当前账号的影视源、Emby 媒体库和 IPTV 订阅。普通用户可从账户菜单打开「播放源」调整自己的选择，范围受站点权限约束。
+
+在账户菜单打开「插件」。豆瓣与番组计划分别提供数据和图片加速开关。智能选源默认开启，NAS 和磁力播放器需手动开启。可在「外观」分组启用「必应每日壁纸」，将当日图片用于登录后的页面背景。
 
 ### 浏览 NAS 和豆瓣片单
 

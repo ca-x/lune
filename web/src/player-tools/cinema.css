@@ -145,7 +145,7 @@
   background: var(--soft);
   color: var(--accent);
 }
-.cinema-toolbar[data-autohide="true"]:not([data-revealed="true"])
+.cinema-toolbar[data-autohide="true"]
   .cinema-toolbar-content:not(:focus-within) {
   display: none;
 }

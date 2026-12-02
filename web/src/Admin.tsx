@@ -8,6 +8,8 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Tab, TabList, TabPanel, Tabs } from "react-aria-components";
+import { useSearchParams } from "react-router-dom";
+import { SourcePreferences } from "./PlaybackSources";
 import Backup from "./Backup";
 import AdminEmby, { withEmbyTokens } from "./AdminEmby";
 import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
@@ -767,6 +769,7 @@ function Accounts() {
   );
 }
 export default function Admin() {
+  const [params] = useSearchParams();
   const t = useText(),
     owner = client.getQueryData<Session>(["/api/session"])?.role === "owner",
     config = useQuery({
@@ -806,6 +809,7 @@ export default function Admin() {
   }
   async function save(e: FormEvent) {
     e.preventDefault();
+    if (busy || !changed) return;
     setError("");
     setSaved(false);
     setBusy(true);
@@ -859,12 +863,58 @@ export default function Admin() {
       setBusy(false);
     }
   }
+  const configFeedback = (
+    <>
+      {error && <Problem>{error}</Problem>}
+      {conflict && (
+        <Button
+          className="secondary"
+          type="button"
+          onClick={async () => {
+            const next = await config.refetch();
+            if (next.isError || !next.data) {
+              setError(message(next.error));
+              return;
+            }
+            setDraft(JSON.stringify(next.data.value, null, 2));
+            baseVersion.current = next.data.version;
+            setChanged(false);
+            setConflict(false);
+            setError("");
+          }}
+        >
+          {t(
+            "舍弃草稿并载入最新版本",
+            "Discard draft and load latest version",
+          )}
+        </Button>
+      )}
+      <div className="inline-actions config-save">
+        <Button
+          type="submit"
+          className="primary"
+          disabled={busy || !changed}
+        >
+          <Save size={16} aria-hidden />
+          {busy
+            ? t("保存中…", "Saving…")
+            : t("保存配置", "Save configuration")}
+        </Button>
+        {saved && (
+          <span role="status">
+            <Check size={16} />
+            {t("已保存", "Saved")}
+          </span>
+        )}
+      </div>
+    </>
+  );
   return (
     <div className="identity-admin">
       <header className="page-intro">
         <h1>{t("站点管理", "Administration")}</h1>
       </header>
-      <Tabs defaultSelectedKey={owner ? "config" : "users"}>
+      <Tabs defaultSelectedKey={params.get("section") === "sources" ? "sources" : owner ? "config" : "users"}>
         <TabList
           className="admin-tabs"
           aria-label={t("管理类别", "Administration sections")}
@@ -872,13 +922,78 @@ export default function Admin() {
           {owner && <Tab id="config">{t("站点配置", "Configuration")}</Tab>}
           <Tab id="users">{t("用户", "Accounts")}</Tab>
           <Tab id="access">{t("权限", "Permissions")}</Tab>
-          <Tab id="diagnostics">{t("源检测", "Diagnostics")}</Tab>
+          <Tab id="sources">{t("播放源", "Playback sources")}</Tab>
           {owner && <Tab id="backup">{t("备份与恢复", "Backups")}</Tab>}
         </TabList>
-        <TabPanel id="diagnostics">
-          <Suspense fallback={<Waiting />}>
-            <SourceDiagnostics />
-          </Suspense>
+        <TabPanel id="sources">
+          <Tabs defaultSelectedKey="source-config">
+            <TabList className="playback-source-tabs" aria-label={t("播放源分区", "Playback source sections")}>
+              <Tab id="source-config">{t("配置", "Configuration")}</Tab>
+              <Tab id="source-checks">{t("检查", "Checks")}</Tab>
+            </TabList>
+            <TabPanel id="source-config" className="playback-source-config">
+              <SourcePreferences />
+              {owner && (
+                config.isPending ? <Waiting /> : config.isError ? (
+                  <Problem retry={config.refetch}>{message(config.error)}</Problem>
+                ) : (
+                  <section className="admin-section identity-config">
+                    <section className="identity-block config-tools">
+                      <h2>{t("站点播放源配置", "Site playback source setup")}</h2>
+                      <AddSource
+                        add={(key, group, entry) => {
+                          let current: Config;
+                          try {
+                            current = JSON.parse(draft);
+                          } catch {
+                            throw Error(
+                              t(
+                                "请先修正编辑器中的 JSON",
+                                "Fix the JSON in the editor first",
+                              ),
+                            );
+                          }
+                          const legacy =
+                            group === "lives" ? "LiveConfig" : "SourceConfig";
+                          const stored = current[legacy];
+                          const sources: Config = Array.isArray(stored)
+                            ? Object.fromEntries(
+                                stored.map((item) => [item.key, item]),
+                              )
+                            : (((group === "lives"
+                                ? (current.live_sources ?? current[group])
+                                : current[group]) as Config) ?? {});
+                          if (Object.hasOwn(sources, key))
+                            throw Error(
+                              t(
+                                "标识已存在，请使用新的标识或在配置文件中编辑。",
+                                "That key already exists. Use a new key or edit its configuration.",
+                              ),
+                            );
+                          current[group] = { ...sources, [key]: entry };
+                          delete current[legacy];
+                          if (group === "lives") delete current.live_sources;
+                          editDraft(current);
+                        }}
+                      />
+                      <AdminEmby
+                        config={readDraft(draft)}
+                        edit={editDraft}
+                        secrets={embyTokens.current}
+                      />
+                      <Subscription draft={draft} edit={editDraft} />
+                    </section>
+                    <form onSubmit={save}>{configFeedback}</form>
+                  </section>
+                )
+              )}
+            </TabPanel>
+            <TabPanel id="source-checks">
+              <Suspense fallback={<Waiting />}>
+                <SourceDiagnostics />
+              </Suspense>
+            </TabPanel>
+          </Tabs>
         </TabPanel>
         <TabPanel id="users">
           <Accounts />
@@ -904,51 +1019,6 @@ export default function Admin() {
             ) : (
               <section className="admin-section identity-config">
                 <SiteSettings draft={draft} edit={editDraft} />
-                <section className="identity-block config-tools">
-                  <h2>{t("媒体来源", "Media sources")}</h2>
-                  <AddSource
-                    add={(key, group, entry) => {
-                      let current: Config;
-                      try {
-                        current = JSON.parse(draft);
-                      } catch {
-                        throw Error(
-                          t(
-                            "请先修正编辑器中的 JSON",
-                            "Fix the JSON in the editor first",
-                          ),
-                        );
-                      }
-                      const legacy =
-                        group === "lives" ? "LiveConfig" : "SourceConfig";
-                      const stored = current[legacy];
-                      const sources: Config = Array.isArray(stored)
-                        ? Object.fromEntries(
-                            stored.map((item) => [item.key, item]),
-                          )
-                        : (((group === "lives"
-                            ? (current.live_sources ?? current[group])
-                            : current[group]) as Config) ?? {});
-                      if (Object.hasOwn(sources, key))
-                        throw Error(
-                          t(
-                            "标识已存在，请使用新的标识或在配置文件中编辑。",
-                            "That key already exists. Use a new key or edit its configuration.",
-                          ),
-                        );
-                      current[group] = { ...sources, [key]: entry };
-                      delete current[legacy];
-                      if (group === "lives") delete current.live_sources;
-                      editDraft(current);
-                    }}
-                  />
-                  <AdminEmby
-                    config={readDraft(draft)}
-                    edit={editDraft}
-                    secrets={embyTokens.current}
-                  />
-                  <Subscription draft={draft} edit={editDraft} />
-                </section>
                 <section className="identity-block config-tools">
                   <h2>{t("连接检查", "Connection checks")}</h2>
                   <OidcDiagnostics draft={draft} />
@@ -1006,48 +1076,7 @@ export default function Admin() {
                       }}
                     />
                   </details>
-                  {error && <Problem>{error}</Problem>}
-                  {conflict && (
-                    <Button
-                      className="secondary"
-                      type="button"
-                      onClick={async () => {
-                        const next = await config.refetch();
-                        if (next.isError || !next.data) {
-                          setError(message(next.error));
-                          return;
-                        }
-                        setDraft(JSON.stringify(next.data.value, null, 2));
-                        baseVersion.current = next.data.version;
-                        setChanged(false);
-                        setConflict(false);
-                        setError("");
-                      }}
-                    >
-                      {t(
-                        "舍弃草稿并载入最新版本",
-                        "Discard draft and load latest version",
-                      )}
-                    </Button>
-                  )}
-                  <div className="inline-actions config-save">
-                    <Button
-                      type="submit"
-                      className="primary"
-                      disabled={busy || !changed}
-                    >
-                      <Save size={16} aria-hidden />
-                      {busy
-                        ? t("保存中…", "Saving…")
-                        : t("保存配置", "Save configuration")}
-                    </Button>
-                    {saved && (
-                      <span role="status">
-                        <Check size={16} />
-                        {t("已保存", "Saved")}
-                      </span>
-                    )}
-                  </div>
+                  {configFeedback}
                 </form>
               </section>
             )}

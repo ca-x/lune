@@ -1,10 +1,11 @@
 import { useId, useRef, useState } from "react";
 import { Switch } from "react-aria-components";
-import { Clapperboard, Database, Radio, SlidersHorizontal } from "lucide-react";
+import { Clapperboard, Database, Image, SlidersHorizontal } from "lucide-react";
 import { message } from "./api";
 import {
   setPluginEnabled,
   usePlugins,
+  playbackSourceType,
   type Plugin,
   type PluginKind,
 } from "./plugins";
@@ -15,10 +16,9 @@ import "./plugins.css";
 const groups = [
   {
     kind: "playback",
-    label: ["播放源", "Playback sources"],
+    label: ["媒体播放", "Media playback"],
     Icon: Clapperboard,
   },
-  { kind: "iptv", label: ["直播源", "Live TV sources"], Icon: Radio },
   {
     kind: "metadata",
     label: ["资料与图片", "Data and images"],
@@ -29,6 +29,7 @@ const groups = [
     label: ["工具", "Tools"],
     Icon: SlidersHorizontal,
   },
+  { kind: "appearance", label: ["外观", "Appearance"], Icon: Image },
 ] as const;
 const fixed: Record<string, readonly [string, string]> = {
   "douban-data": ["豆瓣资料加速", "Douban data acceleration"],
@@ -42,6 +43,7 @@ const fixed: Record<string, readonly [string, string]> = {
   "remote-backup": ["远程备份与恢复", "Remote backup and restore"],
   "douban-catalog": ["豆瓣片单与影片资料", "Douban lists and metadata"],
   "smart-source": ["智能选源", "Smart source selection"],
+  "bing-wallpaper": ["必应每日壁纸", "Bing daily wallpaper"],
 };
 function PluginRow({ plugin, user }: { plugin: Plugin; user: string }) {
   const t = useText(),
@@ -54,14 +56,6 @@ function PluginRow({ plugin, user }: { plugin: Plugin; user: string }) {
   const label = fixed[plugin.id]
     ? t(...fixed[plugin.id])
     : plugin.name || plugin.id.slice(prefix.length + 1);
-  const type =
-    prefix === "cms"
-      ? "CMS"
-      : prefix === "emby"
-        ? "Emby"
-        : prefix === "iptv"
-          ? "IPTV"
-          : "";
   async function toggle(next: boolean) {
     if (busy.current) return;
     busy.current = true;
@@ -87,11 +81,9 @@ function PluginRow({ plugin, user }: { plugin: Plugin; user: string }) {
         isReadOnly={pending}
         onChange={toggle}
         aria-labelledby={id}
-        aria-describedby={type ? `${id}-type` : undefined}
       >
         <span className="plugin-label">
           <span id={id}>{label}</span>
-          {type && <small id={`${id}-type`}>{type}</small>}
         </span>
         {pending && (
           <small className="plugin-saving" aria-hidden="true">
@@ -128,16 +120,14 @@ function hint(kind: PluginKind, t: ReturnType<typeof useText>) {
       "启用后，可在对应页面使用。",
       "Enabled tools are available from their respective pages.",
     );
-  if (kind === "iptv")
-    return t(
-      "选择在电视直播中显示的订阅。",
-      "Choose subscriptions to show in Live TV.",
-    );
-  return t("选择可浏览和播放的影视源。", "Choose sources to browse and play.");
+  if (kind === "appearance")
+    return t("在登录后的页面使用必应当日图片作为背景。", "Use today’s Bing image as the background after signing in.");
+  return t("管理媒体播放功能。", "Manage media playback features.");
 }
 export default function PluginsPage() {
   const t = useText(),
     { list, user } = usePlugins();
+  const entries = list.data?.plugins.filter((plugin) => !playbackSourceType(plugin.id)) ?? [];
   return (
     <div className="plugin-page">
       <header className="page-intro">
@@ -145,8 +135,8 @@ export default function PluginsPage() {
           <h1>{t("插件", "Plugins")}</h1>
           <p>
             {t(
-              "为你的账户启用片源、资料加速和播放工具。",
-              "Manage sources, acceleration and playback tools for your account.",
+              "为你的账号管理媒体播放功能、资料加速和工具。",
+              "Manage media playback, acceleration and tools for your account.",
             )}
           </p>
         </div>
@@ -155,11 +145,11 @@ export default function PluginsPage() {
         <Waiting />
       ) : list.isError ? (
         <Problem retry={list.refetch}>{message(list.error)}</Problem>
-      ) : !list.data.plugins.length ? (
+      ) : !entries.length ? (
         <Empty title={t("暂无可用插件", "No plugins available")} />
       ) : (
         groups.map(({ kind, label, Icon }) => {
-          const rows = list.data.plugins.filter(
+          const rows = entries.filter(
             (plugin) => plugin.kind === kind,
           );
           if (!rows.length) return null;
