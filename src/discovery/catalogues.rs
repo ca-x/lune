@@ -386,7 +386,11 @@ async fn drama_source(
     let classes = json(state.http.get(source.url.clone()).query(&[("ac", "list")])).await?;
     let categories: Vec<String> = rows(&classes, "/class")?
         .iter()
-        .filter(|v| text(&v["type_name"]).contains("短剧"))
+        .filter(|v| {
+            let category = text(&v["type_name"]);
+            category.contains("短剧")
+                && (source.include_adult_categories || !crate::catalog::adult_category(&category))
+        })
         .map(|v| text(&v["type_id"]))
         .filter(|id| !id.is_empty())
         .collect();
@@ -418,7 +422,12 @@ async fn drama_source(
             result.next = next_page(page, true);
         }
         for v in rows(&data, "/list")? {
-            if !categories.contains(&text(&v["type_id"])) {
+            if !categories.contains(&text(&v["type_id"]))
+                || (!source.include_adult_categories
+                    && v["type_name"]
+                        .as_str()
+                        .is_some_and(crate::catalog::adult_category))
+            {
                 continue;
             }
             let id = text(&v["vod_id"]);

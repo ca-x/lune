@@ -1,5 +1,9 @@
 //! Authenticated discovery adapters for optional, administrator-controlled providers.
 
+mod ai;
+pub(crate) use ai::{
+    AiRecommendations, PLUGIN_ID as AI_PLUGIN_ID, validate_settings as validate_ai_settings,
+};
 mod catalogues;
 mod library;
 pub(crate) use library::DoubanCatalog;
@@ -53,7 +57,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/tmdb/releases", get(tmdb::releases))
         .route("/api/release-calendar", get(tmdb::calendar))
         .route("/api/netdisk/search", get(services::netdisk))
-        .route("/api/ai-recommend", post(services::recommend))
+        .route("/api/ai-recommend", post(ai::recommend))
         .route("/api/acg/{feed}", get(feeds::search))
         .route("/api/shortdrama/list", get(catalogues::drama_list))
         .route("/api/shortdrama/search", get(catalogues::drama_search))

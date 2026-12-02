@@ -87,6 +87,17 @@ impl Runtime {
             fixed_service!("bangumi-data", Metadata, Acceleration::<2>);
             fixed_service!("bangumi-image", Metadata, Acceleration::<3>);
             fixed_service!("smart-source", Tool, SmartSource::default());
+            mount(
+                &ctx,
+                crate::discovery::AI_PLUGIN_ID,
+                crate::discovery::AiRecommendations,
+            )
+            .await?;
+            fixed.push(Entry::new(
+                crate::discovery::AI_PLUGIN_ID.into(),
+                Kind::Tool,
+                None,
+            ));
             fixed.push(Entry::new(crate::rooms::PLUGIN_ID.into(), Kind::Tool, None));
             fixed.push(Entry::new("bing-wallpaper".into(), Kind::Appearance, None));
             anyhow::Ok(())
@@ -150,6 +161,8 @@ pub(crate) struct Entry {
     kind: Kind,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    adult: bool,
     enabled: bool,
 }
 
@@ -163,16 +176,21 @@ impl Entry {
             id,
             kind,
             name,
+            adult: false,
             enabled: true,
         }
     }
 
-    pub(crate) fn cms(key: &str, name: &str) -> Self {
-        Self::new(format!("cms:{key}"), Kind::Playback, Some(name.to_owned()))
+    pub(crate) fn cms(key: &str, name: &str, adult: bool) -> Self {
+        let mut entry = Self::new(format!("cms:{key}"), Kind::Playback, Some(name.to_owned()));
+        entry.adult = adult;
+        entry
     }
 
-    pub(crate) fn iptv(key: &str, name: &str) -> Self {
-        Self::new(format!("iptv:{key}"), Kind::Iptv, Some(name.to_owned()))
+    pub(crate) fn iptv(key: &str, name: &str, adult: bool) -> Self {
+        let mut entry = Self::new(format!("iptv:{key}"), Kind::Iptv, Some(name.to_owned()));
+        entry.adult = adult;
+        entry
     }
 
     pub(crate) fn emby(key: &str, name: &str) -> Self {
@@ -190,11 +208,11 @@ pub(crate) async fn enabled(state: &AppState, username: &str, id: &str) -> Resul
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ViewerCheck {
+pub(crate) struct ViewerCheck {
     expected_user: Option<String>,
 }
 impl ViewerCheck {
-    fn verify(&self, viewer: &User) -> Result<(), Error> {
+    pub(crate) fn verify(&self, viewer: &User) -> Result<(), Error> {
         if self
             .expected_user
             .as_ref()

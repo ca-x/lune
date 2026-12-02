@@ -22,7 +22,11 @@ pub(crate) const OPT_IN: &str = "plugin_enabled";
 pub(super) fn default_enabled(id: &str) -> bool {
     !matches!(
         id,
-        "nas-library" | "magnet-player" | "bing-wallpaper" | crate::rooms::PLUGIN_ID
+        "nas-library"
+            | "magnet-player"
+            | "bing-wallpaper"
+            | crate::rooms::PLUGIN_ID
+            | crate::discovery::AI_PLUGIN_ID
     )
 }
 

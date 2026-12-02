@@ -14,6 +14,7 @@ import {
   Gauge,
   Pin,
   PinOff,
+  SlidersHorizontal,
   Maximize,
   Minimize,
   Monitor,
@@ -135,6 +136,20 @@ function Watch({
   const [autoHideTools, setAutoHideTools] = useState(
     () => savedValue("lune.autoHidePlayerTools") === "true",
   );
+  const [playingVideo, setPlayingVideo] = useState<HTMLVideoElement | null>(null);
+  const [touchTools, setTouchTools] = useState(false);
+  const floatingTools = autoHideTools && !!video && playingVideo === video;
+  useEffect(() => {
+    if (!video) return;
+    const events = ["play", "pause", "ended", "emptied"];
+    function update() {
+      setPlayingVideo(video && !video.paused && !video.ended ? video : null);
+      setTouchTools(false);
+    }
+    update();
+    for (const name of events) video.addEventListener(name, update);
+    return () => { for (const name of events) video.removeEventListener(name, update); };
+  }, [video]);
   useEffect(() => {
     function sync() {
       setNativeFullscreen(stage.current === document.fullscreenElement);
@@ -386,174 +401,187 @@ function Watch({
             </button>
           )}
         </header>
-        {episodes.length ? (
-          <Media
-            key={`${key}:${episode}`}
-            title={[film.title, currentLabel].filter(Boolean).join(" · ")}
-            onElement={setVideo}
-            autoplay={autoplayEpisode === episode}
-            startup={
-              startup && {
-                onReady: () => startup.onReady(episode),
-                onFailure: startup.onFailure,
-              }
-            }
-            onEnd={() => {
-              if (autoNext && episode < episodes.length) {
-                setAutoplayEpisode(episode + 1);
-                choose(episode + 1);
-              }
-            }}
-            url={
-              (mirrorUrl &&
-                (canMirror && mirrorEnabled ? mirrorUrl : canonical)) ||
-              episodes[episode - 1]
-            }
-            preferMse={canMirror}
-            relay={canonical}
-            poster={artwork?.url}
-            seek={explicit && explicit !== episode ? 0 : seek}
-            onSeekApplied={
-              !startup &&
-              (seek !== undefined ||
-                (explicit !== undefined && explicit !== episode))
-                ? () => choose(episode)
-                : undefined
-            }
-            resume={record?.index === episode ? record.play_time : 0}
-            speed={speed}
-            onProgress={(seconds, duration) =>
-              canSave &&
-              remember(user, key, {
-                ...base,
-                revision,
-                save_time: Date.now(),
-                index: episode,
-                play_time: Math.floor(seconds),
-                total_time: Math.floor(duration),
-              })
-            }
-          />
-        ) : (
-          <Empty title={t("暂无可播放的剧集", "No playable episodes")} />
-        )}
-        {episodes.length > 0 && (
-          <div
-            className="cinema-toolbar"
-            data-autohide={autoHideTools || undefined}
-          >
-            <div className="cinema-toolbar-content" id={toolsId}>
-              <Suspense fallback={null}>
-                {video && episodes.length > 0 && (
-                  <PlayerTools
-                    video={video}
-                    mirror={
-                      canMirror
-                        ? {
-                            enabled: mirrorEnabled,
-                            setEnabled: setMirrorEnabled,
-                          }
-                        : undefined
-                    }
-                    source={film.source}
-                    id={film.id}
-                    title={film.title}
-                    episode={episode}
-                    url={
-                      film.playback_urls?.[episode - 1] || episodes[episode - 1]
-                    }
-                  />
-                )}
-              </Suspense>
-              <label className="cinema-speed">
-                <Gauge size={17} aria-hidden="true" />
-                <span>{t("播放速度", "Playback speed")}</span>
-                <select
-                  value={speed}
-                  onChange={(e) => {
-                    const value = Number(e.target.value);
-                    setSpeed(value);
-                    try {
-                      localStorage.setItem("lune.speed", String(value));
-                    } catch {
-                      /* private browsing */
-                    }
-                  }}
-                >
-                  {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => (
-                    <option key={s} value={s}>
-                      {s}×
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="cinema-utility">
-              <button
-                type="button"
-                className="icon-btn"
-                aria-controls={toolsId}
-                aria-pressed={!autoHideTools}
-                aria-label={t("固定播放工具", "Pin player tools")}
-                title={
-                  autoHideTools
-                    ? t("固定播放工具", "Pin player tools")
-                    : t("取消固定 · 自动隐藏", "Unpin and auto-hide player tools")
+        <div className="cinema-playback">
+          {episodes.length ? (
+            <Media
+              key={`${key}:${episode}`}
+              title={[film.title, currentLabel].filter(Boolean).join(" · ")}
+              onElement={setVideo}
+              autoplay={autoplayEpisode === episode}
+              startup={
+                startup && {
+                  onReady: () => startup.onReady(episode),
+                  onFailure: startup.onFailure,
                 }
-                onClick={() => {
-                  const next = !autoHideTools;
-                  setAutoHideTools(next);
-                  storeValue("lune.autoHidePlayerTools", String(next));
-                }}
-              >
-                {autoHideTools ? (
-                  <PinOff size={17} aria-hidden />
-                ) : (
-                  <Pin size={17} aria-hidden />
-                )}
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                ref={webToggle}
-                aria-pressed={webFullscreen}
-                aria-label={t("网页全屏", "Web fullscreen")}
-                title={t("网页全屏", "Web fullscreen")}
-                onClick={() => {
-                  setWebFullscreen(!webFullscreen);
-                  webToggle.current?.focus();
-                }}
-              >
-                <Monitor size={17} aria-hidden />
-              </button>
-              {(document.fullscreenEnabled ||
-                (video && "webkitEnterFullscreen" in video)) && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-pressed={nativeFullscreen}
-                  aria-label={t("全屏", "Fullscreen")}
-                  title={t("全屏", "Fullscreen")}
-                  onClick={() => void toggleNativeFullscreen()}
-                >
-                  {nativeFullscreen ? (
-                    <Minimize size={17} aria-hidden />
-                  ) : (
-                    <Maximize size={17} aria-hidden />
+              }
+              onEnd={() => {
+                if (autoNext && episode < episodes.length) {
+                  setAutoplayEpisode(episode + 1);
+                  choose(episode + 1);
+                }
+              }}
+              url={
+                (mirrorUrl &&
+                  (canMirror && mirrorEnabled ? mirrorUrl : canonical)) ||
+                episodes[episode - 1]
+              }
+              preferMse={canMirror}
+              relay={canonical}
+              poster={artwork?.url}
+              seek={explicit && explicit !== episode ? 0 : seek}
+              onSeekApplied={
+                !startup &&
+                (seek !== undefined ||
+                  (explicit !== undefined && explicit !== episode))
+                  ? () => choose(episode)
+                  : undefined
+              }
+              resume={record?.index === episode ? record.play_time : 0}
+              speed={speed}
+              onProgress={(seconds, duration) =>
+                canSave &&
+                remember(user, key, {
+                  ...base,
+                  revision,
+                  save_time: Date.now(),
+                  index: episode,
+                  play_time: Math.floor(seconds),
+                  total_time: Math.floor(duration),
+                })
+              }
+            />
+          ) : (
+            <Empty title={t("暂无可播放的剧集", "No playable episodes")} />
+          )}
+          {episodes.length > 0 && (
+            <div className="cinema-tools-area" data-floating={floatingTools || undefined} data-revealed={touchTools || undefined}>
+              <div className="cinema-toolbar" id={toolsId}>
+                <div className="cinema-toolbar-content">
+                  <Suspense fallback={null}>
+                    {video && episodes.length > 0 && (
+                      <PlayerTools
+                        video={video}
+                        mirror={
+                          canMirror
+                            ? {
+                                enabled: mirrorEnabled,
+                                setEnabled: setMirrorEnabled,
+                              }
+                            : undefined
+                        }
+                        source={film.source}
+                        id={film.id}
+                        title={film.title}
+                        episode={episode}
+                        url={
+                          film.playback_urls?.[episode - 1] || episodes[episode - 1]
+                        }
+                      />
+                    )}
+                  </Suspense>
+                  <label className="cinema-speed">
+                    <Gauge size={17} aria-hidden="true" />
+                    <span>{t("播放速度", "Playback speed")}</span>
+                    <select
+                      value={speed}
+                      onChange={(e) => {
+                        const value = Number(e.target.value);
+                        setSpeed(value);
+                        try {
+                          localStorage.setItem("lune.speed", String(value));
+                        } catch {
+                          /* private browsing */
+                        }
+                      }}
+                    >
+                      {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => (
+                        <option key={s} value={s}>
+                          {s}×
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="cinema-utility">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-pressed={!autoHideTools}
+                    aria-label={t("固定播放工具", "Pin player tools")}
+                    title={
+                      autoHideTools
+                        ? t("固定播放工具", "Pin player tools")
+                        : t("取消固定 · 自动隐藏", "Unpin and auto-hide player tools")
+                    }
+                    onClick={() => {
+                      const next = !autoHideTools;
+                      setAutoHideTools(next);
+                      setTouchTools(false);
+                      storeValue("lune.autoHidePlayerTools", String(next));
+                    }}
+                  >
+                    {autoHideTools ? (
+                      <PinOff size={17} aria-hidden />
+                    ) : (
+                      <Pin size={17} aria-hidden />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    ref={webToggle}
+                    aria-pressed={webFullscreen}
+                    aria-label={t("网页全屏", "Web fullscreen")}
+                    title={t("网页全屏", "Web fullscreen")}
+                    onClick={() => {
+                      setWebFullscreen(!webFullscreen);
+                      webToggle.current?.focus();
+                    }}
+                  >
+                    <Monitor size={17} aria-hidden />
+                  </button>
+                  {(document.fullscreenEnabled ||
+                    (video && "webkitEnterFullscreen" in video)) && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-pressed={nativeFullscreen}
+                      aria-label={t("全屏", "Fullscreen")}
+                      title={t("全屏", "Fullscreen")}
+                      onClick={() => void toggleNativeFullscreen()}
+                    >
+                      {nativeFullscreen ? (
+                        <Minimize size={17} aria-hidden />
+                      ) : (
+                        <Maximize size={17} aria-hidden />
+                      )}
+                    </button>
                   )}
-                </button>
-              )}
-            </div>
-            {fullscreenError && (
-              <p className="cinema-fullscreen-error" role="status">
-                {t(
-                  "浏览器未能进入全屏。",
-                  "The browser could not enter fullscreen.",
+                </div>
+                {fullscreenError && (
+                  <p className="cinema-fullscreen-error" role="status">
+                    {t(
+                      "浏览器未能进入全屏。",
+                      "The browser could not enter fullscreen.",
+                    )}
+                  </p>
                 )}
-              </p>
-            )}
-          </div>
-        )}
+              </div>
+            </div>
+          )}
+          {floatingTools && (
+            <button
+              type="button"
+              className="cinema-tools-reveal icon-btn"
+              aria-label={touchTools ? t("隐藏播放工具", "Hide player tools") : t("显示播放工具", "Show player tools")}
+              aria-controls={toolsId}
+              aria-expanded={touchTools}
+              onClick={() => setTouchTools(!touchTools)}
+            >
+              <SlidersHorizontal size={18} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
       {episodes.length > 1 && (
         <EpisodePicker

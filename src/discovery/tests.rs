@@ -191,7 +191,7 @@ async fn configured_services_call_only_the_configured_operations() {
         }))
         .route("/v1/chat/completions",post(async |headers:HeaderMap,Json(body):Json<Value>| {
             assert_eq!(headers["authorization"],"Bearer local-test-key");
-            assert_eq!(body["model"],"test-model");assert_eq!(body["max_tokens"],300);assert_eq!(body["stream"],false);
+            assert_eq!(body["model"],"test-model");assert_eq!(body["max_tokens"],300);assert_ne!(body["stream"],true);
             assert!(body["messages"][0]["content"].as_str().unwrap().contains("English"));
             assert_eq!(body["messages"][1],json!({"role":"user","content":"Film request"}));
             Json(json!({"choices":[{"message":{"content":"A recommendation"}}]}))
@@ -231,6 +231,62 @@ async fn configured_services_call_only_the_configured_operations() {
             .body(Body::from(r#"{"prompt":" Film request ","lang":"en"}"#))
             .unwrap()
     };
+    assert_eq!(
+        app.clone().oneshot(post_prompt()).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    async fn ai_status(app: Router) -> Value {
+        let response = app
+            .oneshot(
+                Request::get("/api/discovery/providers?expectedUser=viewer")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        body["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|status| status["id"] == "ai")
+            .unwrap()
+            .clone()
+    }
+    assert_eq!(ai_status(app.clone()).await["available"], false);
+    use sea_orm::{ActiveModelTrait, Set};
+    crate::storage::entities::viewer::ActiveModel {
+        username: Set("viewer".into()),
+        hash: Set("test-hash".into()),
+        admin: Set(false),
+        banned: Set(false),
+        created: Set(0),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    crate::storage::put(
+        &state.db,
+        "viewer",
+        crate::plugins::preferences::OPT_IN,
+        &crate::plugins::preferences::key(AI_PLUGIN_ID),
+        json!(AI_PLUGIN_ID),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ai_status(app.clone()).await["available"], true);
+    let wrong_account = Request::post("/api/ai-recommend?expectedUser=someone-else")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"prompt":"should never reach the provider"}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(wrong_account).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
     for (req, expected) in [
         (post_prompt(), json!({"text":"A recommendation"})),
         (

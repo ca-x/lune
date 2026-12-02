@@ -13,33 +13,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-fn is_filtered(item: &Value) -> bool {
-    const WORDS: &[&str] = &[
-        "伦理",
-        "倫理",
-        "福利",
-        "里番动漫",
-        "门事件",
-        "萝莉少女",
-        "制服诱惑",
-        "国产传媒",
-        "cosplay",
-        "黑丝诱惑",
-        "无码",
-        "有码",
-        "SWAG",
-        "网红主播",
-        "色情片",
-        "同性片",
-        "写真热舞",
-        "理论片",
-        "港台三级",
-        "电影解说",
-    ];
-    item["type_name"]
-        .as_str()
-        .is_some_and(|name| WORDS.iter().any(|word| name.contains(word)))
-}
 async fn from_site(
     state: &AppState,
     site: &Source,
@@ -90,7 +63,7 @@ async fn from_site(
     }
     let mut seen = HashSet::new();
     rows.retain(|row| {
-        (include_filtered || !is_filtered(row))
+        (include_filtered || !cms::adult_item(row))
             && seen.insert(row["id"].as_str().unwrap_or_default().to_owned())
     });
     Ok(rows)
@@ -112,7 +85,7 @@ pub(super) async fn search(
             &terms,
             cfg.ttl,
             cfg.pages,
-            cfg.include_filtered,
+            cfg.include_adult_categories(site),
         )
         .await?;
         return Ok(Json(
@@ -130,7 +103,7 @@ pub(super) async fn search(
                 &terms,
                 cfg.ttl,
                 cfg.pages,
-                cfg.include_filtered,
+                cfg.include_adult_categories(site),
             );
             async move { (i, task.await) }
         })
@@ -179,7 +152,7 @@ pub(super) async fn one(
         &cms::variants(q),
         cfg.ttl,
         cfg.pages,
-        cfg.include_filtered,
+        cfg.include_adult_categories(site),
     )
     .await?;
     rows.retain(|v| v["title"] == q);
@@ -218,7 +191,7 @@ pub(super) async fn progressive(
         let mut completed = 0;
         let mut count = 0;
         let requests = cfg.sites.iter().map(|site| {
-            let response = from_site(&state, site, &terms, cfg.ttl, cfg.pages, cfg.include_filtered);
+            let response = from_site(&state, site, &terms, cfg.ttl, cfg.pages, cfg.include_adult_categories(site));
             async move { (site, response.await) }
         }).collect::<Vec<_>>();
         let mut tasks = stream::iter(requests).buffer_unordered(8);
@@ -266,7 +239,7 @@ pub(super) async fn suggestions(
     let mut suggestions = Vec::new();
     for row in rows
         .iter()
-        .filter(|r| cfg.include_filtered || !is_filtered(r))
+        .filter(|r| cfg.include_adult_categories(site) || !cms::adult_item(r))
     {
         for text in row["title"]
             .as_str()

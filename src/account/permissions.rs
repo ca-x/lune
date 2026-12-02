@@ -101,8 +101,16 @@ pub(super) async fn update(
             let p = record(&mut cfg, &name)?;
             if action == "updateUserApis" {
                 p["enabledApis"] = json!(optional_names(&opts["enabledApis"])?);
-                if let Some(adult) = opts["showAdultContent"].as_bool() {
-                    p["showAdultContent"] = adult.into();
+                if let Some(adult) = opts.get("showAdultContent") {
+                    if adult.is_null() {
+                        if let Some(fields) = p.as_object_mut() {
+                            fields.remove("showAdultContent");
+                        }
+                    } else if let Some(adult) = adult.as_bool() {
+                        p["showAdultContent"] = adult.into();
+                    } else {
+                        return Err(Error::bad("Invalid adult content setting"));
+                    }
                 }
             } else {
                 p["tags"] = json!(optional_names(&opts["userGroups"])?);
@@ -120,7 +128,14 @@ fn edit_group(cfg: &mut Value, opts: &Value) -> Result<(), Error> {
         .ok_or_else(|| Error::bad("无效用户组名称"))?;
     let tags = array(cfg, "Tags")?;
     let existing = tags.iter().position(|g| g["name"] == name);
-    let data = json!({"name":name,"enabledApis":optional_names(&opts["enabledApis"])?,"showAdultContent":opts["showAdultContent"].as_bool().unwrap_or(false)});
+    let mut data = json!({"name":name,"enabledApis":optional_names(&opts["enabledApis"])?});
+    match opts.get("showAdultContent") {
+        Some(Value::Null) => (),
+        Some(value) if value.is_boolean() => data["showAdultContent"] = value.clone(),
+        None => data["showAdultContent"] = false.into(),
+        _ => return Err(Error::bad("Invalid adult content setting")),
+    }
+
     match (opts["groupAction"].as_str(), existing) {
         (Some("add"), None) => tags.push(data),
         (Some("edit"), Some(i)) => tags[i] = data,

@@ -1,12 +1,16 @@
 [package]
 name = "lune"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2024"
 rust-version = "1.95"
 description = "Self-hosted video library with an embedded React client"
 license = "Apache-2.0"
 
 [dependencies]
+aimux-core = "=0.7.0"
+aimux-provider-utils = { version = "=0.7.0", default-features = false }
+aimux-providers = { version = "=0.7.0", default-features = false }
+async-trait = "0.1"
 aes = "0.8"
 anyhow = "1"
 base64 = "0.22"

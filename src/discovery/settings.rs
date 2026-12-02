@@ -1,12 +1,15 @@
 use crate::account::User;
-use axum::{Extension, Json, extract::State};
+use axum::{
+    Extension, Json,
+    extract::{Query, State},
+};
 use serde::Serialize;
 use serde_json::Value;
 use url::Url;
 
 use super::{AppState, Error, Result, web_url};
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Provider {
     Youtube,
@@ -56,6 +59,7 @@ pub(super) struct DramaSource {
     pub key: String,
     pub name: String,
     pub url: Url,
+    pub include_adult_categories: bool,
 }
 
 pub(super) async fn drama_sources(
@@ -63,6 +67,8 @@ pub(super) async fn drama_sources(
     config: &Value,
     username: &str,
 ) -> Result<Vec<DramaSource>> {
+    let allow_mixed = crate::catalog::mixed_adult_categories(config)
+        && crate::catalog::SourceAccess::new(config, username).permits_adult();
     Ok(crate::catalog::cms_for_user(state, config, username)
         .await?
         .into_iter()
@@ -70,6 +76,7 @@ pub(super) async fn drama_sources(
         .filter_map(|s| {
             Some(DramaSource {
                 url: web_url(&s.address)?,
+                include_adult_categories: s.adult || allow_mixed,
                 key: s.key,
                 name: s.name,
             })
@@ -162,20 +169,21 @@ impl Providers {
 pub(super) async fn providers(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Query(viewer): Query<crate::plugins::ViewerCheck>,
 ) -> Result<Json<Providers>> {
+    viewer.verify(&user)?;
     let config = state.config().await?;
     let has_drama = !drama_sources(&state, &config, &user.username)
         .await?
         .is_empty();
     let mut providers = Providers::from_config(&config, has_drama);
-    if !crate::plugins::enabled(&state, &user.username, "douban-catalog").await?
-        && let Some(douban) = providers
-            .providers
-            .iter_mut()
-            .find(|p| matches!(p.id, Douban))
-    {
-        douban.available = false;
-        douban.reason = Some("disabled");
+    for (provider, plugin) in [(Douban, "douban-catalog"), (Ai, super::AI_PLUGIN_ID)] {
+        if !crate::plugins::enabled(&state, &user.username, plugin).await?
+            && let Some(status) = providers.providers.iter_mut().find(|p| p.id == provider)
+        {
+            status.available = false;
+            status.reason = Some("disabled");
+        }
     }
     Ok(Json(providers))
 }

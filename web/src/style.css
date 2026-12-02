@@ -1375,39 +1375,19 @@ html:lang(en) .brand {
   font-weight: 690;
   font-size: 0.88rem;
 }
-.spotlight-controls {
+.spotlight:has(.media-steps) .spotlight-copy {
+  padding-inline-start: max(3.75rem, 4vw);
+}
+.spotlight-count {
   position: absolute;
-  right: 22px;
-  bottom: 20px;
-  display: flex;
-  align-items: center;
-  padding: 2px;
+  inset-inline-end: 1rem;
+  inset-block-end: 1rem;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid rgb(255 255 255 / 35%);
   border-radius: 100px;
-  background: #171819d9;
+  background: rgb(17 21 27 / 88%);
   color: white;
-  border: 1px solid #ffffff36;
-}
-.spotlight-controls button,
-.shelf-step {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 100%;
-}
-.spotlight-controls button:hover {
-  background: #ffffff24;
-}
-.spotlight-controls > span {
-  min-width: 33px;
-  text-align: center;
-  font-size: 0.75rem;
-  font-weight: 640;
-}
-.spotlight-controls b {
-  padding-inline: 2px;
-  color: #c1c0bf;
-  font-weight: 400;
+  font-size: 0.8rem;
 }
 .spotlight a:focus-visible,
 .spotlight button:focus-visible {
@@ -1477,18 +1457,6 @@ html:lang(en) .brand {
   gap: 12px;
   margin-top: 32px;
   color: var(--muted);
-}
-.shelf-tools {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-.shelf-step {
-  background: var(--soft);
-  color: var(--text);
-}
-.shelf-tools .text-action {
-  margin-inline-start: 8px;
 }
 .poster-placeholder {
   display: grid;
@@ -1609,18 +1577,7 @@ html:lang(en) .brand {
     margin-top: 14px;
     padding-inline: 17px;
   }
-  .spotlight-controls {
-    right: 14px;
-    bottom: 19px;
-  }
-  .spotlight-controls button {
-    width: 36px;
-    height: 36px;
-  }
-  .spotlight-controls > span {
-    font-size: 0.69rem;
-    min-width: 28px;
-  }
+
   .search-intro .search-box {
     height: 48px;
   }

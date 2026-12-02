@@ -202,6 +202,12 @@ async fn save(
             "Configuration changed since it was opened".into(),
         ));
     }
+    if value["tvbox"] != current["tvbox"] {
+        crate::integrations::validate_tvbox(&tx, &value).await?;
+    }
+    if value["AIRecommendConfig"] != current["AIRecommendConfig"] {
+        crate::discovery::validate_ai_settings(&value, &current)?;
+    }
     crate::integrations::restore_emby_keys(&mut value, &current)?;
     storage::save_config(&tx, &value).await?;
     tx.commit().await?;

@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type PointerEvent,
   type ReactNode,
 } from "react";
 import { usePluginEnabled, usePlugins } from "./plugins";
@@ -262,6 +263,17 @@ function Shell({
   }, [user.username]);
   const nas = usePluginEnabled("nas-library");
   useRememberLoginArtwork(usePluginEnabled("bing-wallpaper"));
+  const navGlint = useRef<HTMLSpanElement>(null);
+  function glide(event: PointerEvent<HTMLElement>) {
+    const glint = navGlint.current;
+    if (!glint || event.pointerType !== "mouse" ||
+        !matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)").matches)
+      return;
+    const link = (event.target as Element).closest<HTMLAnchorElement>("a");
+    if (!link || link.contains(event.relatedTarget as Node | null)) return;
+    glint.style.transform = `translateX(${link.offsetLeft + link.offsetWidth / 2}px) translateX(-50%)`;
+    glint.dataset.visible = "true";
+  }
   const tabs = [
     ["/", t("片库", "Library"), LibraryBig],
     ...(nas ? [["/nas", "NAS", HardDrive] as const] : []),
@@ -299,7 +311,10 @@ function Shell({
           <nav
             className="primary-nav"
             aria-label={t("主导航", "Main navigation")}
+            onPointerOver={glide}
+            onPointerLeave={() => navGlint.current?.removeAttribute("data-visible")}
           >
+            <span ref={navGlint} className="primary-nav-glint" aria-hidden="true" />
             {tabs.map(([url, label, Icon]) => (
               <NavLink key={url} to={url} end>
                 <Icon size={17} />

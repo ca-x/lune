@@ -64,6 +64,7 @@ import { useEnabledSourceKeys, usePluginEnabled, usePluginSources } from "./plug
 import { useSourceSearch } from "./useSourceSearch";
 import { useText } from "./preferences";
 import IdentityDialog from "./IdentityDialog";
+import MediaSteps from "./MediaSteps";
 import { useShelfScroll } from "./useShelfScroll";
 
 type Category = { type_id: string | number; type_name: string };
@@ -131,26 +132,15 @@ function Spotlight({ films }: { films: (Film | TitleGroup)[] }) {
         </Link>
       </div>
       {films.length > 1 && (
-        <div className="spotlight-controls">
-          <button
-            type="button"
-            onClick={() => step(-1)}
-            aria-label={t("上一部焦点影片", "Previous featured title")}
-          >
-            <ChevronLeft size={18} />
-          </button>
-          <span aria-live="polite" aria-atomic="true">
-            {active + 1} <b>/</b> {films.length}
+        <>
+          <MediaSteps onImage label={t("切换焦点影片", "Browse featured titles")}
+            labels={[t("上一部焦点影片", "Previous featured title"), t("下一部焦点影片", "Next featured title")]}
+            previous next move={step} />
+          <span className="spotlight-count" aria-live="polite" aria-atomic="true">
+            {active + 1} / {films.length}
             <span className="sr-only"> · {film.title}</span>
           </span>
-          <button
-            type="button"
-            onClick={() => step(1)}
-            aria-label={t("下一部焦点影片", "Next featured title")}
-          >
-            <ChevronRight size={18} />
-          </button>
-        </div>
+        </>
       )}
     </section>
   );
@@ -168,33 +158,14 @@ function ContinueShelf({ records }: { records?: Collection }) {
     >
       <header className="section-head">
         <h2 id="continue-heading">{t("继续观看", "Continue watching")}</h2>
-        <div className="shelf-tools">
-          {(edges.left || edges.right) && (
-            <>
-              <button
-                className="shelf-step"
-                type="button"
-                disabled={!edges.left}
-                onClick={() => move(-1)}
-                aria-label={t("向前浏览", "Scroll back")}
-              >
-                <ChevronLeft size={18} />
-              </button>
-              <button
-                className="shelf-step"
-                type="button"
-                disabled={!edges.right}
-                onClick={() => move(1)}
-                aria-label={t("向后浏览", "Scroll forward")}
-              >
-                <ChevronRight size={18} />
-              </button>
-            </>
-          )}
-          <More to="/history">{t("全部", "View all")}</More>
-        </div>
+        <More to="/history">{t("全部", "View all")}</More>
       </header>
-      <div className="continue-grid" ref={rail}>
+      <div className="media-shelf">
+        {(edges.left || edges.right) && (
+          <MediaSteps controls="continue-rail" label={t("继续观看", "Continue watching")}
+            previous={edges.left} next={edges.right} move={move} />
+        )}
+        <div className="continue-grid" id="continue-rail" ref={rail}>
         {films.map((f) => {
           const record = records?.[`${f.source}+${f.id}`],
             remaining = record?.total_time
@@ -232,6 +203,7 @@ function ContinueShelf({ records }: { records?: Collection }) {
             </Link>
           );
         })}
+        </div>
       </div>
     </section>
   );

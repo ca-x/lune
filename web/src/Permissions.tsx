@@ -212,7 +212,6 @@ function RuleFields({
   saved,
   adult,
   setAdult,
-  inherited,
   group,
 }: {
   sources: Option[];
@@ -221,7 +220,6 @@ function RuleFields({
   setKeys: (v: string[]) => void;
   adult: Adult;
   setAdult: (v: Adult) => void;
-  inherited: boolean;
   group?: boolean;
 }) {
   const t = useText();
@@ -251,25 +249,16 @@ function RuleFields({
           value={adult}
           onChange={(e) => setAdult(e.target.value as Adult)}
         >
-          {inherited && (
-            <option value="inherit">
+          <option value="inherit">
               {group
                 ? t("继承站点设置", "Use site setting")
                 : t("继承用户组或站点设置", "Use group or site setting")}
-            </option>
-          )}
+          </option>
           <option value="hide">{t("隐藏", "Hide")}</option>
           <option value="allow">{t("允许", "Allow")}</option>
         </select>
       </label>
-      {!group && inherited && adult !== "inherit" && (
-        <small>
-          {t(
-            "保存后，此账号的成人内容设置将覆盖继承值。恢复继承需由站长编辑站点配置。",
-            "Saving sets a personal override. Restoring inheritance requires an owner to edit site configuration.",
-          )}
-        </small>
-      )}
+
     </>
   );
 }
@@ -304,7 +293,7 @@ function MemberRules({
               targetUsername: user.username,
               enabledApis: keys,
               ...(adult !== adultValue(user)
-                ? { showAdultContent: adult === "allow" }
+                ? { showAdultContent: adult === "inherit" ? null : adult === "allow" }
                 : {}),
             });
           },
@@ -319,7 +308,6 @@ function MemberRules({
         saved={user.enabledApis}
         adult={adult}
         setAdult={setAdult}
-        inherited={user.showAdultContent == null}
       />
       <Button type="submit" className="secondary" disabled={!dirty}>
         {t("保存来源与内容", "Save source and content rules")}
@@ -603,7 +591,7 @@ function GroupEditor({
       !id ||
       duplicate ||
       tooLong ||
-      (!remove && (!dirty || extended || adult === "inherit"))
+      (!remove && (!dirty || extended))
     )
       return;
     const ok = await save(
@@ -640,7 +628,7 @@ function GroupEditor({
           groupName: id,
           ...(!remove && {
             enabledApis: keys,
-            showAdultContent: adult === "allow",
+            showAdultContent: adult === "inherit" ? null : adult === "allow",
           }),
         });
       },
@@ -697,22 +685,13 @@ function GroupEditor({
             saved={group?.enabledApis}
             adult={adult}
             setAdult={setAdult}
-            inherited={group != null && group.showAdultContent == null}
             group
           />
-          {adult === "inherit" && (
-            <small>
-              {t(
-                "此组目前继承站点设置。保存用户组需明确选择允许或隐藏成人内容。",
-                "This group inherits the site setting. To save it here, choose Allow or Hide for adult content.",
-              )}
-            </small>
-          )}
           <Button
             className="secondary"
             type="submit"
             disabled={
-              !id || duplicate || tooLong || !dirty || adult === "inherit"
+              !id || duplicate || tooLong || !dirty
             }
           >
             {group

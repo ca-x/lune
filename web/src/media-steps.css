@@ -1,0 +1,53 @@
+.media-steps {
+  position: absolute;
+  z-index: 3;
+  inset-inline: var(--media-step-inset, 0.45rem);
+  inset-block-start: var(--media-step-center, 50%);
+  transform: translateY(-50%);
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.media-steps button {
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  border: 1px solid var(--media-step-line, var(--line));
+  border-radius: 50%;
+  background: var(--media-step-fill, var(--panel));
+  color: var(--media-step-text, var(--text));
+  box-shadow: 0 3px 12px rgb(0 0 0 / 20%);
+  pointer-events: auto;
+}
+.media-steps[data-on-image] {
+  --media-step-line: rgb(255 255 255 / 46%);
+  --media-step-fill: rgb(17 21 27 / 88%);
+  --media-step-text: white;
+  --media-step-hover: #373d44;
+  --media-step-focus: white;
+}
+.media-steps button[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: default;
+}
+.media-steps button:focus-visible {
+  outline: 2px solid var(--media-step-focus, var(--focus));
+  outline-offset: 2px;
+  opacity: 1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .media-steps button:not([aria-disabled='true']):hover {
+    background: var(--media-step-hover, var(--soft));
+  }
+}
+@media (prefers-reduced-transparency: no-preference) {
+  .media-steps[data-on-image] button { backdrop-filter: blur(10px); }
+}
+@media (forced-colors: active) {
+  .media-steps button { border-color: ButtonText; color: ButtonText; }
+  .media-steps button[aria-disabled='true'] { color: GrayText; opacity: 1; }
+  .media-steps button:focus-visible { outline-color: Highlight; }
+}
+.media-shelf { position: relative; min-inline-size: 0; }

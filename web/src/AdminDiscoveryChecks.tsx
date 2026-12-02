@@ -4,11 +4,11 @@ import { useText } from "./preferences";
 import { Button } from "./ui";
 
 const providers = {
-  youtube: ["YouTube Data API", "YouTubeConfig.apiKey"],
-  tmdb: ["TMDB", "SiteConfig.TMDBApiKey"],
-  ai: ["OpenAI", "AIRecommendConfig.apiUrl · apiKey · model"],
-  pansou: ["PanSou", "NetDiskConfig.pansouUrl"],
-  douban: ["Douban", "DoubanConfig.cookies"],
+  youtube: "YouTube Data API",
+  tmdb: "TMDB",
+  ai: "OpenAI",
+  pansou: "PanSou",
+  douban: "Douban",
 } as const;
 type Provider = keyof typeof providers;
 type Result =
@@ -57,8 +57,8 @@ export default function AdminDiscoveryChecks({ draft }: { draft: string }) {
     if (!body) {
       setError(
         t(
-          "请在高级配置文件中填写所列字段，再测试草稿。",
-          "Enter the listed fields in Advanced configuration, then test the draft.",
+          "请填写该服务的地址或凭据后再测试。",
+          "Enter the address or credentials for this service before testing.",
         ),
       );
       return;
@@ -153,17 +153,16 @@ export default function AdminDiscoveryChecks({ draft }: { draft: string }) {
                 ? t("OpenAI 兼容服务", "OpenAI-compatible service")
                 : id === "douban"
                   ? t("豆瓣", "Douban")
-                  : providers[id][0]}
+                  : providers[id]}
             </option>
           ))}
         </select>
       </label>
       <p>
         {t(
-          "测试高级配置中的当前草稿。",
-          "Test the current draft in Advanced configuration.",
-        )}{" "}
-        <code>{providers[provider][1]}</code>
+          "测试当前表单中的服务设置。",
+          "Test the service settings in the form.",
+        )}
       </p>
       {provider === "ai" && (
         <p>

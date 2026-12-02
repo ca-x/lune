@@ -150,6 +150,11 @@ def browser_test(app, server, browser, reader):
     back = series.get_by_role('button', name='向前浏览')
     forward = series.get_by_role('button', name='向后浏览')
     expect(back).to_be_disabled()
+    poster = rail.locator('.poster').first.bounding_box()
+    left_arrow, right_arrow = back.bounding_box(), forward.bounding_box()
+    assert left_arrow['x'] < right_arrow['x']
+    assert abs(left_arrow['y'] + left_arrow['height'] / 2 - poster['y'] - poster['height'] / 2) <= 2
+    assert abs(right_arrow['y'] - left_arrow['y']) <= 1
     forward.press('Enter')
     expect(back).to_be_enabled()
     assert rail.evaluate('el => el.scrollLeft') > 0

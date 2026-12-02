@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api, clearAuthenticatedSession, client, message, type Session } from "./api";
 import {
   ProfileAvatar,
@@ -11,6 +11,9 @@ import { useText } from "./preferences";
 import { Button, Problem, TextInput, Waiting } from "./ui";
 import "./account-settings.css";
 import OidcBindings from "./OidcBindings";
+import SettingsTabs from "./SettingsTabs";
+import { TabPanel } from "react-aria-components";
+import { KeyRound, Link2, UserRound } from "lucide-react";
 
 // Draw the bundled choices locally. Presets and uploaded files use the same authenticated PNG/JPEG path.
 function drawPreset(index: number) {
@@ -79,7 +82,7 @@ function IdentityFields({
   function upload(file: Blob) {
     if (file.size > 1024 * 1024) {
       setStatus("");
-      setError(new Error("头像文件最多 1 MiB"));
+      setError(new Error(t("头像文件最多 1 MiB。", "Avatar files must be 1 MiB or smaller.")));
       return;
     }
     return save(
@@ -234,7 +237,7 @@ function PasswordFields({
     const form = e.currentTarget,
       data = new FormData(form);
     if (data.get("newPassword") !== data.get("confirmPassword")) {
-      setError(new Error("两次输入的密码不一致"));
+      setError(new Error(t("两次输入的密码不一致。", "The passwords do not match.")));
       return;
     }
     setBusy(true);
@@ -261,7 +264,7 @@ function PasswordFields({
       className="track-panel account-fields"
       aria-labelledby="credential-heading"
     >
-      <h2 id="credential-heading">
+      <h2 id="credential-heading" tabIndex={-1}>
         {profile.canSetPassword
           ? t("设置登录密码", "Set sign-in password")
           : t("修改密码", "Change password")}
@@ -346,7 +349,21 @@ function PasswordFields({
   );
 }
 export default function AccountSettings({ user }: { user: Session }) {
+  const t = useText();
   const profile = useProfile(user);
+  const [section, select] = useState(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.has("oidc") || params.get("account") === "sign-in") return "sign-in";
+    if (params.get("account") === "password") return "password";
+    return "profile";
+  });
+  const [focusPassword, setFocusPassword] = useState(false);
+  useEffect(() => {
+    if (section === "password" && focusPassword) {
+      document.getElementById("credential-heading")?.focus();
+      setFocusPassword(false);
+    }
+  }, [focusPassword, section]);
   if (profile.isPending) return <Waiting />;
   if (!profile.data)
     return (
@@ -355,14 +372,33 @@ export default function AccountSettings({ user }: { user: Session }) {
       </Problem>
     );
   return (
-    <div className="account-settings">
-      <OidcBindings
-        accountKey={profile.data.accountKey}
-        owner={user.role === "owner"}
-        needsPassword={profile.data.canSetPassword || profile.data.reconnectProvider}
-      />
-      <IdentityFields user={user} profile={profile.data} />
-      <PasswordFields user={user} profile={profile.data} />
-    </div>
+    <SettingsTabs
+      label={t("账号设置分区", "Account settings sections")}
+      items={[
+        { id: "profile", label: t("资料与头像", "Profile & avatar"), icon: UserRound },
+        { id: "password", label: t("登录密码", "Password"), icon: KeyRound },
+        { id: "sign-in", label: t("外部登录", "Linked sign-ins"), icon: Link2 },
+      ]}
+      selectedKey={section}
+      onSelectionChange={(key) => select(String(key))}
+    >
+      <TabPanel id="profile" className="account-panel" shouldForceMount>
+        <IdentityFields user={user} profile={profile.data} />
+      </TabPanel>
+      <TabPanel id="password" className="account-panel">
+        <PasswordFields user={user} profile={profile.data} />
+      </TabPanel>
+      <TabPanel id="sign-in" className="account-panel">
+        <OidcBindings
+          accountKey={profile.data.accountKey}
+          owner={user.role === "owner"}
+          needsPassword={profile.data.canSetPassword || profile.data.reconnectProvider}
+          goToPassword={() => {
+            select("password");
+            setFocusPassword(true);
+          }}
+        />
+      </TabPanel>
+    </SettingsTabs>
   );
 }

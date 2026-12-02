@@ -140,8 +140,8 @@ export function LiveSourceSetup({
       {!config ? (
         <Problem>
           {t(
-            "请先修正配置文件中的 JSON。",
-            "Fix the JSON in the configuration file first.",
+            "暂时无法读取站点配置。",
+            "Site configuration is unavailable.",
           )}
         </Problem>
       ) : (

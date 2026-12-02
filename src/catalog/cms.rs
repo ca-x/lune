@@ -127,6 +127,12 @@ fn poster_url(value: &str, base: &Url) -> Option<String> {
     (matches!(url.scheme(), "http" | "https") && url.has_host() && !url.authority().contains('@'))
         .then(|| url.into())
 }
+pub(super) fn adult_item(item: &Value) -> bool {
+    item["type_name"]
+        .as_str()
+        .is_some_and(super::adult_category)
+}
+
 fn basic(site: &Source, item: &Value) -> Option<Value> {
     let id = text(item, &["vod_id", "id"]);
     let title = text(item, &["vod_name", "title"]);
@@ -269,7 +275,13 @@ pub(super) async fn category_list(
 ) -> Result<Json<Value>> {
     let site = cfg.site(field(&query, "source")?)?;
     let body = payload(&state, site, cfg.ttl, &[("ac", "list")]).await?;
-    Ok(Json(json!({"categories":categories(&body)})))
+    let mut categories = categories(&body);
+    if !cfg.include_adult_categories(site)
+        && let Some(entries) = categories.as_array_mut()
+    {
+        entries.retain(|entry| !adult_item(entry));
+    }
+    Ok(Json(json!({"categories":categories})))
 }
 async fn browse(
     state: AppState,
@@ -293,6 +305,7 @@ async fn browse(
     let data = payload(&state, site, cfg.ttl, &params).await?;
     let results: Vec<_> = items(&data)
         .iter()
+        .filter(|item| cfg.include_adult_categories(site) || !adult_item(item))
         .filter_map(|item| Some((basic(site, item)?, item)))
         .enumerate()
         .map(|(i, (mut row, item))| {
@@ -403,9 +416,15 @@ pub(super) async fn detail(
         && let Ok((rows, _)) = page(&state, site, cfg.ttl, title.trim(), 1).await
         && let Some(row) = rows.into_iter().find(|v| v["id"] == id)
     {
+        if !cfg.include_adult_categories(site) && adult_item(&row) {
+            return Err(Failure(StatusCode::NOT_FOUND, "未找到匹配的视频源"));
+        }
         return Ok(Json(state.catalog.relay.vod(&cfg, site, row)));
     }
     let row = lookup_detail(&state, site, cfg.ttl, id).await?;
+    if !cfg.include_adult_categories(site) && adult_item(&row) {
+        return Err(Failure(StatusCode::NOT_FOUND, "未找到匹配的视频源"));
+    }
     Ok(Json(state.catalog.relay.vod(&cfg, site, row)))
 }
 pub(super) fn validate_id(id: &str) -> Result<()> {

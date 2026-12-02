@@ -151,3 +151,6 @@
     outline-color: Highlight;
   }
 }
+
+.plugin-description { margin: 0.2rem 0 0.6rem; color: var(--muted); }
+.plugin-description a { color: var(--accent); text-decoration: underline; text-underline-offset: 0.18em; }

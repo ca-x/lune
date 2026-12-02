@@ -1,7 +1,8 @@
 import { useId, useRef, useState } from "react";
 import { Switch } from "react-aria-components";
+import { Link } from "react-router-dom";
 import { Clapperboard, Database, Image, SlidersHorizontal } from "lucide-react";
-import { message } from "./api";
+import { client, message, type Session } from "./api";
 import {
   setPluginEnabled,
   usePlugins,
@@ -39,6 +40,7 @@ const fixed: Record<string, readonly [string, string]> = {
   "nas-library": ["局域网媒体库", "NAS library"],
   "magnet-player": ["磁力播放", "Magnet player"],
   "watch-together": ["一起看", "Watch together"],
+  "ai-recommend": ["AI 观影推荐", "AI recommendations"],
   "resource-search": ["资源搜索", "Resource search"],
   "qbittorrent": ["qBittorrent 远程下载", "qBittorrent downloads"],
   "remote-backup": ["远程备份与恢复", "Remote backup and restore"],
@@ -49,6 +51,7 @@ const fixed: Record<string, readonly [string, string]> = {
 function PluginRow({ plugin, user }: { plugin: Plugin; user: string }) {
   const t = useText(),
     id = useId(),
+    owner = client.getQueryData<Session>(["/api/session"])?.role === "owner",
     busy = useRef(false);
   const [pending, setPending] = useState(false),
     [error, setError] = useState<unknown>(),
@@ -95,6 +98,12 @@ function PluginRow({ plugin, user }: { plugin: Plugin; user: string }) {
           <i />
         </span>
       </Switch>
+      {plugin.id === "ai-recommend" && (
+        <p className="plugin-description">
+          {t("站点配置 AI 服务后，观影推荐会出现在「发现」。", "AI picks appear in Discover when the site has configured its AI service.")}
+          {owner && <> <Link to="/admin?section=discovery">{t("配置 AI 服务", "Configure AI service")}</Link></>}
+        </p>
+      )}
       <span className="sr-only" role="status">
         {pending
           ? t("正在保存", "Saving change")

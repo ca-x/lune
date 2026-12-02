@@ -602,7 +602,7 @@ function Browser({
       setAiError(undefined);
       setAnswer(undefined);
       try {
-        const reply = await api<{ text: string }>('/api/ai-recommend', {
+        const reply = await api<{ text: string }>(query('/api/ai-recommend', { expectedUser: user }), {
           method: 'POST',
           body: JSON.stringify({ prompt: draft.q.trim(), lang }),
           signal: controller.signal,
@@ -894,14 +894,20 @@ export default function Discovery() {
   const t: Text = (zh, en) => (lang === 'zh' ? zh : en);
   const [params] = useSearchParams();
   const location = useLocation();
+  const { user, permissions } = usePlugins();
+  const aiEnabled = permissions?.enabled.has('ai-recommend') === true;
   const status = useQuery({
-    queryKey: ['/api/discovery/providers'],
-    queryFn: ({ signal }) => api<Status>('/api/discovery/providers', { signal }),
+    queryKey: ['/api/discovery/providers', user],
+    queryFn: ({ signal }) => api<Status>(query('/api/discovery/providers', { expectedUser: user }), { signal }),
     staleTime: 0,
     retry: false,
   });
   const visibleProviders = providerIds.filter(
-    (p) => p !== 'netdisk' || status.data?.providers.some((info) => info.id === p && info.available),
+    (p) => {
+      if (p === 'ai' && !aiEnabled) return false;
+      return (p !== 'netdisk' && p !== 'ai') ||
+        status.data?.providers.some((info) => info.id === p && info.available);
+    },
   );
   const id =
     visibleProviders.find((p) => p === params.get('provider')) ??
@@ -925,7 +931,7 @@ export default function Discovery() {
         <Problem retry={() => void status.refetch()}>{localizedError(status.error, t)}</Problem>
       ) : (
         <Browser
-          key={`${id}:${entry?.playerFrom ?? entry?.detail?.from ?? location.key}`}
+          key={`${user}:${id}:${entry?.playerFrom ?? entry?.detail?.from ?? location.key}`}
           id={id}
           entry={entry}
           status={status.data}

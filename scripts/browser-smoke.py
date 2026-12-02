@@ -7,7 +7,6 @@
 For the stdlib-only CI suite run scripts/smoke.py with the same binary.
 """
 
-import json
 import re
 import shutil
 import subprocess
@@ -258,12 +257,15 @@ def desktop(page, app, upstream):
     page.get_by_role('link', name='Administration').click()
     config = page.request.get(CONFIG).json()
     config.update(upstream.config())
-    page.get_by_text('Advanced configuration', exact=True).click()
-    page.get_by_label('Configuration file').fill(json.dumps(config))
+    check(page.request.put(CONFIG, data=config).ok, 'fixture configuration upload failed')
+    page.reload()
+    page.get_by_role('spinbutton', name='Search pages per source').fill('4')
     with page.expect_response(lambda r: urlsplit(r.url).path == CONFIG and r.request.method == 'PUT') as saved:
         page.get_by_role('button', name='Save configuration').click()
-    check(saved.value.ok, f'config editor PUT returned HTTP {saved.value.status}')
-    check(page.request.get(CONFIG).json() == config, 'persisted config differs from submitted editor contents')
+    check(saved.value.ok, f'site settings PUT returned HTTP {saved.value.status}')
+    config['SiteConfig']['SearchDownstreamMaxPage'] = 4
+    check(page.request.get(CONFIG).json() == config, 'site form must preserve other settings')
+    check(page.locator('#config-file').count() == 0, 'administration must use structured fields')
     nav.get_by_role('link', name='Library').click()
     sources = page.get_by_role('combobox', name='Video source')
     expect(sources).to_have_value('')
@@ -323,7 +325,7 @@ def desktop(page, app, upstream):
         const v = document.querySelector('video');
         return v && v.readyState >= 1 && Math.abs(v.currentTime - Math.floor(position)) < 1;
     }''', arg=position, timeout=10_000)
-    print('PASS  Desktop language/theme, config editor, progressive search, favorite and resume after restart', flush=True)
+    print('PASS  Desktop language/theme, structured site settings, progressive search, favorite and resume after restart', flush=True)
     keyboard(page)
 
 

@@ -6,12 +6,12 @@ use axum::{
     Json,
     extract::{Query, State},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 use url::Url;
 
-fn endpoint(base: &str, suffix: &str) -> Result<Url> {
+pub(super) fn endpoint(base: &str, suffix: &str) -> Result<Url> {
     let mut url = web_url(base).ok_or_else(Error::forbidden)?;
     let path = url.path().trim_end_matches('/');
     if !path.ends_with(suffix) {
@@ -87,68 +87,4 @@ pub(super) fn pansou_page(data: &Value, clouds: &[&str]) -> Result<Listing> {
         }
     }
     Ok(Listing { items, next: None })
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum Language {
-    #[default]
-    Zh,
-    En,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Prompt {
-    prompt: String,
-    #[serde(default)]
-    lang: Language,
-}
-#[derive(Serialize)]
-pub(super) struct Recommendation {
-    text: String,
-}
-pub(super) async fn recommend(
-    State(state): State<AppState>,
-    Json(params): Json<Prompt>,
-) -> Result<Json<Recommendation>> {
-    let cfg = Provider::Ai.config(&state).await?;
-    let ai = &cfg["AIRecommendConfig"];
-    let prompt = input(&params.prompt, 2000)?;
-    let system = match params.lang {
-        Language::Zh => {
-            "你是月白的观影推荐助手。用中文推荐符合观众要求的真实电影或电视剧，给出片名、年份及简短理由。"
-        }
-        Language::En => {
-            "You recommend films and TV shows for Lune viewers. Write in English. Give real titles, release years and brief reasons tailored to the viewer's request."
-        }
-    };
-    let model = string(ai, "model");
-    let mut body = json!({"model":model,"messages":[{"role":"system","content":system},{"role":"user","content":prompt}],"stream":false});
-    let max = ai["maxTokens"].as_u64().unwrap_or(1200).clamp(1, 8192);
-    if model.starts_with("gpt-5")
-        || ["o1", "o3", "o4"]
-            .iter()
-            .any(|prefix| model.starts_with(prefix))
-    {
-        body["max_completion_tokens"] = max.into();
-    } else {
-        body["max_tokens"] = max.into();
-        if let Some(t) = ai["temperature"].as_f64() {
-            body["temperature"] = t.clamp(0., 2.).into();
-        }
-    }
-    let request = crate::integrations::client()?
-        .post(endpoint(string(ai, "apiUrl"), "/chat/completions")?)
-        .bearer_auth(string(ai, "apiKey"))
-        .json(&body);
-    let data = json_with_timeout(request, Duration::from_secs(90)).await?;
-    let content = data
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(invalid_response)?;
-    Ok(Json(Recommendation {
-        text: content.to_owned(),
-    }))
 }

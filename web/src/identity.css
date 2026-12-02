@@ -489,3 +489,17 @@
     }
   }
 }
+
+.admin-service-form fieldset {
+  display: grid;
+  justify-items: start;
+  gap: 0.65rem;
+  max-inline-size: 36rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.admin-service-form fieldset > label:not(.check-label) { inline-size: 100%; }
+.admin-service-form legend { padding: 0; margin-block-end: 0.65rem; font-weight: 650; }
+.admin-service-form fieldset > small { color: var(--muted); }

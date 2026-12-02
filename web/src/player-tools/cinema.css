@@ -145,15 +145,46 @@
   background: var(--soft);
   color: var(--accent);
 }
-.cinema-toolbar[data-autohide="true"]
-  .cinema-toolbar-content:not(:focus-within) {
-  display: none;
+.cinema-playback { position: relative; }
+.cinema-tools-area[data-floating] {
+  position: absolute;
+  z-index: 3;
+  inset-inline: clamp(0.25rem, 2vw, 1rem);
+  inset-block-end: 3.25rem;
+  pointer-events: none;
 }
-@media (hover: hover) {
-  .cinema-toolbar[data-autohide="true"]:hover
-    .cinema-toolbar-content:not(:focus-within) {
-    display: block;
+.cinema-tools-area[data-floating] .cinema-toolbar {
+  opacity: 0;
+  border: 1px solid var(--line);
+  border-radius: 0.85rem;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 24%);
+}
+.cinema-tools-area[data-floating]:is([data-revealed], :has(:focus-visible)) .cinema-toolbar {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) and (pointer: fine) {
+  .cinema-tools-area[data-floating] { pointer-events: auto; }
+  .cinema-tools-area[data-floating]:hover .cinema-toolbar { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cinema-tools-area[data-floating] .cinema-toolbar {
+    transition: opacity 140ms var(--ease-out);
   }
+}
+.cinema-tools-reveal {
+  display: none;
+  position: absolute;
+  z-index: 4;
+  inset-block-start: 0.5rem;
+  inset-inline-end: 0.5rem;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  background: var(--panel);
+  color: var(--text);
+}
+@media (any-pointer: coarse), (hover: none) {
+  .cinema-tools-reveal { display: inline-grid; place-items: center; }
 }
 .cinema-fullscreen-error {
   grid-column: 1 / -1;
@@ -161,7 +192,7 @@
 }
 .cinema .cinema-stage:is([data-web-fullscreen], :fullscreen) {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
   border-radius: 0;
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
     env(safe-area-inset-bottom) env(safe-area-inset-left);
@@ -177,6 +208,11 @@ body:has(.cinema-stage[data-web-fullscreen]) {
 .cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-heading,
 .cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-toolbar {
   border-radius: 0;
+}
+.cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-playback {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-block-size: 0;
 }
 .watch-page .cinema-stage:is([data-web-fullscreen], :fullscreen) .media-block {
   min-block-size: 0;

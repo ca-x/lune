@@ -14,10 +14,11 @@ type Methods = {
   localSession: boolean;
 };
 const base = "/api/auth/oidc";
-export default function OidcBindings({ accountKey, owner, needsPassword }: {
+export default function OidcBindings({ accountKey, owner, needsPassword, goToPassword }: {
   accountKey: string;
   owner: boolean;
   needsPassword: boolean;
+  goToPassword: () => void;
 }) {
   const t = useText(),
     headers = { "X-Lune-Account": accountKey };
@@ -84,7 +85,7 @@ export default function OidcBindings({ accountKey, owner, needsPassword }: {
       clearAuthenticatedSession();
       window.location.assign(query("/login", {
         method: "local",
-        redirect: "/play-stats?section=account",
+        redirect: "/play-stats?section=account&account=sign-in",
       }));
     } catch {
       setStatus("signout-failed");
@@ -92,13 +93,6 @@ export default function OidcBindings({ accountKey, owner, needsPassword }: {
       setPending(false);
     }
   }
-  if (
-    !methods.isError &&
-    !methods.data?.bindings.length &&
-    !methods.data?.providers.length &&
-    !status
-  )
-    return null;
   return (
     <section
       className="track-panel account-fields oidc-accounts"
@@ -113,13 +107,13 @@ export default function OidcBindings({ accountKey, owner, needsPassword }: {
         </Problem>
       ) : owner ? (
         <p>{t(
-          "部署站长账号用于恢复站点，通过本地密码登录。普通账号和委派管理员可在这里关联或解绑外部登录账号。",
-          "The deployment owner signs in with a local password for site recovery. Members and delegated administrators can link or unlink sign-in accounts here.",
+          "部署站长账号使用本地密码，以便在外部登录服务不可用时恢复站点。",
+          "The deployment owner uses a local password so the site can be recovered if an external sign-in service is unavailable.",
         )}</p>
       ) : (
         methods.data && (
           <>
-            {!methods.data.bindings.length && (
+            {!methods.data.bindings.length && methods.data.providers.length > 0 && (
               <p>{t("尚未关联外部登录账号。", "No external sign-in accounts are linked.")}</p>
             )}
             {methods.data.bindings.map((b) => (
@@ -142,6 +136,8 @@ export default function OidcBindings({ accountKey, owner, needsPassword }: {
                 "站点需要先配置公开的 HTTPS 地址才能管理关联。",
                 "This site needs a public HTTPS address before you can manage linked accounts.",
               )}</p>
+            ) : !methods.data.providers.length && !methods.data.bindings.length ? (
+              <p>{t("站点尚未启用外部登录。", "External sign-in is not enabled for this site.")}</p>
             ) : methods.data.localSession ? (
               <div className="oidc-account-actions">
                 {methods.data.providers.map((p) => (
@@ -165,7 +161,7 @@ export default function OidcBindings({ accountKey, owner, needsPassword }: {
                   "Sign in again with your local password to manage linked accounts.",
                 )}</p>
                 {needsPassword ? (
-                  <a className="text-action" href="#credential-heading">{t("前往密码设置", "Go to password settings")}</a>
+                  <Button className="secondary" onPress={goToPassword}>{t("前往密码设置", "Go to password settings")}</Button>
                 ) : (
                   <Button className="secondary" disabled={pending} onPress={() => void signInLocally()}>
                     {t("退出并使用密码登录", "Sign out and sign in with a password")}

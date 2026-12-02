@@ -7,7 +7,9 @@ import {
   type FormEvent,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Tab, TabList, TabPanel, Tabs } from "react-aria-components";
+import { TabPanel } from "react-aria-components";
+import SettingsTabs from "./SettingsTabs";
+import { DiscoverySettings, TVBoxSettings } from "./AdminServiceSettings";
 import { useSearchParams } from "react-router-dom";
 import { SourcePreferences } from "./PlaybackSources";
 import { LiveSourceChecks, LiveSourceSetup } from "./LiveSources";
@@ -15,7 +17,7 @@ import Backup from "./Backup";
 import AdminEmby, { withEmbyTokens } from "./AdminEmby";
 import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
 import OidcDiagnostics from "./OidcDiagnostics";
-import { Check, Plus, Save, Trash2 } from "lucide-react";
+import { Activity, Archive, Check, Clapperboard, Compass, Plus, Radio, Save, Settings2, ShieldCheck, Trash2, TvMinimalPlay, UsersRound } from "lucide-react";
 import {
   ApiError,
   api,
@@ -216,20 +218,12 @@ function Subscription({
         />
         {t("保存后每天自动更新", "Refresh daily after saving")}
       </label>
-      {!current && (
-        <p>
-          {t(
-            "请先修正配置文件中的 JSON。",
-            "Fix the JSON in the configuration file first.",
-          )}
-        </p>
-      )}
       {error && <Problem>{error}</Problem>}
       {review && (
         <p role="status">
           {t(
-            "已合并到编辑器，请检查后保存。",
-            "Sources merged into the editor. Review the changes before saving.",
+            "已合并订阅片源。检查后保存配置。",
+            "Subscription sources merged. Review the changes before saving.",
           )}
         </p>
       )}
@@ -308,6 +302,20 @@ function SiteSettings({
           </label>
         </fieldset>
         <fieldset disabled={!current}>
+          <legend>{t("内容权限", "Content access")}</legend>
+          <label className="check-label">
+            <input type="checkbox" checked={site?.ShowAdultContent === true}
+              onChange={(e) => change("ShowAdultContent", e.target.checked)} />
+            {t("默认允许成人片源", "Allow adult sources by default")}
+          </label>
+          <small>{t("用户组和账号可覆盖站点默认。", "Group and account settings can override this default.")}</small>
+          <label className="check-label">
+            <input type="checkbox" checked={site?.DisableYellowFilter === true}
+              onChange={(e) => change("DisableYellowFilter", e.target.checked)} />
+            {t("向有权限的账号显示普通片源中的成人分类", "Show adult categories from general sources to permitted accounts")}
+          </label>
+        </fieldset>
+        <fieldset disabled={!current}>
           <legend>{t("网盘搜索", "Cloud drive search")}</legend>
           <label className="check-label">
             <input type="checkbox" checked={netdisk?.enabled === true} onChange={(event) => {
@@ -328,67 +336,91 @@ function SiteSettings({
     </section>
   );
 }
-function AddSource({
-  add,
-}: {
-  add: (key: string, values: Config) => void;
-}) {
-  const t = useText(),
-    [feedback, setFeedback] = useState(""),
-    [error, setError] = useState("");
+function SourceSetup({ config, edit }: { config?: Config; edit: (value: Config) => void }) {
+  const t = useText();
+  const [selected, select] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [error, setError] = useState("");
+  const stored = config?.SourceConfig;
+  const sources: Record<string, Config> = Array.isArray(stored)
+    ? Object.fromEntries(stored.filter((row) => typeof row?.key === "string").map((row) => [row.key, row]))
+    : (config?.api_site as Record<string, Config> | undefined) ?? {};
+  const source = Object.hasOwn(sources, selected) ? sources[selected] : undefined;
+  const value = (key: string) => typeof source?.[key] === "string" ? String(source[key]) : "";
+  function apply(sources: Record<string, Config>) {
+    if (!config) return;
+    const updated: Config = { ...config, api_site: sources };
+    delete updated.SourceConfig;
+    edit(updated);
+    setError("");
+    setFeedback(t("已更新草稿。保存配置后生效。", "Draft updated. Save the configuration to apply it."));
+  }
   return (
     <details>
-      <summary>
-        {t("添加单个影视源", "Add a video source")}
-      </summary>
-      <form
-        className="source-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const form = e.currentTarget,
-            values = new FormData(form);
-          setFeedback("");
+      <summary>{t("管理影视源", "Manage video sources")}</summary>
+      <label>
+        {t("影视源", "Video source")}
+        <select value={source ? selected : ""} onChange={(e) => {
+          select(e.target.value);
           setError("");
-          try {
-            const key = String(values.get("key")).trim(),
-              name = String(values.get("name")).trim(),
-              url = String(values.get("url")).trim();
-            if (!key || !name || !/^https?:\/\//i.test(url))
-              throw Error(
-                t(
-                  "请输入名称、标识和 HTTP(S) 地址",
-                  "Enter a name, key, and an HTTP(S) URL",
-                ),
-              );
-            add(key, { name, api: url });
-            setFeedback(
-              t(
-                "已加入配置草稿，保存后生效。",
-                "Added to the draft. Save the configuration to apply it.",
-              ),
-            );
-            form.reset();
-          } catch (err) {
-            setError(message(err));
-          }
-        }}
-      >
+          setFeedback("");
+        }}>
+          <option value="">{t("添加影视源", "Add a video source")}</option>
+          {Object.entries(sources).map(([key, row]) => (
+            <option key={key} value={key}>{String(row?.name || key)}{row?.is_adult === true ? " · 18+" : ""}</option>
+          ))}
+        </select>
+      </label>
+      <form className="source-form" key={selected} onSubmit={(e) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        const data = new FormData(form);
+        const key = selected || String(data.get("key")).trim();
+        const name = String(data.get("name")).trim();
+        const address = String(data.get("url")).trim();
+        if (!key || !name || !/^https?:\/\//i.test(address)) {
+          setError(t("请输入名称、标识和 HTTP(S) 地址。", "Enter a name, key, and an HTTP(S) URL."));
+          return;
+        }
+        if (!source && Object.hasOwn(sources, key)) {
+          setError(t("标识已存在。请选择这个影视源进行编辑。", "That key already exists. Select the source to edit it."));
+          return;
+        }
+        apply({ ...sources, [key]: { ...source, name, api: address, is_adult: data.has("adult"), disabled: data.has("disabled") } });
+        select(key);
+      }}>
         <label>
           {t("标识", "Source key")}
-          <TextInput name="key" required maxLength={128} pattern="[^+]+" />
+          <TextInput name="key" required maxLength={128} pattern="[^+]+" defaultValue={selected} readOnly={!!source} />
         </label>
         <label>
           {t("显示名称", "Display name")}
-          <TextInput name="name" required />
+          <TextInput name="name" required defaultValue={value("name") || selected} />
         </label>
         <label>
           {t("苹果 CMS 接口", "Apple CMS URL")}
-          <TextInput type="url" name="url" required />
+          <TextInput type="url" name="url" required defaultValue={value("api")} />
         </label>
-        <Button className="secondary" type="submit">
-          <Plus size={16} />
-          {t("添加到草稿", "Add to draft")}
-        </Button>
+        <label className="check-label">
+          <input type="checkbox" name="adult" defaultChecked={source?.is_adult === true} />
+          {t("标记为成人片源", "Mark as an adult source")}
+        </label>
+        <label className="check-label">
+          <input type="checkbox" name="disabled" defaultChecked={source?.disabled === true} />
+          {t("停用片源", "Disable source")}
+        </label>
+        <div className="inline-actions">
+          <Button className="secondary" type="submit" disabled={!config}>
+            <Plus size={16} aria-hidden />
+            {source ? t("更新草稿", "Update draft") : t("添加到草稿", "Add to draft")}
+          </Button>
+          {source && <Button className="secondary" type="button" onPress={() => {
+            const next = { ...sources };
+            delete next[selected];
+            apply(next);
+            select("");
+          }}>{t("从草稿移除", "Remove from draft")}</Button>}
+        </div>
       </form>
       {error && <Problem>{error}</Problem>}
       {feedback && <p role="status">{feedback}</p>}
@@ -869,18 +901,19 @@ export default function Admin() {
       setSaved(true);
       await client.invalidateQueries({
         predicate: (q) =>
-          typeof q.queryKey[0] === "string" &&
+          (q.queryKey[0] === "integrations" && q.queryKey[1] === "/api/tvbox/status") ||
+          (typeof q.queryKey[0] === "string" &&
           /^\/api\/(server-config|sources|source-browser|live|detail|plugins|discovery\/providers|netdisk)/.test(
             q.queryKey[0],
-          ),
+          )),
       });
     } catch (e) {
       if (e instanceof ApiError && e.status === 412) {
         setConflict(true);
         setError(
           t(
-            "站点配置已被更新。可先复制草稿，再载入最新版本。",
-            "The site configuration has changed. Copy your draft before loading the latest version.",
+            "站点配置已更新。请载入最新版本，再重新应用更改。",
+            "The site configuration has changed. Load the latest version, then apply your changes again.",
           ),
         );
       } else setError(message(e));
@@ -934,29 +967,35 @@ export default function Admin() {
       </div>
     </>
   );
+  const items = [
+    ...(owner ? [{ id: "config", label: t("站点配置", "Site settings"), icon: Settings2 }] : []),
+    { id: "users", label: t("用户", "Accounts"), icon: UsersRound },
+    { id: "access", label: t("权限", "Permissions"), icon: ShieldCheck },
+    { id: "sources", label: t("播放源", "Playback sources"), icon: Clapperboard },
+    { id: "live", label: t("直播源", "Live TV sources"), icon: Radio },
+    ...(owner ? [
+      { id: "tvbox", label: t("电视订阅", "TVBox subscription"), icon: TvMinimalPlay },
+      { id: "discovery", label: t("发现服务", "Discovery services"), icon: Compass },
+      { id: "backup", label: t("备份与恢复", "Backups"), icon: Archive },
+    ] : []),
+  ];
+  const section = items.find(({ id }) => id === params.get("section"))?.id ?? items[0].id;
   return (
     <div className="identity-admin">
       <header className="page-intro">
         <h1>{t("站点管理", "Administration")}</h1>
       </header>
-      <Tabs defaultSelectedKey={params.get("section") === "live" ? "live" : params.get("section") === "sources" ? "sources" : owner ? "config" : "users"}>
-        <TabList
-          className="admin-tabs"
-          aria-label={t("管理类别", "Administration sections")}
-        >
-          {owner && <Tab id="config">{t("站点配置", "Configuration")}</Tab>}
-          <Tab id="users">{t("用户", "Accounts")}</Tab>
-          <Tab id="access">{t("权限", "Permissions")}</Tab>
-          <Tab id="sources">{t("播放源", "Playback sources")}</Tab>
-          <Tab id="live">{t("直播源", "Live TV sources")}</Tab>
-          {owner && <Tab id="backup">{t("备份与恢复", "Backups")}</Tab>}
-        </TabList>
+      <SettingsTabs
+        key={params.get("section")}
+        label={t("管理类别", "Administration sections")}
+        defaultSelectedKey={section}
+        items={items}
+      >
         <TabPanel id="sources">
-          <Tabs defaultSelectedKey="source-config">
-            <TabList className="playback-source-tabs" aria-label={t("播放源分区", "Playback source sections")}>
-              <Tab id="source-config">{t("配置", "Configuration")}</Tab>
-              <Tab id="source-checks">{t("检查", "Checks")}</Tab>
-            </TabList>
+          <SettingsTabs compact label={t("播放源分区", "Playback source sections")} defaultSelectedKey="source-config" items={[
+            { id: "source-config", label: t("配置", "Configuration"), icon: Settings2 },
+            { id: "source-checks", label: t("检查", "Checks"), icon: Activity },
+          ]}>
             <TabPanel id="source-config" className="playback-source-config">
               <SourcePreferences />
               {owner && (
@@ -966,38 +1005,7 @@ export default function Admin() {
                   <section className="admin-section identity-config">
                     <section className="identity-block config-tools">
                       <h2>{t("站点播放源配置", "Site playback source setup")}</h2>
-                      <AddSource
-                        add={(key, entry) => {
-                          let current: Config;
-                          try {
-                            current = JSON.parse(draft);
-                          } catch {
-                            throw Error(
-                              t(
-                                "请先修正编辑器中的 JSON",
-                                "Fix the JSON in the editor first",
-                              ),
-                            );
-                          }
-                          const group = "api_site", legacy = "SourceConfig";
-                          const stored = current[legacy];
-                          const sources: Config = Array.isArray(stored)
-                            ? Object.fromEntries(
-                                stored.map((item) => [item.key, item]),
-                              )
-                            : ((current[group] as Config) ?? {});
-                          if (Object.hasOwn(sources, key))
-                            throw Error(
-                              t(
-                                "标识已存在，请使用新的标识或在配置文件中编辑。",
-                                "That key already exists. Use a new key or edit its configuration.",
-                              ),
-                            );
-                          current[group] = { ...sources, [key]: entry };
-                          delete current[legacy];
-                          editDraft(current);
-                        }}
-                      />
+                      <SourceSetup config={readDraft(draft)} edit={editDraft} />
                       <AdminEmby
                         config={readDraft(draft)}
                         edit={editDraft}
@@ -1015,14 +1023,13 @@ export default function Admin() {
                 <SourceDiagnostics />
               </Suspense>
             </TabPanel>
-          </Tabs>
+          </SettingsTabs>
         </TabPanel>
         <TabPanel id="live">
-          <Tabs defaultSelectedKey="live-config">
-            <TabList className="playback-source-tabs" aria-label={t("直播源分区", "Live TV source sections")}>
-              <Tab id="live-config">{t("配置", "Configuration")}</Tab>
-              <Tab id="live-checks">{t("检查", "Checks")}</Tab>
-            </TabList>
+          <SettingsTabs compact label={t("直播源分区", "Live TV source sections")} defaultSelectedKey="live-config" items={[
+            { id: "live-config", label: t("配置", "Configuration"), icon: Settings2 },
+            { id: "live-checks", label: t("检查", "Checks"), icon: Activity },
+          ]}>
             <TabPanel id="live-config" className="playback-source-config">
               <SourcePreferences kind="iptv" />
               {owner && (config.isPending ? <Waiting /> : config.isError ? (
@@ -1035,7 +1042,7 @@ export default function Admin() {
               ))}
             </TabPanel>
             <TabPanel id="live-checks"><LiveSourceChecks /></TabPanel>
-          </Tabs>
+          </SettingsTabs>
         </TabPanel>
         <TabPanel id="users">
           <Accounts />
@@ -1064,67 +1071,34 @@ export default function Admin() {
                 <section className="identity-block config-tools">
                   <h2>{t("连接检查", "Connection checks")}</h2>
                   <OidcDiagnostics draft={draft} />
-                  <AdminDiscoveryChecks draft={draft} />
                 </section>
-                <form onSubmit={save}>
-                  <details className="identity-advanced">
-                    <summary>
-                      {t("高级配置文件", "Advanced configuration")}
-                    </summary>
-                    <label htmlFor="config-file">
-                      {t("配置文件", "Configuration file")}
-                    </label>
-                    <p>
-                      {t(
-                        "在 api_site 中添加苹果 CMS 影视源，在 lives 中添加 M3U 直播订阅。保存后立即生效。",
-                        "Add Apple CMS sources in api_site and M3U subscriptions in lives. Changes take effect after saving.",
-                      )}
-                    </p>
-                    <details>
-                      <summary>
-                        {t("查看配置格式", "View configuration format")}
-                      </summary>
-                      <pre>
-                        {JSON.stringify(
-                          {
-                            cache_time: 7200,
-                            api_site: {
-                              cinema: {
-                                name: t("家庭片库", "Family library"),
-                                api: "https://media.example/api.php/provide/vod",
-                              },
-                            },
-                            lives: {
-                              tv: {
-                                name: t("家庭电视", "Family TV"),
-                                url: "https://media.example/live.m3u",
-                              },
-                            },
-                          },
-                          null,
-                          2,
-                        )}
-                      </pre>
-                    </details>
-                    <textarea
-                      id="config-file"
-                      rows={17}
-                      spellCheck={false}
-                      value={draft}
-                      onChange={(e) => {
-                        setChanged(true);
-                        setSaved(false);
-                        setDraft(e.target.value);
-                      }}
-                    />
-                  </details>
-                  {configFeedback}
-                </form>
+                <form onSubmit={save}>{configFeedback}</form>
               </section>
             )}
           </TabPanel>
         )}
-      </Tabs>
+        {owner && <TabPanel id="tvbox">
+          {config.isPending ? <Waiting /> : config.isError ? (
+            <Problem retry={config.refetch}>{message(config.error)}</Problem>
+          ) : (
+            <section className="admin-section identity-config">
+              <TVBoxSettings config={readDraft(draft)} edit={editDraft} />
+              <form onSubmit={save}>{configFeedback}</form>
+            </section>
+          )}
+        </TabPanel>}
+        {owner && <TabPanel id="discovery">
+          {config.isPending ? <Waiting /> : config.isError ? (
+            <Problem retry={config.refetch}>{message(config.error)}</Problem>
+          ) : (
+            <section className="admin-section identity-config">
+              <DiscoverySettings config={readDraft(draft)} edit={editDraft} />
+              <section className="identity-block config-tools"><AdminDiscoveryChecks draft={draft} /></section>
+              <form onSubmit={save}>{configFeedback}</form>
+            </section>
+          )}
+        </TabPanel>}
+      </SettingsTabs>
     </div>
   );
 }

@@ -15,6 +15,7 @@ export type Plugin = {
   id: string;
   kind: PluginKind;
   name?: string;
+  adult?: boolean;
   enabled: boolean;
 };
 type Catalog = { plugins: Plugin[] };
@@ -103,6 +104,8 @@ function applyChange(user: string, change: Change, local: boolean) {
     );
   const predicate = (q: { queryKey: QueryKey }) =>
     related(q.queryKey, change.id, user);
+  if (change.id === "ai-recommend")
+    void client.resetQueries({ queryKey: ["/api/discovery/providers", user] });
   if (["nas-library", "douban-catalog", "remote-backup", "qbittorrent", "resource-search", "magnet-player"].includes(change.id)) {
     void client.cancelQueries({ predicate }, { revert: false });
     client.removeQueries({ predicate });

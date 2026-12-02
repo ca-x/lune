@@ -74,8 +74,8 @@ pub(crate) fn plugin_entries(
     let iptv = runtime.service::<IptvProviders>()?.visible(config, &access);
     Ok(cms
         .iter()
-        .map(|s| Entry::cms(&s.key, &s.name))
-        .chain(iptv.iter().map(|s| Entry::iptv(&s.key, &s.name)))
+        .map(|s| Entry::cms(&s.key, &s.name, s.adult))
+        .chain(iptv.iter().map(|s| Entry::iptv(&s.key, &s.name, s.adult)))
         .collect())
 }
 

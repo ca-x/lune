@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type RefObject, type FormEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import './integrations.css';
 import { Problem, Waiting } from './ui';
@@ -18,6 +18,7 @@ import {
   Search,
 } from 'lucide-react';
 import { useText } from './preferences';
+import { client, type Session } from './api';
 import { useEnabledSourceKeys, usePlugins } from './plugins';
 
 type Site = { id: string; name: string };
@@ -113,7 +114,7 @@ function Feedback({
   return <Problem retry={retry}>{message}</Problem>;
 }
 
-function Empty({ title, hint, device = false }: { title: string; hint?: string; device?: boolean }) {
+function Empty({ title, hint, device = false, action }: { title: string; hint?: string; device?: boolean; action?: ReactNode }) {
   const Icon = device ? Monitor : Library;
   return (
     <div className="empty">
@@ -123,6 +124,7 @@ function Empty({ title, hint, device = false }: { title: string; hint?: string; 
       <div>
         <h2>{title}</h2>
         {hint && <p>{hint}</p>}
+        {action}
       </div>
     </div>
   );
@@ -641,6 +643,8 @@ function Preview({ sites, token }: { sites: Site[]; token: string }) {
 
 function TVBox() {
   const t = useText();
+  const owner = client.getQueryData<Session>(["/api/session"])?.role === "owner";
+  const settings = <Link className="secondary" to="/admin?section=tvbox">{t("设置电视订阅", "TVBox settings")}</Link>;
   const { list: plugins, permissions } = usePlugins();
   const allowed = permissions?.playback.keys;
   const result = useResource<Status>('/api/tvbox/status', allowed && [...allowed].sort());
@@ -681,8 +685,9 @@ function TVBox() {
     return (
       <Empty
         device
-        title={t('TVBox 尚未启用', 'TVBox is not configured')}
-        hint={t(
+        title={t('电视订阅尚未启用', 'TVBox subscription is off')}
+        action={owner ? settings : undefined}
+        hint={owner ? t('启用电视订阅后，可在此连接电视或机顶盒。', 'Enable TVBox subscription to connect a TV or streaming box here.') : t(
           '请管理员启用 TVBox，并设置设备令牌和设备可访问的站点地址。',
           'Ask your administrator to enable TVBox and set a device token and a site URL your device can reach.',
         )}
@@ -710,6 +715,7 @@ function TVBox() {
           <TvMinimalPlay size={28} aria-hidden />
           {t('连接设备', 'Connect a device')}
         </h2>
+        {owner && settings}
         {!token ? (
           <>
             <p>

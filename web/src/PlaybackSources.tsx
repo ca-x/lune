@@ -45,7 +45,7 @@ function SourceRow({ source, selected, readOnly, onSelect, onToggle }: {
       >
         <span className="plugin-label">
           <span id={`${id}-name`}>{source.name || source.id.split(":")[1]}</span>
-          <small id={`${id}-type`}>{playbackSourceType(source.id)}</small>
+          <small id={`${id}-type`}>{playbackSourceType(source.id)}{source.adult && ` · ${t("成人内容", "Adult content")}`}</small>
         </span>
         <span className="plugin-switch" aria-hidden="true"><i /></span>
       </Switch>

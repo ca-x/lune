@@ -21,6 +21,8 @@ use url::Url;
 
 use crate::{AppState, Error};
 
+pub(crate) use tvbox::validate_settings as validate_tvbox;
+
 type Result<T> = std::result::Result<T, Error>;
 
 /// Session middleware guards every route in this router, including media GET/HEAD.

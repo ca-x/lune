@@ -1,4 +1,5 @@
-import { useEffect, useState, type SyntheticEvent } from "react";
+import { useEffect, useState } from "react";
+import MediaSteps from "./MediaSteps";
 import { useQuery } from "@tanstack/react-query";
 import { useLang, useText } from "./preferences";
 import { Waiting } from "./ui";
@@ -48,9 +49,9 @@ export function useRememberLoginArtwork(enabled: boolean | undefined) {
   }, [enabled]);
 }
 
-function useDailyPhoto(enabled: boolean) {
+function useDailyPhotos(enabled: boolean) {
   const lang = useLang();
-  const { data } = useQuery<Photo>({
+  const { data } = useQuery<Photo & { photos?: Photo[] }>({
     queryKey: ["public-daily-wallpaper", lang],
     enabled,
     queryFn: async ({ signal }) => {
@@ -62,30 +63,46 @@ function useDailyPhoto(enabled: boolean) {
       return res.json();
     },
     retry: false,
-    staleTime: (query) =>
-      query.state.data?.source === "bing" ? 300_000 : 180_000,
+    staleTime: (query) => query.state.data?.source === "bing" ? 300_000 : 180_000,
     refetchInterval: 300_000,
   });
-  const candidate =
-    enabled &&
-    data?.source === "bing" &&
-    new RegExp(`^/api/bing-wallpaper/image/${lang}/[a-f0-9]{64}\\.jpg$`).test(
-      data.url,
-    )
-      ? data
-      : undefined;
-  const [decoded, setDecoded] = useState("");
-  async function onLoad(event: SyntheticEvent<HTMLImageElement>) {
-    const img = event.currentTarget;
-    try {
-      await img.decode();
-      if (img.isConnected && img.naturalWidth && candidate)
-        setDecoded(candidate.url);
-    } catch {
-      /* Keep the fallback until the image decodes. */
-    }
+  const pattern = new RegExp(`^/api/bing-wallpaper/image/${lang}/[a-f0-9]{64}\\.jpg$`);
+  const photos = enabled && data ? (data.photos ?? [data]).filter(
+    (entry) => entry.source === "bing" && pattern.test(entry.url),
+  ) : [];
+  const [selection, setSelection] = useState("");
+  const index = Math.max(0, photos.findIndex((entry) => entry.url === selection));
+  const requested = photos[index];
+  const [display, setDisplay] = useState<{ current: Photo; prior?: Photo }>();
+  const [failed, setFailed] = useState("");
+  const current = enabled && display && pattern.test(display.current.url) ? display.current : undefined;
+  const prior = current && display?.prior && pattern.test(display.prior.url) ? display.prior : undefined;
+  useEffect(() => {
+    if (!requested || requested.url === current?.url) return;
+    let obsolete = false;
+    const image = new Image();
+    image.fetchPriority = "low";
+    image.src = requested.url;
+    void image.decode().then(
+      () => {
+        if (!obsolete) setDisplay({ current: requested, prior: current });
+      },
+      () => {
+        if (!obsolete) setFailed(requested.url);
+      },
+    );
+    return () => { obsolete = true; };
+  }, [current, requested]);
+  function move(offset: number) {
+    const next = photos[index + offset];
+    if (!next) return;
+    setFailed("");
+    setSelection(next.url);
   }
-  return { candidate, ready: candidate?.url === decoded, onLoad };
+  return { current, prior, count: photos.length, index, move,
+    loading: !!requested && requested.url !== current?.url && failed !== requested.url,
+    failure: !!requested && requested.url !== current?.url && failed === requested.url,
+  };
 }
 
 export function DailyArtwork({ bing = false }: { bing?: boolean }) {
@@ -98,12 +115,12 @@ export function DailyArtwork({ bing = false }: { bing?: boolean }) {
     ),
     link: "https://images.nasa.gov/details/as08-14-2383",
   };
-  const { candidate, ready, onLoad } = useDailyPhoto(bing);
-  const caption = ready && candidate ? candidate : fallback;
+  const { current, prior, count, index, move, loading, failure } = useDailyPhotos(bing);
+  const caption = current ?? fallback;
   return (
     <figure
       className="moon-photo daily-art"
-      data-photo={ready ? "bing" : "earthrise"}
+      data-photo={current ? "bing" : "earthrise"}
     >
       <img
         className="daily-fallback"
@@ -111,7 +128,7 @@ export function DailyArtwork({ bing = false }: { bing?: boolean }) {
         width="1200"
         height="1200"
         alt={
-          ready
+          current
             ? ""
             : t(
                 "地球从月球地平线上升起",
@@ -120,19 +137,26 @@ export function DailyArtwork({ bing = false }: { bing?: boolean }) {
         }
         fetchPriority="high"
       />
-      {candidate && (
+      {[prior, current].map((photo) => photo && (
         <img
-          key={candidate.url}
-          className="daily-bing"
-          src={candidate.url}
-          alt={ready ? candidate.title : ""}
+          key={photo.url}
+          className={photo === current ? "daily-bing daily-bing-current" : "daily-bing"}
+          src={photo.url}
+          alt=""
           width="1366"
           height="768"
           decoding="async"
           fetchPriority="low"
-          onLoad={onLoad}
         />
+      ))}
+      {count > 0 && (
+        <MediaSteps onImage label={t("切换必应壁纸", "Browse Bing wallpapers")}
+          labels={[t("上一张", "Previous photo"), t("下一张", "Next photo")]}
+          previous={index > 0} next={index < count - 1} move={move} />
       )}
+      <span className={failure ? "daily-art-error" : "sr-only"} role="status">
+        {failure ? t("无法加载这张壁纸。", "Could not load this wallpaper.") : loading ? "" : current?.title}
+      </span>
       <figcaption>
         <strong>{caption.title}</strong>
         <a href={caption.link} target="_blank" rel="noreferrer">

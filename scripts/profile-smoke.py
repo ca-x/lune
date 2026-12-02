@@ -32,6 +32,7 @@ def login(page, username, secret, english=True, *, rejected=False):
 
 
 def password(page, old, new):
+    page.get_by_role("tab", name="Password", exact=True).click()
     for field, val in [
         ("currentPassword", old),
         ("newPassword", new),
@@ -99,7 +100,11 @@ def run(app, browsers, upstream):
     q.goto(SETTINGS)
     login(q, name, old, False)
     assert raw_profile(q)["avatar"] is None
+    p.get_by_role("tab", name="Password", exact=True).click()
     expect(p.get_by_label("Sign-in username")).to_have_value(name)
+    expect(p.locator("input[name=nickname]")).not_to_be_visible()
+    p.get_by_role("tab", name="Profile & avatar", exact=True).click()
+    expect(p.get_by_label("Sign-in username")).not_to_be_visible()
     nick = "流星 Pilot"
     nickname = p.get_by_label("Nickname", exact=True)
     nickname.fill("X" * 41)

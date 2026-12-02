@@ -1,7 +1,23 @@
-.account-settings {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
-  gap: 1.5rem 3rem;
+/* Active panel shares the alignment and section hierarchy of the settings tab list. */
+.account-panel {
+  max-inline-size: 40rem;
+}
+.account-panel > .track-panel {
+  margin: 0;
+  border-block-start: 0;
+  padding-block-start: 0.25rem;
+}
+.account-fields > form,
+.account-fields > .avatar-field {
+  max-inline-size: 30rem;
+}
+.account-fields > .avatar-field {
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 1rem;
+  margin-block-start: 1.5rem;
+}
+.account-fields .avatar-field legend {
+  padding-inline-end: 0.75rem;
 }
 .account-fields form,
 .avatar-field {
@@ -29,9 +45,6 @@
 }
 .account-fields p:empty {
   margin: 0;
-}
-.oidc-accounts {
-  grid-column: 1 / -1;
 }
 .oidc-account-row,
 .oidc-account-actions {

@@ -71,7 +71,7 @@ pub(crate) struct Source {
     mirrors: Option<Arc<mirrors::Policy>>,
     pub(crate) key: String,
     disabled: bool,
-    adult: bool,
+    pub(crate) adult: bool,
     pub(crate) short_drama: bool,
     weight: u64,
     pub(crate) name: String,
@@ -148,6 +148,43 @@ impl Source {
         Ok(endpoint)
     }
 }
+/// Classify explicit upstream category labels. Titles and summaries are not category labels.
+pub(crate) fn adult_category(name: &str) -> bool {
+    const LABELS: &[&str] = &[
+        "伦理",
+        "倫理",
+        "福利",
+        "里番动漫",
+        "裡番動漫",
+        "擦边短剧",
+        "擦邊短劇",
+        "无码",
+        "無碼",
+        "有码",
+        "有碼",
+        "色情片",
+        "成人片",
+        "成人影视",
+        "成人影視",
+        "港台三级",
+        "港台三級",
+        "自拍偷拍",
+        "swag",
+        "18+",
+    ];
+    let label = name.to_ascii_lowercase();
+    LABELS.iter().any(|keyword| label.contains(keyword)) || matches!(label.trim(), "adult" | "xxx")
+}
+
+pub(crate) fn mixed_adult_categories(value: &Value) -> bool {
+    value["SiteConfig"]["DisableYellowFilter"]
+        .as_bool()
+        .or_else(|| value["disable_yellow_filter"].as_bool())
+        .unwrap_or_else(|| {
+            std::env::var("NEXT_PUBLIC_DISABLE_YELLOW_FILTER").is_ok_and(|value| value == "true")
+        })
+}
+
 /// Viewer-level permissions take precedence over user groups and then the site defaults.
 pub(crate) struct SourceAccess<'a> {
     adults: bool,
@@ -193,6 +230,9 @@ impl<'a> SourceAccess<'a> {
             );
         }
         Self { adults, enabled }
+    }
+    pub(crate) fn permits_adult(&self) -> bool {
+        self.adults
     }
     pub(crate) fn permits(&self, key: &str, adult: bool) -> bool {
         (!adult || self.adults)
@@ -266,12 +306,8 @@ impl Sources {
             })
             .unwrap_or(5)
             .clamp(1, 50) as usize;
-        let include_filtered = site["DisableYellowFilter"]
-            .as_bool()
-            .or_else(|| value["disable_yellow_filter"].as_bool())
-            .unwrap_or_else(|| {
-                std::env::var("NEXT_PUBLIC_DISABLE_YELLOW_FILTER").is_ok_and(|v| v == "true")
-            });
+        let adult_access = SourceAccess::new(value, username).permits_adult();
+        let include_filtered = adult_access && mixed_adult_categories(value);
         Self {
             username: username.to_owned(),
             sites,
@@ -286,6 +322,9 @@ impl Sources {
             pages,
             include_filtered,
         }
+    }
+    fn include_adult_categories(&self, source: &Source) -> bool {
+        self.include_filtered || source.adult
     }
     fn site(&self, key: &str) -> Result<&Source> {
         self.sites.iter().find(|s| s.key == key).ok_or(BAD_SOURCE)
@@ -401,6 +440,9 @@ pub(crate) async fn tracked_episode_count(
     let cfg = Sources::for_user(state, &state.config().await?, user).await?;
     let site = cfg.site(source)?;
     let detail = cms::lookup_detail(state, site, cfg.ttl, id).await?;
+    if !cfg.include_adult_categories(site) && cms::adult_item(&detail) {
+        return Err(crate::Error(StatusCode::NOT_FOUND, "暂无可播放剧集".into()));
+    }
     detail["episodes"]
         .as_array()
         .map(Vec::len)
@@ -447,8 +489,12 @@ pub(crate) async fn smart_detail(
     });
     let detail = cache::PROBE_SLOT.scope(Arc::new(slot), lookup).await?;
     let current = recheck().await?;
-    Ok(state
-        .catalog
-        .relay
-        .vod(&current, current.site(source)?, detail))
+    let allowed = current.site(source)?;
+    if !current.include_adult_categories(allowed) && cms::adult_item(&detail) {
+        return Err(crate::Error(
+            StatusCode::NOT_FOUND,
+            "未找到匹配的视频源".into(),
+        ));
+    }
+    Ok(state.catalog.relay.vod(&current, allowed, detail))
 }

@@ -6,11 +6,22 @@
   inset: 0;
 }
 .daily-art .daily-bing {
-  opacity: 0;
   object-position: 50% 50%;
 }
-.daily-art[data-photo="bing"] .daily-bing {
-  opacity: 1;
+.daily-bing-current { z-index: 1; }
+.daily-art:after { z-index: 2; pointer-events: none; }
+.daily-art figcaption { z-index: 3; }
+.daily-art-error {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: 0.75rem;
+  inset-inline-start: 0.75rem;
+  max-inline-size: calc(100% - 1.5rem);
+  padding: 0.45rem 0.65rem;
+  border-radius: 0.55rem;
+  background: #171b20;
+  color: #fff;
+  font-size: 0.88rem;
 }
 .daily-art:after {
   inset: 0;
@@ -71,7 +82,6 @@
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .daily-bing {
-    transition: opacity 160ms ease-out;
-  }
+  .daily-bing-current { animation: artwork-crossfade 200ms var(--ease-out) both; }
+  @keyframes artwork-crossfade { from { opacity: 0; } to { opacity: 1; } }
 }

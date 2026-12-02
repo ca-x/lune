@@ -13,27 +13,80 @@
   --nav-shadow: 0 1px 2px rgb(0 0 0 / 38%), 0 4px 8px -4px rgb(0 0 0 / 48%);
 }
 .top {
-  border-color: color-mix(in srgb, var(--line) 74%, transparent);
-  box-shadow: inset 0 1px color-mix(in srgb, var(--panel) 62%, transparent);
+  --bar-color: color-mix(in srgb, var(--bg) 77%, var(--soft));
+  --bar-glint: color-mix(in srgb, var(--panel) 62%, transparent);
+  --rail-color: color-mix(in srgb, var(--soft) 86%, var(--accent));
+  --rail-glint: color-mix(in srgb, var(--panel) 86%, var(--accent) 14%);
+  --active-face: linear-gradient(180deg, var(--panel), color-mix(in srgb, var(--panel) 82%, var(--accent)));
+  background: var(--bar-color);
+  border-color: color-mix(in srgb, var(--line) 80%, var(--accent));
+  box-shadow: inset 0 1px var(--bar-glint), 0 7px 24px -22px var(--accent);
+}
+:root[data-theme="dark"] .top {
+  --bar-glint: color-mix(in srgb, var(--text) 10%, transparent);
+  --rail-color: color-mix(in srgb, var(--soft) 92%, var(--accent));
+  --rail-glint: color-mix(in srgb, var(--soft) 69%, var(--accent));
+  --active-face: linear-gradient(180deg, color-mix(in srgb, var(--soft) 74%, var(--accent)), var(--soft));
 }
 .top .primary-nav {
+  position: relative;
   align-self: center;
   height: auto;
-  gap: 2px;
-  padding: 3px;
+  isolation: isolate;
+  gap: 3px;
+  padding: 4px;
   border-radius: 2rem;
-  background: color-mix(in srgb, var(--soft) 53%, var(--bg));
-  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--line) 64%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--line) 59%, transparent);
+  background: linear-gradient(180deg, var(--rail-color), color-mix(in srgb, var(--rail-color) 45%, var(--bar-color)));
+  box-shadow: inset 0 1px 3px color-mix(in srgb, var(--accent) 19%, transparent), inset 0 -1px var(--bar-glint);
 }
 .top .primary-nav a {
   min-height: 44px;
-  padding-inline: clamp(12px, 1.45vw, 21px);
+  padding-inline: clamp(11px, 1.45vw, 21px);
   justify-content: center;
+  font-weight: 600;
+  z-index: 1;
+}
+.top .primary-nav a[aria-current="page"] {
+  background: var(--active-face);
+  color: var(--text);
+  box-shadow: var(--nav-elevation), 0 2px 8px -3px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+.top .primary-nav a[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset-block-end: 5px;
+  inset-inline: calc(50% - 0.45rem);
+  block-size: 2px;
+  border-radius: 1rem;
+  background: var(--accent);
+}
+.primary-nav-glint {
+  display: none;
+  position: absolute;
+  z-index: 0;
+  inset: 4px auto 4px 0;
+  inline-size: min(7.5rem, 28%);
+  border-radius: 2rem;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(ellipse at 50% 8%, var(--rail-glint), transparent 74%);
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .primary-nav-glint {
+    display: block;
+    transition: opacity 120ms var(--ease-out), transform 180ms var(--ease-out);
+  }
+  .primary-nav-glint[data-visible="true"] { opacity: 1; }
+  .primary-nav-glint:not([data-visible]) { transition-property: opacity; }
 }
 .top .toolbar { gap: 2px; }
 .top .toolbar .icon-btn { min-width: 44px; min-height: 44px; border-radius: 50%; }
 @supports (backdrop-filter: blur(1px)) {
-  .top, .bottom-nav {
+  .top {
+    background: color-mix(in srgb, var(--bar-color) 85%, transparent);
+    backdrop-filter: blur(18px) saturate(1.25);
+  }
+  .bottom-nav {
     background: color-mix(in srgb, var(--bg) 91%, transparent);
     backdrop-filter: blur(14px);
   }
@@ -44,14 +97,15 @@
   transition: color 120ms, background-color 120ms, transform 120ms var(--ease-out);
 }
 @media (hover: hover) {
-  .top .primary-nav a:hover, .bottom-nav a:hover, .top .toolbar .icon-btn:hover,
+  .top .primary-nav a:hover { color: var(--text); }
+  .bottom-nav a:hover, .top .toolbar .icon-btn:hover,
   .account-panel a:hover, .profile-nav a:hover, .discovery-nav a:hover,
   .category-links a:hover, .identity-admin .admin-tabs [role="tab"]:hover {
     background-color: var(--soft);
     color: var(--text);
   }
 }
-.top .primary-nav a[aria-current="page"], .bottom-nav a[aria-current="page"],
+.bottom-nav a[aria-current="page"],
 .top .toolbar [aria-current="page"], .top .toolbar [aria-expanded="true"],
 .account-panel a[aria-current="page"], .lune-profile .profile-nav a[aria-current="page"],
 .discovery-page .discovery-nav a[aria-current="page"], .category-links .filter-row a[aria-current="page"],
@@ -62,7 +116,6 @@
   font-weight: 650;
 }
 /* Keep the intrinsic width of a label constant when another destination becomes current. */
-.top .primary-nav a, .top .primary-nav a[aria-current="page"],
 .bottom-nav a, .bottom-nav a[aria-current="page"],
 .lune-profile .profile-nav a, .lune-profile .profile-nav a[aria-current="page"],
 .discovery-page .discovery-nav a, .discovery-page .discovery-nav a[aria-current="page"],
@@ -81,6 +134,7 @@
 @media (min-width: 691px) and (max-width: 840px) {
   .top .nav-wrap { gap: 14px; }
   .top .primary-nav a { padding-inline: 10px; }
+  .top .primary-nav:has(> a:nth-of-type(6)) a { padding-inline: 8px; }
 }
 @media (max-width: 690px) {
   .bottom-nav {
@@ -109,7 +163,13 @@
   :is(.primary-nav, .bottom-nav, .toolbar, .account-panel, .profile-nav, .discovery-nav, .category-links, .admin-tabs) :is(a, button, [role="tab"]) { transition: none; }
 }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
-  .top, .bottom-nav { background: var(--bg); backdrop-filter: none; }
+  .top { background: var(--bar-color); backdrop-filter: none; }
+  .bottom-nav { background: var(--bg); backdrop-filter: none; }
+  .primary-nav-glint { display: none; }
+}
+@media (prefers-contrast: more) {
+  .top { background: var(--bar-color); border-color: var(--accent); backdrop-filter: none; }
+  .top .primary-nav a[aria-current="page"] { outline: 1px solid var(--accent); outline-offset: -2px; }
 }
 @media (forced-colors: active) {
   :is(.primary-nav, .bottom-nav, .toolbar, .account-panel, .profile-nav, .discovery-nav, .category-links, .admin-tabs) :is([aria-current="page"], [aria-selected="true"], [aria-expanded="true"]) {

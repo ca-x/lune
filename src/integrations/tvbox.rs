@@ -65,6 +65,27 @@ impl<'a> Device<'a> {
     }
 }
 
+/// Validate changes without rejecting unrelated saves on legacy installations.
+pub(crate) async fn validate_settings(
+    db: &impl sea_orm::ConnectionTrait,
+    raw: &Value,
+) -> Result<()> {
+    if raw["tvbox"]["enabled"] != true {
+        return Ok(());
+    }
+    let device = Device::configured(raw)
+        .ok_or_else(|| Error::bad("TVBox requires a valid site address and device token"))?;
+    if let Some(username) = device.username
+        && !viewer::Entity::find_by_id(username)
+            .one(db)
+            .await?
+            .is_some_and(|user| !user.banned)
+    {
+        return Err(Error::bad("Choose an active account for TVBox"));
+    }
+    Ok(())
+}
+
 fn credentials<'a>(headers: &'a HeaderMap, query: Option<&'a str>) -> Option<&'a str> {
     if let Some(header) = headers.get(header::AUTHORIZATION) {
         let (scheme, token) = header.to_str().ok()?.split_once(' ')?;
@@ -78,9 +99,10 @@ struct Site {
     name: String,
     url: Url,
     ua: String,
+    include_adult_categories: bool,
 }
 impl Site {
-    fn from_source(s: catalog::Source) -> Option<Self> {
+    fn from_source(s: catalog::Source, allow_mixed: bool) -> Option<Self> {
         if matches!(s.key.as_str(), "." | "..")
             || s.key.chars().count() > 128
             || s.key.contains(['/', '\\'])
@@ -96,6 +118,7 @@ impl Site {
             name: s.name,
             url,
             ua: s.ua,
+            include_adult_categories: s.adult || allow_mixed,
         })
     }
 }
@@ -109,7 +132,22 @@ impl Device<'_> {
             }
         }
         let sources = catalog::device_sites(state, raw, self.username).await?;
-        Ok(sources.into_iter().filter_map(Site::from_source).collect())
+        let account_permits = self.username.map_or_else(
+            || {
+                raw["tvbox"]["showAdultContent"]
+                    .as_bool()
+                    .unwrap_or_else(|| raw["SiteConfig"]["ShowAdultContent"] == true)
+            },
+            |user| {
+                raw["tvbox"]["showAdultContent"] != false
+                    && catalog::SourceAccess::new(raw, user).permits_adult()
+            },
+        );
+        let allow_mixed = account_permits && catalog::mixed_adult_categories(raw);
+        Ok(sources
+            .into_iter()
+            .filter_map(|source| Site::from_source(source, allow_mixed))
+            .collect())
     }
 }
 
@@ -240,6 +278,8 @@ async fn cms(sites: Vec<Site>, source: &str, query: CmsQuery) -> Result<Json<Val
         response["class"] = json!(
             classes
                 .iter()
+                .filter(|c| site.include_adult_categories
+                    || !c["type_name"].as_str().is_some_and(catalog::adult_category))
                 .map(|c| project(c, &["type_id", "type_pid", "type_name"]))
                 .collect::<Vec<_>>()
         );
@@ -249,6 +289,8 @@ async fn cms(sites: Vec<Site>, source: &str, query: CmsQuery) -> Result<Json<Val
             .as_array()
             .into_iter()
             .flatten()
+            .filter(|v| site.include_adult_categories
+                || !v["type_name"].as_str().is_some_and(catalog::adult_category))
             .map(|v| project(
                 v,
                 &[

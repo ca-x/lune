@@ -1,10 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import {
-  ChevronLeft,
-  ChevronRight,
-  Settings2,
-} from "lucide-react";
+import { Settings2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api, ApiError, client, message, query, type Session } from "./api";
 import { providerListing } from "./providerData";
@@ -14,6 +10,7 @@ import { useText } from "./preferences";
 import { Button, Poster, Problem, Waiting } from "./ui";
 import "./home-douban.css";
 import IdentityDialog from "./IdentityDialog";
+import MediaSteps from "./MediaSteps";
 import { useShelfScroll } from "./useShelfScroll";
 
 const groups = {
@@ -90,37 +87,13 @@ function Shelf({ id, eager }: { id: Group; eager: boolean }) {
     <section className="douban-shelf" ref={ref} aria-labelledby={`shelf-${id}`}>
       <header className="douban-shelf-heading">
         <h3 id={`shelf-${id}`}>{t(zh, en)}</h3>
-        {(edges.left || edges.right) && (
-          <div className="shelf-tools">
-            <button
-              type="button"
-              className="icon-btn shelf-step"
-              aria-controls={railId}
-              aria-label={t("向前浏览", "Scroll back")}
-              aria-disabled={!edges.left}
-              onClick={() => {
-                if (edges.left) move(-1);
-              }}
-            >
-              <ChevronLeft size={18} aria-hidden />
-            </button>
-            <button
-              type="button"
-              className="icon-btn shelf-step"
-              aria-controls={railId}
-              aria-label={t("向后浏览", "Scroll forward")}
-              aria-disabled={!edges.right}
-              onClick={() => {
-                if (edges.right) move(1);
-              }}
-            >
-              <ChevronRight size={18} aria-hidden />
-            </button>
-          </div>
-        )}
       </header>
       {list.data?.items.length ? (
-        <div className="douban-rail" ref={rail} id={railId}>
+        <div className="media-shelf douban-media-shelf">
+          {(edges.left || edges.right) && (
+            <MediaSteps controls={railId} label={t(zh, en)} previous={edges.left} next={edges.right} move={move} />
+          )}
+          <div className="douban-rail" ref={rail} id={railId}>
           {list.data.items.map((item) => {
             const year = (item.date || item.subtitle)?.match(
               /\b(?:19|20)\d{2}\b/,
@@ -148,6 +121,7 @@ function Shelf({ id, eager }: { id: Group; eager: boolean }) {
               </Link>
             );
           })}
+          </div>
         </div>
       ) : list.isSuccess ? (
         <p>{t("该分类暂无影片", "No titles in this category yet")}</p>
