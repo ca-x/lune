@@ -1,7 +1,7 @@
 {
   "name": "lune-web",
   "private": true,
-  "version": "0.3.5",
+  "version": "0.3.6",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,9 +10,12 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.4",
+    "artplayer": "5.4.0",
+    "artplayer-plugin-danmuku": "5.3.0",
     "hls.js": "^1.7.4",
     "lucide-react": "^0.577.0",
     "mpegts.js": "^1.8.2",
+    "mux.js": "6.3.0",
     "react": "^19.2.0",
     "react-aria-components": "^1.22.1",
     "react-dom": "^19.2.0",

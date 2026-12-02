@@ -131,7 +131,7 @@ export function playerKeys(
         void (
           doc.fullscreenElement
             ? doc.exitFullscreen()
-            : video.requestFullscreen()
+            : (video.closest(".cinema-stage") ?? video).requestFullscreen()
         ).catch(() => {});
     } else return;
     event.preventDefault();

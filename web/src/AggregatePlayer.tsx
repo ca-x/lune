@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { ChevronDown, Radio } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { api, client, query, safeMedia, type Session, type Film } from "./api";
 import { usePluginEnabled, useEnabledSourceKeys } from "./plugins";
 import {
@@ -33,6 +33,7 @@ import {
 } from "./sourceCandidates";
 import { useSourceSearch } from "./useSourceSearch";
 import { Button, Problem } from "./ui";
+import LoadingMascot from "./LoadingMascot";
 
 const MAX_ATTEMPTS = 8;
 type Round = {
@@ -294,12 +295,12 @@ export default function AggregatePlayer({
   const sourceCount = new Set(candidates.map((item) => item.source)).size;
   const exhausted =
     !current && !hasNext && (progress.finished || tried.length >= MAX_ATTEMPTS);
-  const status = current
-    ? t(
-        `正在连接 ${current.source_name}`,
-        `Connecting to ${current.source_name}`,
-      )
-    : t("正在查找可播放的片源", "Finding a playable source");
+  const phase = film ? "buffering" : current ? "connecting" : "searching";
+  const status = current && film
+    ? t(`正在缓冲 ${current.source_name}`, `Buffering on ${current.source_name}`)
+    : current
+      ? t(`正在连接 ${current.source_name}`, `Connecting to ${current.source_name}`)
+      : t("正在查找可播放的片源", "Finding a playable source");
   const manual = !smart || rankError || !!round.manual;
   const loading = !exhausted && (!manual || !!current);
   const showSearchProgress = !current && progress.total > 0;
@@ -363,9 +364,7 @@ export default function AggregatePlayer({
               className="aggregate-loading"
               data-compact={film ? "" : undefined}
             >
-              <div className="aggregate-loading-signal" aria-hidden="true">
-                <Radio size={24} />
-              </div>
+              <LoadingMascot key={phase} size={film ? "medium" : "large"} />
               <div className="aggregate-loading-copy">
                 {!film && <h1>{title}</h1>}
                 <div className="aggregate-status" role="status">
@@ -374,13 +373,13 @@ export default function AggregatePlayer({
               </div>
               {!film && (
                 <div className="aggregate-loading-progress">
-                  {showSearchProgress && (
+                  {showSearchProgress ? (
                     <progress
                       aria-label={t("搜索片源进度", "Source search progress")}
                       value={progress.done}
                       max={progress.total}
                     />
-                  )}
+                  ) : <progress className="sr-only" aria-label={status} />}
                   <div className="aggregate-loading-counts">
                     {progress.total > 0 && (
                       <span>

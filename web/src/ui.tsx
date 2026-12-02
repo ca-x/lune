@@ -8,12 +8,12 @@ import {
   ArrowRight,
   Clapperboard,
   CircleAlert,
-  LoaderCircle,
   Play,
 } from "lucide-react";
 import { filmLink, safeMedia, type Film } from "./api";
 import { useLang, useText } from "./preferences";
 import { localizedSiteName, retranslateKnownMessage } from "./messages";
+import LoadingMascot from "./LoadingMascot";
 export function Button({
   disabled,
   ...props
@@ -32,11 +32,11 @@ export function Brand({ name }: { name?: string }) {
     </span>
   );
 }
-export function Waiting({ children }: { children?: ReactNode }) {
+export function Waiting({ children, prominent }: { children?: ReactNode; prominent?: boolean }) {
   const t = useText();
   return (
     <div className="notice waiting" role="status">
-      <LoaderCircle size={18} />
+      <LoadingMascot size={prominent ? "medium" : "small"} />
       {children || t("正在加载…", "Loading…")}
     </div>
   );

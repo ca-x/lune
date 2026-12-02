@@ -1,0 +1,123 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import Artplayer from "artplayer";
+import { createPortal } from "react-dom";
+import type { MediaPlayerProps } from "../media";
+import { useText } from "../preferences";
+import LoadingMascot from "../LoadingMascot";
+
+export type ArtControls = {
+  art: Artplayer;
+  buttons: HTMLDivElement;
+  panel: HTMLDivElement;
+  loading: HTMLDivElement;
+};
+
+// Media owns the transport and saves progress before releasing the video element.
+Artplayer.REMOVE_SRC_WHEN_DESTROY = false;
+Artplayer.CONTEXTMENU = false;
+
+function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>) {
+  const { video, controls } = art;
+  const play = controls.playAndPause;
+  const volume = controls.volume;
+  const progress = controls.progress;
+  for (const control of [play, volume]) {
+    if (!control) continue;
+    control.setAttribute("role", "button");
+    control.tabIndex = 0;
+    art.proxy(control, "keydown", (event) => {
+      if (!(event instanceof KeyboardEvent)) return;
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      if (control === play) void art.toggle();
+      else video.muted = !video.muted;
+    });
+  }
+  function update() {
+    play?.setAttribute("aria-label", video.paused ? t("播放", "Play") : t("暂停", "Pause"));
+    volume?.setAttribute("aria-label", video.muted ? t("取消静音", "Unmute") : t("静音", "Mute"));
+    if (progress) {
+      const duration = Number.isFinite(video.duration) ? Math.floor(video.duration) : 0;
+      progress.tabIndex = duration ? 0 : -1;
+      progress.setAttribute("aria-valuemax", String(duration));
+      progress.setAttribute("aria-valuenow", String(Math.min(duration, Math.floor(video.currentTime))));
+    }
+  }
+  if (progress) {
+    progress.setAttribute("role", "slider");
+    progress.setAttribute("aria-label", t("播放进度", "Playback position"));
+    progress.setAttribute("aria-valuemin", "0");
+    art.proxy(progress, "keydown", (event) => {
+      if (!(event instanceof KeyboardEvent)) return;
+      const { duration, currentTime } = video;
+      if (!Number.isFinite(duration) || !duration) return;
+      const step = event.key === "ArrowLeft" || event.key === "ArrowDown" ? -5 : 5;
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+        video.currentTime = Math.max(0, Math.min(duration, currentTime + step));
+      } else if (event.key === "Home" || event.key === "End") {
+        video.currentTime = event.key === "Home" ? 0 : duration;
+      } else return;
+      event.preventDefault();
+    });
+  }
+  for (const event of ["play", "pause", "volumechange", "durationchange", "timeupdate", "emptied"]) {
+    art.proxy(video, event, update);
+  }
+  update();
+}
+
+export default function ArtMedia({ onVideo, title, cover, preload, children }: MediaPlayerProps & {
+  children: (controls: ArtControls) => ReactNode;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  const [controls, setControls] = useState<ArtControls>();
+  const t = useText();
+  const lang = t("zh-cn", "en");
+  useEffect(() => {
+    if (!container.current) return;
+    const buttons = document.createElement("div");
+    buttons.className = "art-lune-buttons";
+    const panel = document.createElement("div");
+    panel.className = "art-lune-panel-host";
+    const loading = document.createElement("div");
+    const art = new Artplayer({
+      container: container.current,
+      url: "",
+      lang,
+      volume: 1,
+      theme: "var(--focus)",
+      hotkey: false,
+      mutex: false,
+      fastForward: false,
+      icons: { loading },
+      moreVideoAttr: { playsInline: true },
+      controls: [{ name: "lune", position: "right", index: 10, html: buttons }],
+    });
+    // Let Media handle recovery and the signed relay. ArtPlayer does not own the URL.
+    art.off("video:error");
+    art.on("video:error", () => { art.loading.show = false; });
+    art.template.$player.append(panel);
+    keyboardControls(art, (zh, en) => lang === "zh-cn" ? zh : en);
+    setControls({ art, buttons, panel, loading });
+    onVideo(art.video);
+    return () => {
+      onVideo(null);
+      art.destroy();
+    };
+  }, [lang, onVideo]);
+  useEffect(() => {
+    if (!controls || controls.art.isDestroy) return;
+    const { video } = controls.art;
+    video.setAttribute("aria-label", title);
+    video.preload = preload;
+    if (cover) video.poster = cover;
+    else video.removeAttribute("poster");
+  }, [controls, cover, preload, title]);
+  return (
+    <>
+      <div className="art-media" ref={container} />
+      {controls && createPortal(<LoadingMascot size="large" />, controls.loading)}
+      {controls && children(controls)}
+    </>
+  );
+}

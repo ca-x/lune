@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from "react";
-import { Switch } from "react-aria-components";
+import { Button, Dialog, DialogTrigger, Popover, Switch } from "react-aria-components";
 import { Link } from "react-router-dom";
-import { Clapperboard, Database, Image, SlidersHorizontal } from "lucide-react";
+import { Clapperboard, Database, Image, Info, Settings, SlidersHorizontal } from "lucide-react";
 import { client, message, type Session } from "./api";
 import {
   setPluginEnabled,
@@ -48,6 +48,21 @@ const fixed: Record<string, readonly [string, string]> = {
   "smart-source": ["智能选源", "Smart source selection"],
   "bing-wallpaper": ["必应每日壁纸", "Bing daily wallpaper"],
 };
+function settingsPath(plugin: Plugin, owner: boolean) {
+  switch (plugin.id) {
+    case "ai-recommend": return owner ? "/admin?section=discovery" : undefined;
+    case "douban-catalog": return owner ? "/admin?section=discovery" : undefined;
+    case "douban-data":
+    case "douban-image":
+    case "bangumi-data":
+    case "bangumi-image": return "/play-stats?section=settings";
+    case "magnet-player": return plugin.enabled ? "/magnet" : undefined;
+    case "remote-backup": return owner && plugin.enabled ? "/admin?section=backup" : undefined;
+    case "nas-library": return owner && plugin.enabled ? "/nas?section=connections" : undefined;
+    case "qbittorrent": return owner && plugin.enabled ? "/downloads" : undefined;
+    default: return undefined;
+  }
+}
 function PluginRow({ plugin, user }: { plugin: Plugin; user: string }) {
   const t = useText(),
     id = useId(),
@@ -60,6 +75,14 @@ function PluginRow({ plugin, user }: { plugin: Plugin; user: string }) {
   const label = fixed[plugin.id]
     ? t(...fixed[plugin.id])
     : plugin.name || plugin.id.slice(prefix.length + 1);
+  const info = plugin.id === "ai-recommend";
+  const settings = settingsPath(plugin, owner);
+  const actions = info || !!settings;
+  const settingsLabel = t(`${label}设置`, `${label} settings`);
+  const description = t(
+    "站长配置 AI 服务后，启用此插件即可在「发现」查看观影推荐。",
+    "Once the site owner configures the AI service, turn on this plugin to see recommendations in Discover.",
+  );
   async function toggle(next: boolean) {
     if (busy.current) return;
     busy.current = true;
@@ -78,32 +101,46 @@ function PluginRow({ plugin, user }: { plugin: Plugin; user: string }) {
   }
   return (
     <li className="plugin-row">
-      <Switch
-        className="plugin-toggle"
-        name={plugin.id}
-        isSelected={plugin.enabled}
-        isReadOnly={pending}
-        onChange={toggle}
-        aria-labelledby={id}
-      >
-        <span className="plugin-label">
-          <span id={id}>{label}</span>
-        </span>
-        {pending && (
-          <small className="plugin-saving" aria-hidden="true">
-            {t("保存中…", "Saving…")}
-          </small>
+      <div className={actions ? "plugin-row-actions" : undefined}>
+        {actions && (
+          <>
+            <span id={id} className="plugin-label">{label}</span>
+            {info && (
+              <DialogTrigger>
+                <Button className="icon-btn plugin-action" aria-label={t("关于 AI 观影推荐", "About AI recommendations")}>
+                  <Info size={17} aria-hidden />
+                </Button>
+                <Popover className="plugin-tip" placement="bottom end" offset={6}>
+                  <Dialog aria-label={t("关于 AI 观影推荐", "About AI recommendations")}>
+                    <p>{description}</p>
+                  </Dialog>
+                </Popover>
+              </DialogTrigger>
+            )}
+            {settings && (
+              <Link to={settings} className="icon-btn plugin-action" aria-label={settingsLabel} title={settingsLabel}>
+                <Settings size={17} aria-hidden />
+              </Link>
+            )}
+          </>
         )}
-        <span className="plugin-switch" aria-hidden="true">
-          <i />
-        </span>
-      </Switch>
-      {plugin.id === "ai-recommend" && (
-        <p className="plugin-description">
-          {t("站点配置 AI 服务后，观影推荐会出现在「发现」。", "AI picks appear in Discover when the site has configured its AI service.")}
-          {owner && <> <Link to="/admin?section=discovery">{t("配置 AI 服务", "Configure AI service")}</Link></>}
-        </p>
-      )}
+        <Switch
+          className="plugin-toggle"
+          name={plugin.id}
+          isSelected={plugin.enabled}
+          isReadOnly={pending}
+          onChange={toggle}
+          aria-labelledby={id}
+        >
+          {!actions && <span id={id} className="plugin-label">{label}</span>}
+          {pending && !actions && (
+            <small className="plugin-saving" aria-hidden="true">
+              {t("保存中…", "Saving…")}
+            </small>
+          )}
+          <span className="plugin-switch" aria-hidden="true"><i /></span>
+        </Switch>
+      </div>
       <span className="sr-only" role="status">
         {pending
           ? t("正在保存", "Saving change")

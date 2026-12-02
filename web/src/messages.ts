@@ -177,7 +177,6 @@ const pairs: Message[] = [
     "subscription request failed",
   ],
   ["订阅地址无效", "Invalid subscription URL", "invalid subscription URL"],
-  ["请填写 1 至 16 个 HTTP(S) 订阅地址", "Use up to 16 HTTP(S) subscription URLs", "use up to 16 HTTP(S) subscription URLs"],
   ["请填写至少一个订阅地址", "Enter at least one subscription URL", "at least one subscription URL is required"],
   ["用户账号已变更，请关闭后重新打开管理窗口", "The member account changed. Close and reopen this dialog", "Member account changed"],
   [

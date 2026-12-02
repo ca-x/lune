@@ -137,11 +137,16 @@ def browser_test(app, server, browser, reader):
     expect(groups).to_have_text(['热门剧集', '热门电影'])
     assert owner.json(settings(app.owner))['sections'] == ['series', 'movies']
     assert reader.json(settings('reader'))['sections'] == GROUPS
+    first_poster = series.locator('img').first
+    first_poster.evaluate('img => img.decode()')
+    poster_source = urlsplit(parse_qs(urlsplit(first_poster.get_attribute('src')).query)['url'][0]).path
     before = len(server.events)
     p.reload()
     expect(groups).to_have_text(['热门剧集', '热门电影'])
     expect(series.locator('.film-card')).to_have_count(len(TITLES))
-    assert not any(path == '/data' and parse_qs(q)['type'][0] in ('show', 'tv_animation') for path, _, q in server.events[before:])
+    series.locator('img').first.evaluate('img => img.decode()')
+    assert not any(path == '/data' or (path == '/poster' and target == poster_source)
+                   for path, target, _ in server.events[before:])
     p.set_viewport_size({'width': 390, 'height': 844})
     home.evaluate('el => el.scrollIntoView()')
     expect(series.locator('img').first).to_be_visible()
@@ -198,6 +203,34 @@ def browser_test(app, server, browser, reader):
     print('PASS fast series and CMS while movies blocked, deferred shelves, local retry, aggregate play URL, all four upstream mappings, change order, empty, reset, fresh navigation after disable has zero Douban requests; separate opted-in NAS', flush=True)
 
 
+def poster_cache_test(owner, reader, config, server):
+    poster = '/api/provider-image/douban?' + urlencode({'url': 'https://img9.doubanio.com/view/photo/99.jpg'})
+    before = len(server.events)
+    with owner.open(poster) as response:
+        assert response.headers['Cache-Control'] == 'private, no-cache'
+        tag = response.headers['ETag']
+        assert response.read()
+    assert len(server.events) == before + 1
+    with reader.open(poster, status=304, headers={'If-None-Match': f'"unrelated", W/{tag}'}) as response:
+        assert not response.read()
+    assert len(server.events) == before + 1
+    original = config['SiteConfig']['DoubanImageProxy']
+    config['SiteConfig']['DoubanImageProxy'] = server.origin + '/poster?alternate=1&url='
+    owner.json(CONFIG, method='PUT', data=config)
+    reader.open(poster).close()
+    assert len(server.events) == before + 2
+    set_plugin(reader, 'douban-image', False)
+    reader.open(poster, status=403, headers={'If-None-Match': tag}).close()
+    set_plugin(reader, 'douban-image', True)
+    set_plugin(reader, 'douban-catalog', False)
+    reader.open(poster, status=403, headers={'If-None-Match': tag}).close()
+    assert len(server.events) == before + 2
+    set_plugin(reader, 'douban-catalog', True)
+    config['SiteConfig']['DoubanImageProxy'] = original
+    owner.json(CONFIG, method='PUT', data=config)
+    print('PASS poster validator, cold miss on owner route change, and plugin gates on warm 304 requests', flush=True)
+
+
 def run(args):
     with setup(args.binary) as (app, server), sync_playwright() as pw:
         owner = app.client
@@ -213,6 +246,7 @@ def run(args):
         owner.open(settings('reader'), method='PUT', data={'sections': []}, status=409).close()
         owner.open(settings(app.owner), method='PUT', data={'sections': ['series', 'series']}, status=400).close()
         owner.open(settings(app.owner), method='PUT', data={'sections': ['news']}, status=422).close()
+        poster_cache_test(owner, reader, config, server)
         with pw.chromium.launch(executable_path=args.chromium) as browser:
             browser_test(app, server, browser, reader)
         owner.open(settings(app.owner), status=403).close()

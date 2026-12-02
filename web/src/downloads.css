@@ -47,6 +47,17 @@
   background: var(--panel);
   min-width: 0;
 }
+.video-downloads {
+  margin-block-end: 1.25rem;
+}
+.video-downloads h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+.video-downloads p {
+  margin: 0;
+  color: var(--muted);
+}
 .download-card > form,
 .download-editor,
 .download-editor label {

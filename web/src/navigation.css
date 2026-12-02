@@ -28,6 +28,15 @@
   --rail-glint: color-mix(in srgb, var(--soft) 69%, var(--accent));
   --active-face: linear-gradient(180deg, color-mix(in srgb, var(--soft) 74%, var(--accent)), var(--soft));
 }
+@media (min-width: 691px) {
+  .top .nav-wrap {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: clamp(12px, 2vw, 28px);
+  }
+  .top .nav-wrap > a { justify-self: start; max-inline-size: 100%; }
+  .top .toolbar { justify-self: end; }
+}
 .top .primary-nav {
   position: relative;
   align-self: center;

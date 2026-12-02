@@ -7,6 +7,7 @@ use crate::account::User;
 use axum::{
     Extension, Json,
     extract::{Query, State},
+    response::Response,
 };
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -115,7 +116,7 @@ pub(super) async fn douban_list(
     State(state): State<AppState>,
     Query(params): Query<TagQuery>,
     Extension(user): Extension<User>,
-) -> Listings {
+) -> Result<Response> {
     let config = Provider::Douban.config(&state).await?;
     let page = page(params.page)?;
     let mut url =
@@ -127,25 +128,22 @@ pub(super) async fn douban_list(
         ("page_limit", &PAGE_SIZE.to_string()),
         ("page_start", &((page - 1) * PAGE_SIZE).to_string()),
     ]);
-    Ok(Json(douban_page(
-        &provider_routes::data(
-            &state,
-            &user.username,
-            DoubanData,
-            &config,
-            params.route,
-            url,
-        )
-        .await?,
+    provider_routes::douban_listing(
+        &state,
+        &user.username,
+        &config,
+        params.route,
+        url,
         page,
         false,
-    )?))
+    )
+    .await
 }
 pub(super) async fn douban_categories(
     State(state): State<AppState>,
     Query(params): Query<CategoryQuery>,
     Extension(user): Extension<User>,
-) -> Listings {
+) -> Result<Response> {
     let config = Provider::Douban.config(&state).await?;
     let page = page(params.page)?;
     let mut url = Url::parse(&format!(
@@ -159,19 +157,16 @@ pub(super) async fn douban_categories(
         ("limit", &PAGE_SIZE.to_string()),
         ("start", &((page - 1) * PAGE_SIZE).to_string()),
     ]);
-    Ok(Json(douban_page(
-        &provider_routes::data(
-            &state,
-            &user.username,
-            DoubanData,
-            &config,
-            params.route,
-            url,
-        )
-        .await?,
+    provider_routes::douban_listing(
+        &state,
+        &user.username,
+        &config,
+        params.route,
+        url,
         page,
         true,
-    )?))
+    )
+    .await
 }
 pub(super) fn douban_page(data: &Value, page: u32, category: bool) -> Result<Listing> {
     let values = rows(data, if category { "/items" } else { "/subjects" })?;

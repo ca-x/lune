@@ -1,5 +1,5 @@
 import { useProviderPoster } from "./useProviderPoster";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type Hls from "hls.js";
 import { safeMedia } from "./api";
 import { useText } from "./preferences";
@@ -22,6 +22,13 @@ type Props = {
   onElement?: (el: HTMLVideoElement | null) => void;
   onEnd?: () => void;
   startup?: { onReady: () => void; onFailure: () => void };
+  renderPlayer?: (props: MediaPlayerProps) => ReactNode;
+};
+export type MediaPlayerProps = {
+  onVideo: (element: HTMLVideoElement | null) => void;
+  title: string;
+  cover: string;
+  preload: "none" | "auto" | "metadata";
 };
 export default function Media({
   url,
@@ -39,9 +46,10 @@ export default function Media({
   onElement,
   onEnd,
   startup,
+  renderPlayer,
 }: Props) {
   const t = useText(),
-    ref = useRef<HTMLVideoElement>(null),
+    [element, setElement] = useState<HTMLVideoElement | null>(null),
     probe = useRef(startup),
     resumeRef = useRef(resume),
     seekRef = useRef(seek),
@@ -60,9 +68,14 @@ export default function Media({
   seekRef.current = seek;
   applied.current = onSeekApplied;
   useEffect(() => {
-    onElement?.(ref.current);
+    onElement?.(element);
     return () => onElement?.(null);
-  }, [onElement]);
+  }, [element, onElement]);
+  useEffect(() => {
+    if (!element || !onEnd) return;
+    element.addEventListener("ended", onEnd);
+    return () => element.removeEventListener("ended", onEnd);
+  }, [element, onEnd]);
   useEffect(() => {
     const direct = safeMedia(url),
       fallback = safeMedia(relay);
@@ -72,8 +85,9 @@ export default function Media({
         (location.protocol === "https:" && direct.startsWith("http:")))
         ? fallback
         : direct;
-    const el = ref.current;
-    if (!el || !src) {
+    const el = element;
+    if (!el) return;
+    if (!src) {
       setFailed(true);
       return;
     }
@@ -270,13 +284,13 @@ export default function Media({
       el.removeAttribute("src");
       el.load();
     };
-  }, [url, relay, forceRelay, attempt, live, preferMse]);
+  }, [element, url, relay, forceRelay, attempt, live, preferMse]);
   useEffect(() => {
     if (failed) probe.current?.onFailure();
   }, [failed]);
   useEffect(() => {
-    if (!startup || !ref.current) return;
-    const el = ref.current;
+    if (!startup || !element) return;
+    const el = element;
     let active = true,
       requested = false;
     function ready() {
@@ -327,21 +341,16 @@ export default function Media({
       el.removeEventListener("playing", ready);
       el.removeEventListener("pause", paused);
     };
-  }, [!!startup, autoplay]);
+  }, [element, !!startup, autoplay]);
   useEffect(() => {
-    if (ref.current) ref.current.playbackRate = speed;
-  }, [speed, url]);
+    if (element) element.playbackRate = speed;
+  }, [element, speed, url]);
+  const preload = live ? "none" : startup ? "auto" : "metadata";
   return (
     <div className="media-block">
-      <video
-        ref={ref}
-        aria-label={title}
-        controls
-        playsInline
-        preload={live ? "none" : startup ? "auto" : "metadata"}
-        poster={cover || undefined}
-        onEnded={onEnd}
-      />
+      {renderPlayer ? renderPlayer({ onVideo: setElement, title, cover, preload }) : (
+        <video ref={setElement} aria-label={title} controls playsInline preload={preload} poster={cover || undefined} />
+      )}
       {failed && (
         <Problem retry={() => retry((n) => n + 1)}>
           {t(

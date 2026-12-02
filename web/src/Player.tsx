@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Link,
   useLocation,
@@ -11,13 +11,6 @@ import {
   ChevronLeft,
   SkipForward,
   UsersRound,
-  Gauge,
-  Pin,
-  PinOff,
-  SlidersHorizontal,
-  Maximize,
-  Minimize,
-  Monitor,
 } from "lucide-react";
 import {
   client,
@@ -38,6 +31,8 @@ import { Button, Empty, Problem, Waiting } from "./ui";
 import { useEnabledSourceKeys, usePluginEnabled, usePlugins } from "./plugins";
 import { useText } from "./preferences";
 import Media from "./media";
+import ArtMedia from "./player-tools/ArtMedia";
+import PlayerTools from "./PlayerTools";
 import { canReadMirrors, signedRelayUrl } from "./smartSources";
 import { savedValue, storeValue } from "./player-tools/playback";
 import AggregatePlayer, {
@@ -107,7 +102,6 @@ function explicitEpisode(params: URLSearchParams) {
 function explicitTime(params: URLSearchParams) {
   return numberParam(params.get("t")) ?? numberParam(params.get("time"));
 }
-const PlayerTools = lazy(() => import("./PlayerTools"));
 function Watch({
   film,
   record,
@@ -129,27 +123,9 @@ function Watch({
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const stage = useRef<HTMLDivElement>(null);
   const webToggle = useRef<HTMLButtonElement>(null);
-  const toolsId = useId();
   const [webFullscreen, setWebFullscreen] = useState(false);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   const [fullscreenError, setFullscreenError] = useState(false);
-  const [autoHideTools, setAutoHideTools] = useState(
-    () => savedValue("lune.autoHidePlayerTools") === "true",
-  );
-  const [playingVideo, setPlayingVideo] = useState<HTMLVideoElement | null>(null);
-  const [touchTools, setTouchTools] = useState(false);
-  const floatingTools = autoHideTools && !!video && playingVideo === video;
-  useEffect(() => {
-    if (!video) return;
-    const events = ["play", "pause", "ended", "emptied"];
-    function update() {
-      setPlayingVideo(video && !video.paused && !video.ended ? video : null);
-      setTouchTools(false);
-    }
-    update();
-    for (const name of events) video.addEventListener(name, update);
-    return () => { for (const name of events) video.removeEventListener(name, update); };
-  }, [video]);
   useEffect(() => {
     function sync() {
       setNativeFullscreen(stage.current === document.fullscreenElement);
@@ -305,11 +281,12 @@ function Watch({
       state: loc.state,
     });
   }
-  const currentName = episodeName(
+  const episodeTitle = episodeName(
     film.episodes_titles?.[episode - 1],
     episode,
     t,
   );
+  const currentName = episodeTitle === film.title ? "" : episodeTitle;
   const currentLabel =
     episodes.length > 1
       ? [t(`第 ${episode} 集`, `Episode ${episode}`), currentName]
@@ -407,6 +384,36 @@ function Watch({
               key={`${key}:${episode}`}
               title={[film.title, currentLabel].filter(Boolean).join(" · ")}
               onElement={setVideo}
+              renderPlayer={(element) => (
+                <ArtMedia {...element}>
+                  {(controls) => (
+                    <PlayerTools
+                      account={user}
+                      controls={controls}
+                      video={controls.art.video}
+                      mirror={canMirror ? { enabled: mirrorEnabled, setEnabled: setMirrorEnabled } : undefined}
+                      source={film.source}
+                      id={film.id}
+                      title={film.title}
+                      episode={episode}
+                      url={film.playback_urls?.[episode - 1] || episodes[episode - 1]}
+                      webToggle={webToggle}
+                      webFullscreen={webFullscreen}
+                      nativeFullscreen={nativeFullscreen}
+                      changeWebFullscreen={() => {
+                        setWebFullscreen(!webFullscreen);
+                        webToggle.current?.focus();
+                      }}
+                      changeNativeFullscreen={toggleNativeFullscreen}
+                      speed={speed}
+                      changeSpeed={(value) => {
+                        storeValue("lune.speed", String(value));
+                        setSpeed(value);
+                      }}
+                    />
+                  )}
+                </ArtMedia>
+              )}
               autoplay={autoplayEpisode === episode}
               startup={
                 startup && {
@@ -453,133 +460,10 @@ function Watch({
           ) : (
             <Empty title={t("暂无可播放的剧集", "No playable episodes")} />
           )}
-          {episodes.length > 0 && (
-            <div className="cinema-tools-area" data-floating={floatingTools || undefined} data-revealed={touchTools || undefined}>
-              <div className="cinema-toolbar" id={toolsId}>
-                <div className="cinema-toolbar-content">
-                  <Suspense fallback={null}>
-                    {video && episodes.length > 0 && (
-                      <PlayerTools
-                        video={video}
-                        mirror={
-                          canMirror
-                            ? {
-                                enabled: mirrorEnabled,
-                                setEnabled: setMirrorEnabled,
-                              }
-                            : undefined
-                        }
-                        source={film.source}
-                        id={film.id}
-                        title={film.title}
-                        episode={episode}
-                        url={
-                          film.playback_urls?.[episode - 1] || episodes[episode - 1]
-                        }
-                      />
-                    )}
-                  </Suspense>
-                  <label className="cinema-speed">
-                    <Gauge size={17} aria-hidden="true" />
-                    <span>{t("播放速度", "Playback speed")}</span>
-                    <select
-                      value={speed}
-                      onChange={(e) => {
-                        const value = Number(e.target.value);
-                        setSpeed(value);
-                        try {
-                          localStorage.setItem("lune.speed", String(value));
-                        } catch {
-                          /* private browsing */
-                        }
-                      }}
-                    >
-                      {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => (
-                        <option key={s} value={s}>
-                          {s}×
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                <div className="cinema-utility">
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-pressed={!autoHideTools}
-                    aria-label={t("固定播放工具", "Pin player tools")}
-                    title={
-                      autoHideTools
-                        ? t("固定播放工具", "Pin player tools")
-                        : t("取消固定 · 自动隐藏", "Unpin and auto-hide player tools")
-                    }
-                    onClick={() => {
-                      const next = !autoHideTools;
-                      setAutoHideTools(next);
-                      setTouchTools(false);
-                      storeValue("lune.autoHidePlayerTools", String(next));
-                    }}
-                  >
-                    {autoHideTools ? (
-                      <PinOff size={17} aria-hidden />
-                    ) : (
-                      <Pin size={17} aria-hidden />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    ref={webToggle}
-                    aria-pressed={webFullscreen}
-                    aria-label={t("网页全屏", "Web fullscreen")}
-                    title={t("网页全屏", "Web fullscreen")}
-                    onClick={() => {
-                      setWebFullscreen(!webFullscreen);
-                      webToggle.current?.focus();
-                    }}
-                  >
-                    <Monitor size={17} aria-hidden />
-                  </button>
-                  {(document.fullscreenEnabled ||
-                    (video && "webkitEnterFullscreen" in video)) && (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-pressed={nativeFullscreen}
-                      aria-label={t("全屏", "Fullscreen")}
-                      title={t("全屏", "Fullscreen")}
-                      onClick={() => void toggleNativeFullscreen()}
-                    >
-                      {nativeFullscreen ? (
-                        <Minimize size={17} aria-hidden />
-                      ) : (
-                        <Maximize size={17} aria-hidden />
-                      )}
-                    </button>
-                  )}
-                </div>
-                {fullscreenError && (
-                  <p className="cinema-fullscreen-error" role="status">
-                    {t(
-                      "浏览器未能进入全屏。",
-                      "The browser could not enter fullscreen.",
-                    )}
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
-          {floatingTools && (
-            <button
-              type="button"
-              className="cinema-tools-reveal icon-btn"
-              aria-label={touchTools ? t("隐藏播放工具", "Hide player tools") : t("显示播放工具", "Show player tools")}
-              aria-controls={toolsId}
-              aria-expanded={touchTools}
-              onClick={() => setTouchTools(!touchTools)}
-            >
-              <SlidersHorizontal size={18} aria-hidden="true" />
-            </button>
+          {fullscreenError && (
+            <p className="cinema-fullscreen-error" role="status">
+              {t("浏览器未能进入全屏。", "The browser could not enter fullscreen.")}
+            </p>
           )}
         </div>
       </div>

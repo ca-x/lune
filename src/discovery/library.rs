@@ -3,8 +3,10 @@ use super::settings::Provider;
 use crate::{AppState, Error, plugins};
 use serde_json::Value;
 
-#[derive(Clone)]
-pub(crate) struct DoubanCatalog;
+#[derive(Clone, Default)]
+pub(crate) struct DoubanCatalog {
+    pub(super) cache: super::provider_routes::DoubanCache,
+}
 
 impl DoubanCatalog {
     pub(crate) fn configured(&self, config: &Value) -> bool {

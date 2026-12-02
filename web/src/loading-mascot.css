@@ -1,0 +1,36 @@
+.loading-mascot {
+  position: relative;
+  display: block;
+  flex: none;
+  inline-size: 1.8rem;
+  aspect-ratio: 236 / 240;
+  overflow: clip;
+}
+.loading-mascot[data-size="medium"] { inline-size: 2.5rem; }
+.loading-mascot[data-size="large"] { inline-size: clamp(4.45rem, 8vw, 5.5rem); }
+.loading-mascot > span {
+  position: absolute;
+  inset-block-start: calc(-100% * 235 / 240);
+  left: 0;
+  width: calc(100% * 2172 / 236);
+  aspect-ratio: 2172 / 724;
+  background: url("./source-loading.webp") left top / 100% 100% no-repeat;
+  transform: translateX(calc(-100% * 6 / 2172));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .loading-mascot > span {
+    animation: mascot-wave 1.38s steps(1, end) 3;
+  }
+}
+/* Match the original sheet's uneven gutters without shifting the viewport. */
+@keyframes mascot-wave {
+  0% { transform: translateX(calc(-100% * 6 / 2172)); }
+  12% { transform: translateX(calc(-100% * 246 / 2172)); }
+  23% { transform: translateX(calc(-100% * 484 / 2172)); }
+  34% { transform: translateX(calc(-100% * 720 / 2172)); }
+  45% { transform: translateX(calc(-100% * 952 / 2172)); }
+  56% { transform: translateX(calc(-100% * 1190 / 2172)); }
+  67% { transform: translateX(calc(-100% * 1434 / 2172)); }
+  78% { transform: translateX(calc(-100% * 1674 / 2172)); }
+  89%, 100% { transform: translateX(calc(-100% * 1910 / 2172)); }
+}

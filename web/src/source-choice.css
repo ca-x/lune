@@ -194,37 +194,6 @@
   color: #c4d5df;
   font-size: 0.95rem;
 }
-.aggregate-loading-signal {
-  position: relative;
-  display: grid;
-  place-items: center;
-  inline-size: 3.25rem;
-  block-size: 3.25rem;
-  border: 1px solid #50807b;
-  border-radius: 50%;
-  background: #1c383e;
-  color: var(--signal);
-}
-.aggregate-loading-signal::after {
-  content: "";
-  position: absolute;
-  inset: -0.35rem;
-  border: 1px solid currentColor;
-  border-radius: inherit;
-  opacity: 0.45;
-  pointer-events: none;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .aggregate-loading-signal::after {
-    animation: aggregate-signal 1.8s ease-out infinite;
-  }
-}
-@keyframes aggregate-signal {
-  to {
-    opacity: 0;
-    transform: scale(1.35);
-  }
-}
 .aggregate-loading-progress {
   display: grid;
   align-content: end;
@@ -232,7 +201,7 @@
   inline-size: min(100%, 22rem);
   min-block-size: 2.25rem;
 }
-.aggregate-loading-progress progress {
+.aggregate-loading-progress progress[value] {
   appearance: none;
   display: block;
   inline-size: 100%;
@@ -270,17 +239,8 @@
   gap: 0.75rem;
   text-align: start;
 }
-.aggregate-loading[data-compact] .aggregate-loading-signal {
-  flex: none;
-  inline-size: 2rem;
-  block-size: 2rem;
-}
-.aggregate-loading[data-compact] .aggregate-loading-signal svg {
-  inline-size: 1rem;
-  block-size: 1rem;
-}
 @media (forced-colors: active) {
-  .aggregate-loading-progress progress {
+  .aggregate-loading-progress progress[value] {
     appearance: auto;
   }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "lune"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2024"
 rust-version = "1.95"
 description = "Self-hosted video library with an embedded React client"
@@ -32,6 +32,7 @@ futures-util = "0.3"
 html-escape = "0.2"
 http-body = "1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+moka = { version = "0.12", features = ["future"] }
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
 tempfile = "3"
 tokio-util = "0.7"

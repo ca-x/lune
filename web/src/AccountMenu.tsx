@@ -37,7 +37,7 @@ import {
   type ThemeMode,
 } from "./preferences";
 import { Button, Problem } from "./ui";
-import type { Session } from "./api";
+import { useApi, type Session } from "./api";
 import { ProfileAvatar, ProfileName } from "./ProfileIdentity";
 
 function AppearanceChoices() {
@@ -190,6 +190,7 @@ function AccountPanel({
   const resourceSearch = usePluginEnabled("resource-search");
   const magnet = usePluginEnabled("magnet-player");
   const downloads = usePluginEnabled("qbittorrent");
+  const videoDownloads = useApi<{ download: boolean }>("/api/player-tools/capabilities");
   const location = useLocation();
   const profileSection = new URLSearchParams(location.search).get("section");
   function current(path: string, section: string | null = null) {
@@ -307,8 +308,8 @@ function AccountPanel({
               {magnet && <Link className="account-action" to="/magnet" aria-current={current("/magnet")} onClick={close}>
                 <Magnet size={18} aria-hidden />{t("磁力播放", "Magnet player")}
               </Link>}
-              {downloads && <Link className="account-action" to="/downloads" aria-current={current("/downloads")} onClick={close}>
-                <Download size={18} aria-hidden />{t("远程下载", "Remote downloads")}
+              {(downloads || videoDownloads.data?.download) && <Link className="account-action" to="/downloads" aria-current={current("/downloads")} onClick={close}>
+                <Download size={18} aria-hidden />{t("下载", "Downloads")}
               </Link>}
               {watchTogether && (
                 <Link

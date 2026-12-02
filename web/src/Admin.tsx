@@ -195,8 +195,8 @@ function Subscription({
         </label>
         <p id="subscription-format">
           {t(
-            "每行一个 HTTP(S) 地址，最多 16 个。支持 JSON 和 Base58。",
-            "Enter one HTTP(S) URL per line, up to 16. JSON and Base58 are supported.",
+            "每行一个 HTTP(S) 地址，支持 JSON 和 Base58。订阅越多，读取和合并可能越慢。",
+            "Enter one HTTP(S) URL per line. JSON and Base58 are supported. More subscriptions can take longer to fetch and merge.",
           )}
         </p>
         <Button

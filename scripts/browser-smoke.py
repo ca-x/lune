@@ -104,7 +104,7 @@ def play(page, name, mobile=False):
         # A mobile browser can defer the first HLS segment until a user starts playback.
         page.wait_for_function("document.querySelector('video')?.src", timeout=15_000)
         if not mobile:
-            page.get_by_role('button', name='Playback', exact=True).wait_for()
+            page.get_by_role('button', name='Player settings', exact=True).wait_for()
             video.focus()
         if video.evaluate('v => v.paused'):
             if mobile:
@@ -165,11 +165,15 @@ def keyboard(page):
     page.keyboard.press('f')
     page.wait_for_function('!document.fullscreenElement')
     # A focused form control retains its own normal arrow-key behavior.
+    settings = page.get_by_role('button', name='Player settings', exact=True)
+    settings.press('Enter')
     speed = page.get_by_role('combobox', name='Playback speed')
     speed.focus()
     speed.press('ArrowDown')
     check(speed.input_value() == '1.25', 'ArrowDown did not change the focused speed selector')
     check(video.evaluate('v => v.paused && v.volume === 1'), 'page shortcut consumed a form control key')
+    page.keyboard.press('Escape')
+    check(settings.evaluate('el => el === document.activeElement'), 'closing settings did not return focus')
     print('PASS  Page-focused playback, seeking, fullscreen and native speed selector keyboard controls', flush=True)
 
 

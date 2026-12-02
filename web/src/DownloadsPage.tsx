@@ -14,6 +14,8 @@ import IdentityDialog from "./IdentityDialog";
 import { usePlugins } from "./plugins";
 import { useText } from "./preferences";
 import { Button, Problem, Waiting } from "./ui";
+import { TaskFeedback } from "./player-tools/OfflinePanel";
+import { cancelVideoTask, removeVideoTask, useVideoTasks } from "./player-tools/videoDownloadTasks";
 
 type Instance = {
   id: string;
@@ -658,6 +660,32 @@ function DirectDownload({ owner }: { owner: boolean }) {
   );
 }
 
+function VideoDownloads({ user }: { user: string }) {
+  const t = useText();
+  const tasks = useVideoTasks(user);
+  const capabilities = useApi<{ download: boolean }>("/api/player-tools/capabilities");
+  if (!capabilities.data?.download && !tasks.length) return null;
+  return (
+    <section id="video-downloads" className="download-card video-downloads" aria-labelledby="video-downloads-heading">
+      <h2 id="video-downloads-heading">{t("视频下载任务", "Video downloads")}</h2>
+      {tasks.length ? (
+        <ul className="download-instances">
+          {tasks.map((task) => (
+            <li key={task.id}>
+              <div><strong>{task.filename}</strong><TaskFeedback task={task} t={t} /></div>
+              {task.status === "saving" ? (
+                <Button className="secondary" onPress={() => cancelVideoTask(task)}>{t("取消下载", "Cancel download")}</Button>
+              ) : task.status !== "finishing" && (
+                <Button className="secondary" onPress={() => removeVideoTask(task)}>{t("移除记录", "Remove entry")}</Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="download-hint">{t("此标签页暂无视频下载任务。", "No video downloads in this tab yet.")}</p>}
+    </section>
+  );
+}
+
 export default function DownloadsPage() {
   const t = useText(),
     { list, permissions, user } = usePlugins(),
@@ -670,6 +698,7 @@ export default function DownloadsPage() {
       <header className="page-intro">
         <h1>{t("下载", "Downloads")}</h1>
       </header>
+      {!accountChanged && user && <VideoDownloads user={user} />}
       {accountChanged ? (
         <DownloadAccountChanged />
       ) : list.isPending ? (

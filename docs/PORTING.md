@@ -37,7 +37,13 @@
 | `NetDiskConfig` | `enabled`、`pansouUrl` 和可选的 `enabledCloudTypes`。 |
 | `AIRecommendConfig` | `enabled`、`apiUrl`、`apiKey` 和 `model`。需要兼容 OpenAI 的服务。 |
 | `DanmuApiConfig` | `enabled`、`useCustomApi`。自建服务另设 `customApiUrl` 和可选的 `customToken`。 |
-| `DownloadConfig` | `enabled` 控制浏览器导出。支持渐进视频和有限时长、可独立播放的 HLS，HLS 以本地清单与分片 ZIP 导出。 |
+| `DownloadConfig` | `enabled` 控制浏览器导出。直链视频保留原格式。有限时长的 HLS 支持 ZIP，符合条件的连续 MPEG-TS 分片也可导出 TS 或封装为 MP4。下载任务在同一标签页内可查看和取消。 |
+
+## 豆瓣缓存
+
+豆瓣和管理员配置的代理仍是数据来源。月白将已解析片单和已验证图片分别放进有容量上限的进程缓存。缓存可丢弃并从来源重建，重启后首次访问会回源。缓存键使用实际线路、完整目标 URL 和直连请求所用凭据的摘要。改动线路或凭据会生成新键。
+
+片单最多缓存 16 MiB。成功结果新鲜 30 分钟，同一键同时只执行一次回源。上游超时、限流或临时故障时，旧结果最多使用到最近一次成功后的 24 小时，30 秒后允许再检查。账号权限和插件开关在查缓存前校验。经月白代理的海报最多缓存 64 MiB，有效期 24 小时，浏览器凭 ETag 重用其已有字节。浏览器直连或个人自定义图片线路时，缓存由对应服务控制。
 
 ## 用户体验复审
 

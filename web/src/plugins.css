@@ -152,5 +152,44 @@
   }
 }
 
-.plugin-description { margin: 0.2rem 0 0.6rem; color: var(--muted); }
-.plugin-description a { color: var(--accent); text-decoration: underline; text-underline-offset: 0.18em; }
+.plugin-row-actions {
+  display: flex;
+  align-items: center;
+  padding-inline-start: 1rem;
+}
+.plugin-row-actions .plugin-toggle {
+  padding-inline-start: 0.5rem;
+}
+.plugin-action.icon-btn {
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  flex: none;
+  padding: 0;
+  color: var(--muted);
+  border-color: transparent;
+  background: transparent;
+}
+@media (hover: hover) and (pointer: fine) {
+  .plugin-action.icon-btn:hover { background: var(--soft); color: var(--text); }
+}
+.plugin-action.icon-btn:active { background: var(--soft); color: var(--accent); }
+.plugin-tip {
+  max-inline-size: min(21rem, calc(100vw - 2rem));
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 8px 22px rgb(0 0 0 / 14%);
+  font-size: 0.875rem;
+  transform-origin: var(--trigger-anchor-point, top right);
+}
+.plugin-tip p { margin: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .plugin-action { transition: scale 110ms var(--ease-out); }
+  .plugin-action:active { scale: 0.94; }
+  .plugin-tip[data-entering] { animation: plugin-tip-in 140ms var(--ease-out); }
+  @keyframes plugin-tip-in { from { opacity: 0; scale: 0.98; } }
+}

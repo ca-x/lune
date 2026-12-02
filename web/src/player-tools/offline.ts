@@ -8,6 +8,11 @@ export type Plan = {
   playlist?: Playlist;
   size?: number;
 };
+export type ExportFormat = "original" | "zip" | "ts" | "mp4";
+export function availableFormats(plan: Plan): ExportFormat[] {
+  if (!plan.playlist) return ["original"];
+  return plan.playlist.transportStream ? ["zip", "ts", "mp4"] : ["zip"];
+}
 export type Progress = {
   bytes: number;
   part: number;
@@ -82,16 +87,18 @@ export async function prepare(
   throw new Error("format");
 }
 
-export async function exportEpisode(
+async function exportEpisode(
   plan: Plan,
   disk: Disk,
   signal: AbortSignal,
   update: (p: Progress) => void,
+  format: ExportFormat,
 ) {
   let bytes = 0,
     part = 0,
     lastUpdate = 0;
-  const parts = plan.playlist?.assets.length || 1;
+  const joined = format === "ts" || format === "mp4" ? plan.playlist?.transportStream : undefined;
+  const parts = joined?.length ?? plan.playlist?.assets.length ?? 1;
   const report = (retry = false) => {
     lastUpdate = Date.now();
     update({ bytes, part, parts, retry });
@@ -130,7 +137,41 @@ export async function exportEpisode(
     part++;
     report();
   }
-  if (plan.playlist) {
+  if (joined) {
+    const mp4 = format === "mp4" ? await import("./transmux").then(({ mp4Writer }) => mp4Writer(disk)) : undefined;
+    let written = 0;
+    for (const asset of joined) {
+      signal.throwIfAborted();
+      const start = written;
+      let size = 0;
+      const chunks: Uint8Array<ArrayBuffer>[] = [];
+      await copy(asset.url, {
+        write: async (data) => {
+          for (let i = (188 - size % 188) % 188; i < data.length; i += 188) {
+            if (data[i] !== 0x47) throw new Error("join");
+          }
+          size += data.length;
+          if (mp4) {
+            if (size > 32 * 1024 * 1024) throw new Error("join");
+            chunks.push(data);
+          } else await disk.write(data);
+        },
+        reset: async () => {
+          size = 0;
+          chunks.length = 0;
+          if (!mp4) {
+            await disk.truncate(start);
+            await disk.seek(start);
+          }
+        },
+      });
+      if (!size || size % 188) throw new Error("join");
+      if (mp4) await mp4(chunks);
+      else written += size;
+    }
+  } else if (format === "ts" || format === "mp4") {
+    throw new Error("join");
+  } else if (plan.playlist) {
     const zip = new Zip(disk);
     const manifest = await zip.entry("index.m3u8");
     await manifest.write(new TextEncoder().encode(plan.playlist.manifest));
@@ -156,7 +197,7 @@ export async function exportEpisode(
 
 type Destination = {
   disk: FileSystemWritableFileStream;
-  commit: () => Promise<void>;
+  commit: (signal: AbortSignal) => Promise<void>;
   discard: () => Promise<void>;
 };
 type Picker = (options: {
@@ -174,12 +215,16 @@ export function canStreamToDisk() {
       "createWritable" in FileSystemFileHandle.prototype)
   );
 }
-export async function destination(filename: string): Promise<Destination> {
+async function destination(filename: string): Promise<Destination> {
   const choose = picker();
   if (choose) {
     const handle = await choose.call(window, { suggestedName: filename });
     const disk = await handle.createWritable();
-    return { disk, commit: () => disk.close(), discard: () => disk.abort() };
+    return {
+      disk,
+      commit: (signal) => { signal.throwIfAborted(); return disk.close(); },
+      discard: () => disk.abort(),
+    };
   }
   const root = await navigator.storage.getDirectory();
   const dir = await root.getDirectoryHandle("lune-exports", { create: true });
@@ -207,9 +252,11 @@ export async function destination(filename: string): Promise<Destination> {
         await cleanup();
       }
     },
-    commit: async () => {
+    commit: async (signal) => {
       await disk.close();
-      const objectUrl = URL.createObjectURL(await handle.getFile());
+      const file = await handle.getFile();
+      signal.throwIfAborted();
+      const objectUrl = URL.createObjectURL(file);
       const link = document.createElement("a");
       link.href = objectUrl;
       link.download = filename;
@@ -222,4 +269,20 @@ export async function destination(filename: string): Promise<Destination> {
       }, 120000);
     },
   };
+}
+
+export async function saveEpisode(
+  plan: Plan, format: ExportFormat, filename: string, signal: AbortSignal,
+  update: (progress: Progress) => void, finishing: () => void,
+) {
+  const output = await destination(filename);
+  try {
+    signal.throwIfAborted();
+    await exportEpisode(plan, output.disk, signal, update, format);
+    finishing();
+    await output.commit(signal);
+  } catch (error) {
+    await output.discard().catch(() => {});
+    throw error;
+  }
 }

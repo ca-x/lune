@@ -61,6 +61,7 @@ import "./style.css";
 import "./settings.css";
 import "./navigation.css";
 import { DailyArtwork, Startup, useLoginArtwork, useRememberLoginArtwork } from "./DailyArtwork";
+import { clearVideoTasks } from "./player-tools/videoDownloadTasks";
 const Plugins = lazy(() => import("./PluginsPage"));
 const PlaybackSources = lazy(() => import("./PlaybackSources"));
 const Profile = lazy(() => import("./Profile"));
@@ -407,6 +408,10 @@ function App() {
       }
     },
   });
+  const account = session.data?.username;
+  useEffect(() => () => {
+    if (account) clearVideoTasks();
+  }, [account]);
   if (session.isPending) return <Startup />;
   if (session.isError)
     return (

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import type Artplayer from "artplayer";
+import type { Mode, Result as Danmuku } from "artplayer-plugin-danmuku";
 import { api, query } from "../api";
 import { overlay, type Comment } from "./overlay";
 import type { PlayerToolsProps, Text } from "../PlayerTools";
@@ -10,12 +12,12 @@ type Episode = {
 };
 type Show = { animeId: number; animeTitle: string; episodes: Episode[] };
 export function DanmuPanel({
-  video,
+  art,
   title,
   episode,
   t,
   open,
-}: PlayerToolsProps & { t: Text; open: boolean }) {
+}: PlayerToolsProps & { art: Artplayer; t: Text; open: boolean }) {
   const [term, setTerm] = useState(title),
     [shows, setShows] = useState<Show[]>([]),
     [show, setShow] = useState(0);
@@ -26,15 +28,77 @@ export function DanmuPanel({
     [busy, setBusy] = useState(false),
     [status, setStatus] = useState("");
   const controller = useRef<AbortController | null>(null);
+  const renderQueue = useRef(Promise.resolve());
+  const [renderer, setRenderer] = useState<Danmuku>();
+  const [opacity, setOpacity] = useState(0.8);
+  const [fontSize, setFontSize] = useState(24);
+  const [antiOverlap, setAntiOverlap] = useState(true);
   useEffect(() => () => controller.current?.abort(), []);
+  const hasComments = items.length > 0;
+  useEffect(() => {
+    if (!hasComments) return;
+    let active = true;
+    void import("artplayer-plugin-danmuku").then(async ({ default: plugin }) => {
+      if (!active || art.isDestroy) return;
+      if (!art.plugins.artplayerPluginDanmuku) {
+        // The plugin renders the overlay. Lune supplies bilingual controls and the authorized source.
+        await art.plugins.add(plugin({ danmuku: [], emitter: false, mount: document.createElement("div"), margin: [8, "60%"] }));
+        // A plugin installed during playback has missed the media's initial `playing` event.
+        if (active && !art.isDestroy && art.playing) art.emit("video:playing", new Event("playing"));
+      }
+      if (active && !art.isDestroy) setRenderer(art.plugins.artplayerPluginDanmuku as Danmuku);
+    }).catch(() => { if (active) setStatus("error"); });
+    return () => { active = false; };
+  }, [art, hasComments]);
+  useEffect(() => {
+    if (!renderer) return;
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    let active = true;
+    let revision = 0;
+    function load() {
+      const request = ++revision;
+      renderQueue.current = renderQueue.current.then(async () => {
+        if (!active || request !== revision || art.isDestroy || !renderer) return;
+        renderer.config({
+          ...renderer.option,
+          danmuku: items.map((comment) => ({
+            ...comment,
+            mode: (comment.mode === 2 ? 2 : comment.mode === 1 || reduced.matches ? 1 : 0) satisfies Mode,
+          })),
+        });
+        // Passing an array appends in ArtPlayer. Reload the configured array to replace it.
+        await renderer.load();
+      }).catch(() => { if (active) setStatus("error"); });
+    }
+    load();
+    reduced.addEventListener("change", load);
+    return () => {
+      active = false;
+      reduced.removeEventListener("change", load);
+    };
+  }, [art, renderer, items]);
+  useEffect(() => {
+    if (!renderer) return;
+    renderer.config({ ...renderer.option, opacity, fontSize, antiOverlap });
+    if (visible) renderer.show();
+    else renderer.hide();
+  }, [renderer, visible, opacity, fontSize, antiOverlap]);
   const trackName = t("弹幕", "Danmu");
-  useEffect(
-    () =>
-      video && visible && items.length
-        ? overlay(video, items, trackName)
-        : undefined,
-    [video, visible, items, trackName],
-  );
+  useEffect(() => {
+    const video = art.video as HTMLVideoElement & { webkitDisplayingFullscreen?: boolean };
+    if (!visible || !items.length || !("webkitDisplayingFullscreen" in video)) return;
+    let cleanup: ReturnType<typeof overlay>;
+    function enter() { cleanup ??= overlay(video, items, trackName); }
+    function exit() { cleanup?.(); cleanup = undefined; }
+    video.addEventListener("webkitbeginfullscreen", enter);
+    video.addEventListener("webkitendfullscreen", exit);
+    if (video.webkitDisplayingFullscreen) enter();
+    return () => {
+      video.removeEventListener("webkitbeginfullscreen", enter);
+      video.removeEventListener("webkitendfullscreen", exit);
+      exit();
+    };
+  }, [art, items, trackName, visible]);
   async function run(work: (signal: AbortSignal) => Promise<void>) {
     controller.current?.abort();
     const request = new AbortController();
@@ -126,6 +190,19 @@ export function DanmuPanel({
           </label>
         )}
       </div>
+      {renderer && visible && (
+        <div className="art-danmu-style">
+          <label>{t(`不透明度 ${Math.round(opacity * 100)}%`, `Opacity ${Math.round(opacity * 100)}%`)}
+            <input type="range" min="0.1" max="1" step="0.1" value={opacity} onChange={(event) => setOpacity(Number(event.target.value))} />
+          </label>
+          <label>{t(`字号 ${fontSize} px`, `Text size ${fontSize} px`)}
+            <input type="range" min="14" max="36" value={fontSize} onChange={(event) => setFontSize(Number(event.target.value))} />
+          </label>
+          <label className="pt-check"><input type="checkbox" checked={antiOverlap} onChange={(event) => setAntiOverlap(event.target.checked)} />
+            {t("防止弹幕重叠", "Prevent overlapping comments")}
+          </label>
+        </div>
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault();

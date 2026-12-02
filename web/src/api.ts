@@ -1,6 +1,7 @@
 import { localizedError } from "./messages";
 import { text } from "./preferences";
 import { QueryClient, useQuery } from "@tanstack/react-query";
+import { clearVideoTasks } from "./player-tools/videoDownloadTasks";
 
 export type Source = { key: string; name: string };
 export type Site = {
@@ -72,6 +73,7 @@ export const client = new QueryClient({
 });
 export function clearAuthenticatedSession() {
   // Keep the live session query attached to the app while notifying its observers.
+  clearVideoTasks();
   void client.cancelQueries();
   client.setQueryData(["/api/session"], null);
   client.removeQueries({ predicate: q => q.queryKey[0] !== "/api/session" });

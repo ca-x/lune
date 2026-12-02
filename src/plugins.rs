@@ -81,7 +81,11 @@ impl Runtime {
                 Tool,
                 crate::account::remote_backup::RemoteBackup::default()
             );
-            fixed_service!("douban-catalog", Metadata, crate::discovery::DoubanCatalog);
+            fixed_service!(
+                "douban-catalog",
+                Metadata,
+                crate::discovery::DoubanCatalog::default()
+            );
             fixed_service!("douban-data", Metadata, Acceleration::<0>);
             fixed_service!("douban-image", Metadata, Acceleration::<1>);
             fixed_service!("bangumi-data", Metadata, Acceleration::<2>);

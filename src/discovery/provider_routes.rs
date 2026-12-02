@@ -3,16 +3,21 @@ use std::{borrow::Cow, sync::LazyLock, time::Duration};
 
 use axum::{
     Extension,
+    body::{Body, Bytes},
     extract::{Path, Query, State},
-    http::{StatusCode, header},
-    response::IntoResponse,
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use url::Url;
 
 use super::{AppState, Error, Provider, Result, invalid_response, upstream_error, web_url};
+mod cache;
+pub(super) use cache::DoubanCache;
+use cache::{CacheKey, Poster};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Channel {
@@ -23,7 +28,7 @@ pub(super) enum Channel {
 }
 use Channel::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Route {
     Direct,
@@ -335,7 +340,7 @@ fn request(channel: Channel, config: &Value, (route, url): (Route, Url)) -> Resu
         && let Some(referer) = referer
     {
         request = request.header(header::REFERER, referer);
-        let cookie = super::settings::string(&config["DoubanConfig"], "cookies");
+        let cookie = douban_cookie(config, route);
         if !cookie.is_empty() {
             request = request.header(header::COOKIE, cookie);
         }
@@ -344,6 +349,13 @@ fn request(channel: Channel, config: &Value, (route, url): (Route, Url)) -> Resu
         request = request.header(header::REFERER, "https://movie.douban.com/");
     }
     Ok(request)
+}
+fn douban_cookie(config: &Value, route: Route) -> &str {
+    if route == Direct {
+        super::settings::string(&config["DoubanConfig"], "cookies")
+    } else {
+        ""
+    }
 }
 fn transport(err: reqwest::Error) -> Error {
     if err.is_timeout() {
@@ -388,10 +400,38 @@ pub(super) async fn data(
     official: Url,
 ) -> Result<Value> {
     let plan = plan(state, username, channel, config, requested, official).await?;
+    fetch_json(channel, config, plan).await
+}
+
+async fn fetch_json(channel: Channel, config: &Value, plan: (Route, Url)) -> Result<Value> {
     let response =
         response(request(channel, config, plan)?.header(header::ACCEPT, "application/json"))
             .await?;
     serde_json::from_slice(&body(response, 4 * 1024 * 1024).await?).map_err(|_| invalid_response())
+}
+
+pub(super) async fn douban_listing(
+    state: &AppState,
+    username: &str,
+    config: &Value,
+    requested: Option<Route>,
+    official: Url,
+    page: u32,
+    category: bool,
+) -> Result<Response> {
+    let resolved = plan(state, username, DoubanData, config, requested, official).await?;
+    let key = CacheKey::new(&resolved, douban_cookie(config, resolved.0));
+    let cache = &state.plugins.service::<super::DoubanCatalog>()?.cache;
+    let bytes = cache
+        .list(key, async {
+            let data = fetch_json(DoubanData, config, resolved).await?;
+            let list = super::catalogues::douban_page(&data, page, category)?;
+            serde_json::to_vec(&list)
+                .map(Bytes::from)
+                .map_err(Error::internal)
+        })
+        .await?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
 
 /// Prepare the fixed search endpoint after applying the same account and transport policy as details.
@@ -451,7 +491,8 @@ pub(super) async fn image(
     Path(provider): Path<String>,
     Query(q): Query<ImageQuery>,
     Extension(user): Extension<crate::account::User>,
-) -> Result<impl IntoResponse> {
+    headers: HeaderMap,
+) -> Result<Response> {
     let channel = match provider.as_str() {
         "douban" => DoubanImage,
         "bangumi" => BangumiImage,
@@ -460,24 +501,72 @@ pub(super) async fn image(
     let config = channel.provider().config(&state).await?;
     let original = original_image(channel, &q.url)?;
     let plan = plan(&state, &user.username, channel, &config, q.route, original).await?;
+    let key = (channel == DoubanImage).then(|| CacheKey::new(&plan, ""));
+    let load = async {
+        let (mime, bytes) = fetch_image(channel, &config, plan).await?;
+        let tag = format!("\"{:x}\"", Sha256::digest(&bytes));
+        Ok(Poster { bytes, mime, tag })
+    };
+    if let Some(key) = key {
+        let cache = &state.plugins.service::<super::DoubanCatalog>()?.cache;
+        let poster = cache.poster(key, load).await?;
+        // Check the validator only after resolving the live catalogue and route permissions.
+        let matched = headers
+            .get_all(header::IF_NONE_MATCH)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .map(str::trim)
+            .any(|tag| tag == "*" || tag.trim_start_matches("W/") == poster.tag);
+        let mut response = if matched {
+            image_response(poster.mime, "private, no-cache", Body::empty())
+        } else {
+            image_response(poster.mime, "private, no-cache", Body::from(poster.bytes))
+        };
+        if matched {
+            *response.status_mut() = StatusCode::NOT_MODIFIED;
+        }
+        response
+            .headers_mut()
+            .insert(header::ETAG, poster.tag.parse().map_err(Error::internal)?);
+        return Ok(response);
+    }
+    let poster = load.await?;
+    Ok(image_response(
+        poster.mime,
+        "private, no-store",
+        Body::from(poster.bytes),
+    ))
+}
+
+async fn fetch_image(
+    channel: Channel,
+    config: &Value,
+    plan: (Route, Url),
+) -> Result<(&'static str, Bytes)> {
     let response = response(
-        request(channel, &config, plan)?.header(header::ACCEPT, "image/avif,image/webp,image/*"),
+        request(channel, config, plan)?.header(header::ACCEPT, "image/avif,image/webp,image/*"),
     )
     .await?;
     let bytes = body(response, 8 * 1024 * 1024).await?;
     let mime = raster_type(&bytes).ok_or_else(invalid_response)?;
-    Ok((
+    Ok((mime, Bytes::from(bytes)))
+}
+
+fn image_response(mime: &'static str, cache_control: &'static str, body: Body) -> Response {
+    (
         [
             (header::CONTENT_TYPE, mime),
-            (header::CACHE_CONTROL, "private, no-store"),
+            (header::CACHE_CONTROL, cache_control),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (
                 header::CONTENT_SECURITY_POLICY,
                 "sandbox; default-src 'none'",
             ),
         ],
-        bytes,
-    ))
+        body,
+    )
+        .into_response()
 }
 
 // Some image relays send an attachment as application/octet-stream. Emit only known raster types.

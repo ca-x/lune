@@ -177,7 +177,7 @@ export function Startup() {
   return show ? (
     <main className="startup">
       <DailyArtwork />
-      <Waiting />
+      <Waiting prominent />
     </main>
   ) : (
     <Waiting />

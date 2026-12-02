@@ -14,7 +14,6 @@ use std::{
 const MAX_JSON: usize = 2 * 1024 * 1024;
 // Base58 conversion is quadratic. Large subscriptions can be served as plain JSON.
 const MAX_BASE58: usize = 64 * 1024;
-const MAX_FEEDS: usize = 16;
 const MEDIA_KEYS: [&str; 4] = ["api_site", "lives", "custom_category", "cache_time"];
 
 #[derive(Deserialize)]
@@ -70,14 +69,11 @@ fn normalize_urls<'a>(urls: impl IntoIterator<Item = &'a str>) -> Result<Vec<Str
     let mut result = Vec::new();
     for url in urls {
         if !http_url(url.trim()) {
-            return Err(Error::bad("use up to 16 HTTP(S) subscription URLs"));
+            return Err(Error::bad("invalid subscription URL"));
         }
         if let Some(key) = url_identity(url)
             && unique.insert(key.clone())
         {
-            if result.len() == MAX_FEEDS {
-                return Err(Error::bad("use up to 16 HTTP(S) subscription URLs"));
-            }
             result.push(key);
         }
     }
@@ -88,58 +84,73 @@ pub(super) fn configured_urls(sub: &Value) -> Result<Vec<String>, Error> {
     if let Some(urls) = sub.get("URLs") {
         let urls = urls
             .as_array()
-            .ok_or_else(|| Error::bad("use up to 16 HTTP(S) subscription URLs"))?;
+            .ok_or_else(|| Error::bad("invalid subscription URL"))?;
         return normalize_urls(urls.iter().map(|value| value.as_str().unwrap_or_default()));
     }
     normalize_urls(sub["URL"].as_str().filter(|url| http_url(url.trim())))
 }
 
 async fn download_all(client: &reqwest::Client, urls: &[String]) -> Result<Value, Error> {
-    let feeds: Vec<Value> = stream::iter(urls.iter().cloned().enumerate().map(
-        |(index, url)| async move {
-            download(client, &url)
-                .await
-                .map_err(|err| Error::bad(format!("subscription {}: {}", index + 1, err.1)))
-        },
-    ))
-    .buffered(4)
-    .try_collect()
-    .await?;
-    Ok(combine(feeds))
+    let feeds = stream::iter(
+        urls.iter()
+            .cloned()
+            .enumerate()
+            .map(|(index, url)| async move {
+                download(client, &url)
+                    .await
+                    .map_err(|err| Error::bad(format!("subscription {}: {}", index + 1, err.1)))
+            }),
+    )
+    .buffered(4);
+    futures_util::pin_mut!(feeds);
+    let mut combined = CombinedFeeds::new();
+    while let Some(feed) = feeds.try_next().await? {
+        combined.push(feed);
+    }
+    Ok(combined.media)
 }
 
-fn combine(feeds: Vec<Value>) -> Value {
-    // An absent group in the complete feed set removes only former subscription rows.
-    let mut combined = json!({"api_site":{},"lives":{},"custom_category":[]});
-    let mut categories = HashSet::new();
-    for feed in feeds {
+struct CombinedFeeds {
+    media: Value,
+    categories: HashSet<(String, String)>,
+}
+
+impl CombinedFeeds {
+    fn new() -> Self {
+        Self {
+            // An absent group in the complete feed set removes former subscription rows.
+            media: json!({"api_site":{},"lives":{},"custom_category":[]}),
+            categories: HashSet::new(),
+        }
+    }
+
+    fn push(&mut self, mut feed: Value) {
         for key in ["api_site", "lives"] {
             if let (Some(sources), Some(incoming)) =
-                (combined[key].as_object_mut(), feed[key].as_object())
+                (self.media[key].as_object_mut(), feed[key].as_object_mut())
             {
-                for (id, source) in incoming {
-                    sources.entry(id).or_insert_with(|| source.clone());
+                for (id, source) in std::mem::take(incoming) {
+                    sources.entry(id).or_insert(source);
                 }
             }
         }
         if let (Some(rows), Some(incoming)) = (
-            combined["custom_category"].as_array_mut(),
-            feed["custom_category"].as_array(),
+            self.media["custom_category"].as_array_mut(),
+            feed["custom_category"].as_array_mut(),
         ) {
-            for row in incoming {
+            for row in std::mem::take(incoming) {
                 let key = (row["type"].to_string(), row["query"].to_string());
-                if categories.insert(key) {
-                    rows.push(row.clone());
+                if self.categories.insert(key) {
+                    rows.push(row);
                 }
             }
         }
-        if combined.get("cache_time").is_none()
-            && let Some(ttl) = feed.get("cache_time")
+        if self.media.get("cache_time").is_none()
+            && let Some(ttl) = feed.get_mut("cache_time")
         {
-            combined["cache_time"] = ttl.clone();
+            self.media["cache_time"] = ttl.take();
         }
     }
-    combined
 }
 
 async fn download(client: &reqwest::Client, url: &str) -> Result<Value, Error> {
@@ -448,6 +459,17 @@ mod tests {
     }
 
     #[test]
+    fn accepts_more_than_sixteen_subscription_urls_and_deduplicates_them() {
+        let mut addresses: Vec<_> = (0..32)
+            .map(|i| format!("https://feeds.example/{i}"))
+            .collect();
+        addresses.push("https://FEEDS.example:443/0#hash".into());
+        let urls = configured_urls(&json!({ "URLs": addresses })).unwrap();
+        assert_eq!(urls.len(), 32);
+        assert!(urls[0].ends_with("/0") && urls[31].ends_with("/31"));
+    }
+
+    #[test]
     fn multiple_feeds_reconcile_once_and_prefer_the_first_matching_source() {
         let urls = configured_urls(&json!({"URLs":[
             "https://EXAMPLE.test/a#fragment", "https://example.test:443/a",
@@ -472,7 +494,11 @@ mod tests {
             "manual":{"api":"https://manual.test/catalog","name":"Manual"},
             "retired":{"api":"https://retired.test/catalog","from":"config"}
         },"lives":{"old":{"url":"https://old.test","from":"config"},"local":{"url":"https://local.test"}}});
-        let remote = combine(feeds);
+        let mut combined = CombinedFeeds::new();
+        for feed in feeds {
+            combined.push(feed);
+        }
+        let remote = combined.media;
         merge(&mut current, remote.clone());
         assert_eq!(current["api_site"].as_object().unwrap().len(), 3);
         assert_eq!(current["api_site"]["first"]["name"], "First");
