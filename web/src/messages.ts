@@ -1,5 +1,9 @@
 import { currentLang, text, type Lang } from "./preferences";
 
+export function localizedOidcName(name: string, lang: Lang = currentLang()) {
+  return lang === "zh" && name.toLowerCase() === "lazycat" ? "懒猫微服" : name;
+}
+
 export function localizedSiteName(name?: string, lang: Lang = currentLang()) {
   if (
     typeof name === "string" &&
@@ -173,6 +177,9 @@ const pairs: Message[] = [
     "subscription request failed",
   ],
   ["订阅地址无效", "Invalid subscription URL", "invalid subscription URL"],
+  ["请填写 1 至 16 个 HTTP(S) 订阅地址", "Use up to 16 HTTP(S) subscription URLs", "use up to 16 HTTP(S) subscription URLs"],
+  ["请填写至少一个订阅地址", "Enter at least one subscription URL", "at least one subscription URL is required"],
+  ["用户账号已变更，请关闭后重新打开管理窗口", "The member account changed. Close and reopen this dialog", "Member account changed"],
   [
     "订阅下载中断",
     "The subscription download was interrupted",
@@ -266,9 +273,17 @@ lookup.set("Unauthorized", statuses[401]);
 lookup.set("Forbidden", statuses[403]);
 lookup.set("Internal server error", statuses[500]);
 
-function knownMessage(raw: string) {
+function knownMessage(raw: string): string | undefined {
   const pair = lookup.get(raw);
   if (pair) return text(...pair);
+  const feed = /^subscription (\d+): (.+)$/.exec(raw);
+  if (feed) {
+    const detail = knownMessage(feed[2]);
+    return text(
+      `第 ${feed[1]} 个订阅读取失败。${detail ?? ""}`,
+      `Could not read subscription ${feed[1]}. ${detail ?? ""}`,
+    ).trim();
+  }
   // Preserve the exact configuration key so the owner can locate it in the editor.
   const source =
     /^((?:api_site|lives|live_sources)\..*) (?:needs a source key and an HTTP\(S\) |需要有效的标识和 HTTP\(S\) )(api|url)(?: 地址)?$/.exec(

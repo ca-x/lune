@@ -6,10 +6,8 @@
 .discovery-nav {
   display: flex;
   align-items: stretch;
-  gap: clamp(0.95rem, 2vw, 1.8rem);
-  overflow-x: auto;
-  overscroll-behavior-inline: contain;
-  scrollbar-width: thin;
+  flex-wrap: wrap;
+  gap: 0.25rem;
   border-block-end: 1px solid var(--line);
 }
 .discovery-nav a {
@@ -70,8 +68,8 @@
   gap: 1.4rem 1.2rem;
 }
 .discovery-results[data-layout='portrait'] {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(8.5rem, 13vw, 11rem)), 1fr));
-  gap: 1.15rem clamp(0.75rem, 1.4vw, 1.25rem);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--wall-column)), 1fr));
+  gap: var(--wall-row-gap) var(--wall-column-gap);
 }
 .discovery-results li {
   min-inline-size: 0;
@@ -238,4 +236,24 @@ button.discovery-card:is(:hover, :focus-visible) strong,
   .discovery-form button {
     flex: 1 1 auto;
   }
+}
+
+.discovery-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.6rem;
+}
+.discovery-results[data-layout='portrait'] li {
+  display: flex;
+  flex-direction: column;
+}
+.discovery-results[data-layout='portrait'] .discovery-card-actions {
+  margin-block-start: auto;
+}
+.discovery-results[data-layout='portrait'] .discovery-subtitle {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }

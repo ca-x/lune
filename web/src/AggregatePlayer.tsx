@@ -317,6 +317,7 @@ export default function AggregatePlayer({
     dispatch({ type: "retry" });
     search.retry();
   }
+  const showParallel = smart && !manual && probeMode() === "desktop";
   return (
     <>
       {!ready && (
@@ -410,20 +411,27 @@ export default function AggregatePlayer({
               </div>
             </details>
           )}
-          {smart && !manual && probeMode() === "desktop" && (
-            <label className="aggregate-parallel">
-              <input
-                type="checkbox"
-                checked={parallel}
-                onChange={(e) => setParallelSources(e.target.checked)}
-              />
-              {t("并行选源", "Prepare sources in parallel")}
-            </label>
-          )}
-          {exhausted && (
-            <Link className="text-action" to={query("/search", { q: term })}>
-              {t("查看全部搜索结果", "See all search results")}
-            </Link>
+          {(showParallel || exhausted) && (
+            <div className="aggregate-recovery">
+              {showParallel && (
+                <label className="aggregate-parallel">
+                  <input
+                    type="checkbox"
+                    checked={parallel}
+                    onChange={(e) => setParallelSources(e.target.checked)}
+                  />
+                  {t("并行选源", "Prepare sources in parallel")}
+                </label>
+              )}
+              {exhausted && (
+                <Link
+                  className="text-action"
+                  to={query("/search", { q: term })}
+                >
+                  {t("查看全部搜索结果", "See all search results")}
+                </Link>
+              )}
+            </div>
           )}
         </section>
       )}

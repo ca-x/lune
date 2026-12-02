@@ -25,13 +25,13 @@ docker compose up -d --build
 
 Open `http://localhost:3000` and sign in with the owner credentials. Compose persists the database in the `lune-data` volume. Set `LUNE_PORT` to change the host port.
 
-To use the published image, add `LUNE_IMAGE=ghcr.io/ca-x/lune:0.2.0` to `.env`, then run `docker compose pull` and `docker compose up -d --no-build`. Images are available for Linux amd64 and arm64.
+To use the published image, add `LUNE_IMAGE=ghcr.io/ca-x/lune:0.3.0` to `.env`, then run `docker compose pull` and `docker compose up -d --no-build`. Images are available for Linux amd64 and arm64.
 
 The LazyCat MicroServer package, installation guide and release history are available in the [LazyCat packaging repository](https://github.com/lazycat-contrib/lune-lzcapp).
 
 ### LazyCat sign-in and local accounts
 
-The LazyCat package gets its OIDC issuer, client ID and secret from the platform and enables automatic sign-in. On a fresh installation with registration open, the first user created through OIDC becomes an administrator. Subsequent users join as members. Existing installations keep their roles. The local deployment owner can sign in at `/login?method=local`. Explicit sign-out returns to that page.
+The LazyCat package gets its OIDC issuer, client ID and secret from the platform and starts authorization when a user chooses **Continue with LazyCat** on the sign-in page. On a fresh installation with registration open, the first user created through OIDC becomes an administrator. Subsequent users join as members. Existing installations keep their roles. The local deployment owner can sign in at `/login?method=local`. Explicit sign-out returns to that page.
 
 Members with an existing account can sign in with their password, open **Profile → Account settings** and link or unlink an identity. Linking requires authorization at the identity provider. For a manual platform integration, set `LUNE_OIDC_ISSUER`, `LUNE_OIDC_CLIENT_ID` and `LUNE_OIDC_CLIENT_SECRET`, and register `SITE_BASE/api/auth/oidc/callback/lazycat` at the provider. Set `LUNE_OIDC_AUTO_LOGIN=true` to enable automatic redirection. For a private CA, add its root certificate to the trust store in the LUNE runtime environment.
 

@@ -30,7 +30,12 @@ import IdentityDialog from "./IdentityDialog";
 const Permissions = lazy(() => import("./Permissions"));
 const SourceDiagnostics = lazy(() => import("./SourceDiagnostics"));
 type Config = Record<string, unknown>;
-type User = { username: string; role: string; banned: boolean };
+type User = {
+  username: string;
+  role: string;
+  banned: boolean;
+  createdAt: number;
+};
 type Invite = {
   code: string;
   disabled?: boolean;
@@ -40,6 +45,7 @@ type Invite = {
 };
 type SubscriptionSettings = {
   URL?: string;
+  URLs?: string[];
   AutoUpdate?: boolean;
   LastCheck?: string;
 };
@@ -63,10 +69,17 @@ function Subscription({
   const t = useText(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
-    [review, setReview] = useState(false);
+    [review, setReview] = useState(false),
+    [typed, setTyped] = useState<{ text: string; key: string }>();
   const current = readDraft(draft);
   const settings = current?.ConfigSubscribtion as
     SubscriptionSettings | undefined;
+  const urls = Array.isArray(settings?.URLs)
+    ? settings.URLs.filter((url) => typeof url === "string")
+    : typeof settings?.URL === "string" && settings.URL.trim()
+      ? [settings.URL]
+      : [];
+  const urlKey = JSON.stringify(urls);
   const previousDraft = useRef(draft);
   previousDraft.current = draft;
   function updateSettings(patch: SubscriptionSettings) {
@@ -76,8 +89,7 @@ function Subscription({
   }
   async function fetchSources(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const url = settings?.URL?.trim();
-    if (!url || !current) return;
+    if (!urls.length || !current || busy) return;
     setBusy(true);
     setError("");
     setReview(false);
@@ -97,7 +109,7 @@ function Subscription({
       );
       const { mergedMedia } = await post<{ mergedMedia: Config }>(
         "/api/admin/config_subscription/fetch",
-        { url, draft_media: draftMedia },
+        { urls, draft_media: draftMedia },
       );
       if (previousDraft.current !== draft)
         throw Error(
@@ -126,25 +138,56 @@ function Subscription({
       <summary>
         {t("从订阅导入影视源", "Import sources from a subscription")}
       </summary>
-      <form className="inline-form" onSubmit={fetchSources}>
+      <form className="subscription-form" onSubmit={fetchSources}>
         <label>
-          {t("JSON 或 Base58 订阅地址", "JSON or Base58 subscription URL")}
-          <TextInput
-            type="url"
-            name="url"
+          {t("订阅地址", "Subscription URLs")}
+          <textarea
+            name="urls"
+            rows={3}
             required
-            autoComplete="off"
-            value={settings?.URL ?? ""}
+            spellCheck={false}
+            aria-describedby="subscription-format"
+            value={typed?.key === urlKey ? typed.text : urls.join("\n")}
             disabled={!current || busy}
-            onChange={(e) =>
-              updateSettings({ URL: e.target.value, LastCheck: "" })
-            }
+            onChange={(e) => {
+              const text = e.target.value;
+              const next = [
+                ...new Set(
+                  text
+                    .split(/\r?\n/)
+                    .map((line) => {
+                      const value = line.trim();
+                      try {
+                        const url = new URL(value);
+                        url.hash = "";
+                        return url.href;
+                      } catch {
+                        return value;
+                      }
+                    })
+                    .filter(Boolean),
+                ),
+              ];
+              setTyped({ text, key: JSON.stringify(next) });
+              updateSettings({
+                URL: undefined,
+                URLs: next,
+                LastCheck: "",
+                AutoUpdate: next.length > 0 && settings?.AutoUpdate === true,
+              });
+            }}
           />
         </label>
+        <p id="subscription-format">
+          {t(
+            "每行一个 HTTP(S) 地址，最多 16 个。支持 JSON 和 Base58。",
+            "Enter one HTTP(S) URL per line, up to 16. JSON and Base58 are supported.",
+          )}
+        </p>
         <Button
           className="secondary"
           type="submit"
-          disabled={!current || busy || !settings?.URL}
+          disabled={!current || busy || !urls.length}
         >
           {busy
             ? t("读取中…", "Fetching…")
@@ -155,7 +198,7 @@ function Subscription({
         <input
           type="checkbox"
           checked={settings?.AutoUpdate === true}
-          disabled={!current || busy}
+          disabled={!current || busy || !urls.length}
           onChange={(e) => updateSettings({ AutoUpdate: e.target.checked })}
         />
         {t("保存后每天自动更新", "Refresh daily after saving")}
@@ -244,7 +287,10 @@ function SiteSettings({
               checked={site?.FluidSearch !== false}
               onChange={(e) => change("FluidSearch", e.target.checked)}
             />
-            {t("逐源显示搜索结果", "Show search results as each source responds")}
+            {t(
+              "逐源显示搜索结果",
+              "Show search results as each source responds",
+            )}
           </label>
         </fieldset>
       </div>
@@ -333,7 +379,7 @@ function AddSource({
 }
 type AccountDialog =
   | { kind: "add" }
-  | { kind: "role"; user: User }
+  | { kind: "manage"; user: User }
   | { kind: "invite"; code: string };
 
 function Accounts() {
@@ -350,6 +396,7 @@ function Accounts() {
     setError("");
     setNotice("");
     setDialog(next);
+    setAccountAction("");
   }
   async function mutate(
     url: string,
@@ -382,10 +429,67 @@ function Accounts() {
       : u.role === "admin"
         ? t("管理员", "Administrator")
         : t("普通用户", "Member");
-  const roleAction = (u: User) =>
-    u.role === "admin"
-      ? t("撤销管理权限", "Remove admin access")
-      : t("授予管理权限", "Grant admin access");
+  const [accountAction, setAccountAction] = useState("");
+  const actions =
+    dialog?.kind === "manage"
+      ? [
+          dialog.user.banned
+            ? {
+                id: "unban",
+                label: t("解除封禁", "Restore access"),
+                detail: t(
+                  "该用户可以重新登录。",
+                  "This member can sign in again.",
+                ),
+              }
+            : {
+                id: "ban",
+                label: t("封禁用户", "Suspend account"),
+                detail: t(
+                  "该用户将退出登录，解除封禁后才能重新登录。",
+                  "This member will be signed out and can sign in again after access is restored.",
+                ),
+              },
+          ...(me?.role === "owner"
+            ? [
+                {
+                  id: "changePassword",
+                  label: t("重置密码", "Reset password"),
+                  detail: t(
+                    "该用户将退出登录，并可用新密码登录。",
+                    "This member will be signed out and can sign in with the new password.",
+                  ),
+                },
+                dialog.user.role === "admin"
+                  ? {
+                      id: "cancelAdmin",
+                      label: t("撤销管理权限", "Remove admin access"),
+                      detail: t(
+                        "该用户将退出登录，再次登录后将失去管理权限。",
+                        "This member will be signed out and will lose access to administration.",
+                      ),
+                    }
+                  : {
+                      id: "setAdmin",
+                      label: t("授予管理权限", "Grant admin access"),
+                      detail: t(
+                        "该用户将退出登录，再次登录后可以管理普通用户及邀请码。",
+                        "This member will be signed out. When they sign in again, they can manage members and invitations.",
+                      ),
+                    },
+              ]
+            : []),
+          {
+            id: "deleteUser",
+            label: t("删除用户", "Delete account"),
+            detail: t(
+              "删除后，账号和个人数据将被永久移除。",
+              "This permanently removes the account and its personal data.",
+            ),
+          },
+        ]
+      : [];
+  const selectedAction = actions.find((action) => action.id === accountAction);
   return (
     <div className="identity-accounts admin-section">
       <section className="identity-block">
@@ -417,15 +521,20 @@ function Accounts() {
                     {u.banned && t(" · 已封禁", " · Suspended")}
                   </small>
                 </div>
-                {me?.role === "owner" &&
+                {me?.admin &&
                   u.username !== me.username &&
-                  u.role !== "owner" && (
+                  (u.role === "user" ||
+                    (u.role === "admin" && me.role === "owner")) && (
                     <Button
-                      className="text-action"
+                      className="secondary"
                       disabled={busy}
-                      onPress={() => open({ kind: "role", user: u })}
+                      aria-label={t(
+                        `管理用户 ${u.username}`,
+                        `Manage account ${u.username}`,
+                      )}
+                      onPress={() => open({ kind: "manage", user: u })}
                     >
-                      {roleAction(u)}
+                      {t("管理", "Manage")}
                     </Button>
                   )}
               </li>
@@ -508,19 +617,25 @@ function Accounts() {
                     `删除邀请码 ${dialog.code}？`,
                     `Delete invitation ${dialog.code}?`,
                   )
-                : `${roleAction(dialog.user)} · ${dialog.user.username}`
+                : t(
+                    `管理用户 ${dialog.user.username}`,
+                    `Manage account ${dialog.user.username}`,
+                  )
           }
         >
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              const fields = Object.fromEntries(new FormData(e.currentTarget));
               if (dialog.kind === "add") {
-                const fields = Object.fromEntries(
-                  new FormData(e.currentTarget),
-                );
                 void mutate(
                   "/api/admin/user",
-                  () => post("/api/admin/user", { action: "add", ...fields }),
+                  () =>
+                    post("/api/admin/user", {
+                      action: "add",
+                      expectedUser: me?.username,
+                      ...fields,
+                    }),
                   t("已添加用户", "Member added"),
                 );
               } else if (dialog.kind === "invite") {
@@ -532,34 +647,18 @@ function Accounts() {
                     }),
                   t("已删除邀请码", "Invitation deleted"),
                 );
-              } else {
-                const target = dialog.user;
+              } else if (selectedAction && me) {
                 void mutate(
                   "/api/admin/user",
-                  async () => {
-                    const fresh = await api<{ users: User[] }>(
-                      "/api/admin/user",
-                    );
-                    if (
-                      !fresh.users.some(
-                        (u) =>
-                          u.username === target.username &&
-                          u.role === target.role,
-                      )
-                    )
-                      throw Error(
-                        t(
-                          "用户角色已更改，请重新查看。",
-                          "The member’s role changed. Review the member again.",
-                        ),
-                      );
-                    return post("/api/admin/user", {
-                      action:
-                        target.role === "admin" ? "cancelAdmin" : "setAdmin",
-                      targetUsername: target.username,
-                    });
-                  },
-                  t("已更新管理权限", "Admin access updated"),
+                  () =>
+                    post("/api/admin/user", {
+                      ...fields,
+                      action: selectedAction.id,
+                      expectedUser: me.username,
+                      targetUsername: dialog.user.username,
+                      expectedTarget: dialog.user,
+                    }),
+                  t("用户账号已更新", "Account updated"),
                 );
               }
             }}
@@ -590,23 +689,49 @@ function Accounts() {
                   />
                 </label>
               </>
-            ) : (
+            ) : dialog.kind === "invite" ? (
               <p>
-                {dialog.kind === "invite"
-                  ? t(
-                      "删除后，该邀请码将无法用于注册。",
-                      "People will no longer be able to register with this code.",
-                    )
-                  : dialog.user.role === "admin"
-                    ? t(
-                        "该用户将退出登录，再次登录后只能以普通用户身份访问。",
-                        "This member will be signed out and will lose access to administration.",
-                      )
-                    : t(
-                        "该用户将退出登录，再次登录后可以管理普通用户及邀请码。",
-                        "This member will be signed out. When they sign in again, they can manage members and invitations.",
-                      )}
+                {t(
+                  "删除后，该邀请码将无法用于注册。",
+                  "People will no longer be able to register with this code.",
+                )}
               </p>
+            ) : (
+              <>
+                <label>
+                  {t("账号操作", "Account action")}
+                  <select
+                    required
+                    value={accountAction}
+                    onChange={(e) => {
+                      setAccountAction(e.target.value);
+                      setError("");
+                    }}
+                  >
+                    <option value="" disabled>
+                      {t("选择操作", "Choose an action")}
+                    </option>
+                    {actions.map((action) => (
+                      <option key={action.id} value={action.id}>
+                        {action.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {selectedAction && <p>{selectedAction.detail}</p>}
+                {accountAction === "changePassword" && (
+                  <label>
+                    {t("新密码", "New password")}
+                    <TextInput
+                      name="targetPassword"
+                      type="password"
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                    />
+                  </label>
+                )}
+              </>
             )}
             {error && <Problem>{error}</Problem>}
             <footer>
@@ -620,9 +745,11 @@ function Accounts() {
               <Button
                 type="submit"
                 className={
-                  dialog.kind === "invite" ? "identity-danger" : "primary"
+                  dialog.kind === "invite" || accountAction === "deleteUser"
+                    ? "identity-danger"
+                    : "primary"
                 }
-                disabled={busy}
+                disabled={busy || (dialog.kind === "manage" && !selectedAction)}
               >
                 {busy
                   ? t("保存中…", "Saving…")
@@ -630,7 +757,7 @@ function Accounts() {
                     ? t("创建账号", "Create account")
                     : dialog.kind === "invite"
                       ? t("删除邀请码", "Delete invitation")
-                      : roleAction(dialog.user)}
+                      : (selectedAction?.label ?? t("确认", "Confirm"))}
               </Button>
             </footer>
           </form>
@@ -658,7 +785,7 @@ export default function Admin() {
         };
       },
     }),
-    embyTokens = useRef(new Map<string,string>()),
+    embyTokens = useRef(new Map<string, string>()),
     baseVersion = useRef<string | null>(null),
     [conflict, setConflict] = useState(false),
     [draft, setDraft] = useState(""),
@@ -699,7 +826,8 @@ export default function Admin() {
       for (const key of ["SiteConfig", "UserConfig"])
         if (!(key in obj) && config.data?.value[key])
           obj[key] = config.data.value[key];
-      if (!withEmbyTokens(obj,embyTokens.current)) throw Error(t("请重新输入 Emby 令牌。", "Re-enter the Emby token."));
+      if (!withEmbyTokens(obj, embyTokens.current))
+        throw Error(t("请重新输入 Emby 令牌。", "Re-enter the Emby token."));
       await api("/api/admin/config_file", {
         method: "PUT",
         headers: baseVersion.current ? { "If-Match": baseVersion.current } : {},
@@ -776,7 +904,7 @@ export default function Admin() {
             ) : (
               <section className="admin-section identity-config">
                 <SiteSettings draft={draft} edit={editDraft} />
-                <section className="identity-block">
+                <section className="identity-block config-tools">
                   <h2>{t("媒体来源", "Media sources")}</h2>
                   <AddSource
                     add={(key, group, entry) => {
@@ -814,11 +942,18 @@ export default function Admin() {
                       editDraft(current);
                     }}
                   />
-                  <AdminEmby config={readDraft(draft)} edit={editDraft} secrets={embyTokens.current} />
+                  <AdminEmby
+                    config={readDraft(draft)}
+                    edit={editDraft}
+                    secrets={embyTokens.current}
+                  />
                   <Subscription draft={draft} edit={editDraft} />
                 </section>
-                <OidcDiagnostics draft={draft} />
-                <AdminDiscoveryChecks draft={draft} />
+                <section className="identity-block config-tools">
+                  <h2>{t("连接检查", "Connection checks")}</h2>
+                  <OidcDiagnostics draft={draft} />
+                  <AdminDiscoveryChecks draft={draft} />
+                </section>
                 <form onSubmit={save}>
                   <details className="identity-advanced">
                     <summary>
@@ -895,7 +1030,7 @@ export default function Admin() {
                       )}
                     </Button>
                   )}
-                  <div className="inline-actions">
+                  <div className="inline-actions config-save">
                     <Button
                       type="submit"
                       className="primary"

@@ -28,15 +28,10 @@
   gap: 0.45rem;
 }
 .douban-editor {
-  max-width: 32rem;
-  border: 1px solid var(--line);
-  border-radius: 0.75rem;
-  margin: 1rem 0;
-  padding: 1rem;
-}
-.douban-editor legend {
-  padding-inline: 0.4rem;
-  font-weight: 600;
+  min-inline-size: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
 }
 .douban-editor ol {
   list-style: none;
@@ -44,31 +39,56 @@
   padding: 0;
 }
 .douban-editor li {
-  min-height: 2.6rem;
-  display: flex;
-  justify-content: space-between;
+  min-block-size: 3rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
+  gap: 0.25rem;
   border-bottom: 1px solid var(--line);
 }
 .douban-editor label {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-block-size: 44px;
   align-items: center;
   gap: 0.6rem;
   cursor: pointer;
 }
-.douban-editor input {
+.douban-editor input[type="checkbox"] {
+  inline-size: 1.1rem;
+  block-size: 1.1rem;
+  margin: 0;
+  padding: 0;
   accent-color: var(--accent);
 }
 .douban-order {
-  gap: 0.15rem;
+  flex-wrap: nowrap;
+  gap: 0.125rem;
+}
+.douban-order button,
+.douban-shelf-heading .shelf-step {
+  min-inline-size: 44px;
+  min-block-size: 44px;
 }
 .douban-shelf {
-  margin-top: 1.2rem;
-  min-width: 0;
+  margin-block-start: 1.2rem;
+  min-inline-size: 0;
+}
+.douban-shelf-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-block-size: 44px;
+  margin-block-end: 0.45rem;
 }
 .douban-shelf h3 {
   font-size: 1.05rem;
-  margin: 0 0 0.65rem;
+  margin: 0;
+}
+.douban-shelf-heading .shelf-step[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
 }
 .douban-shelf p,
 .home-douban > p {
@@ -81,7 +101,15 @@
   gap: 0.9rem;
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  padding: 0.2rem 0.25rem 0.65rem;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 0.25rem;
+  padding: 0.25rem 0.25rem 0.6rem;
+}
+.douban-rail .film-card {
+  scroll-snap-align: start;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
 }
 .douban-shelf-pending {
   min-height: 6rem;

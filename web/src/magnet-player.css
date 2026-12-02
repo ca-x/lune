@@ -32,7 +32,7 @@
 .magnet-files label svg {
   color: var(--accent);
 }
-.magnet-form textarea,
+.magnet-form :is(textarea, input),
 .magnet-files select {
   width: 100%;
   min-width: 0;
@@ -41,6 +41,11 @@
 .magnet-form textarea {
   resize: vertical;
   min-height: 5rem;
+}
+.magnet-form p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
 }
 .magnet-files select {
   min-height: 44px;

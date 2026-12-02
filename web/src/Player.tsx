@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import {
   Link,
   useLocation,
@@ -12,6 +12,11 @@ import {
   SkipForward,
   UsersRound,
   Gauge,
+  Eye,
+  EyeOff,
+  Maximize,
+  Minimize,
+  Monitor,
 } from "lucide-react";
 import {
   client,
@@ -120,6 +125,79 @@ function Watch({
   matches?: AggregateMatches;
 }) {
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const webToggle = useRef<HTMLButtonElement>(null);
+  const toolsId = useId();
+  const [webFullscreen, setWebFullscreen] = useState(false);
+  const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [fullscreenError, setFullscreenError] = useState(false);
+  const [autoHideTools, setAutoHideTools] = useState(
+    () => savedValue("lune.autoHidePlayerTools") === "true",
+  );
+  const [toolsRevealed, setToolsRevealed] = useState(false);
+  useEffect(() => {
+    function sync() {
+      setNativeFullscreen(stage.current === document.fullscreenElement);
+    }
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+  useEffect(() => {
+    if (!webFullscreen || !stage.current) return;
+    const player = stage.current;
+    const siblings: HTMLElement[] = [];
+    // Keep the underlying page outside the tab order while the player fills the viewport.
+    for (
+      let node: HTMLElement | null = player;
+      node?.parentElement;
+      node = node.parentElement
+    ) {
+      for (const sibling of node.parentElement.children) {
+        if (
+          sibling !== node &&
+          sibling instanceof HTMLElement &&
+          !sibling.inert
+        ) {
+          sibling.inert = true;
+          siblings.push(sibling);
+        }
+      }
+      if (node.parentElement === document.body) break;
+    }
+    function escape(event: KeyboardEvent) {
+      if (
+        event.key === "Escape" &&
+        !document.fullscreenElement &&
+        !event.defaultPrevented
+      ) {
+        setWebFullscreen(false);
+        webToggle.current?.focus();
+      }
+    }
+    player.addEventListener("keydown", escape);
+    return () => {
+      player.removeEventListener("keydown", escape);
+      siblings.forEach((sibling) => {
+        sibling.inert = false;
+      });
+    };
+  }, [webFullscreen]);
+  async function toggleNativeFullscreen() {
+    const el = stage.current;
+    if (!el) return;
+    setFullscreenError(false);
+    try {
+      if (document.fullscreenElement === el) await document.exitFullscreen();
+      else if (document.fullscreenEnabled) await el.requestFullscreen();
+      else
+        (
+          video as
+            (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
+        )?.webkitEnterFullscreen?.();
+    } catch {
+      setFullscreenError(true);
+    }
+  }
   const startedRevision = useRef(revision);
   if (!startedRevision.current && revision) startedRevision.current = revision;
   const canSave = revision && startedRevision.current === revision;
@@ -139,11 +217,15 @@ function Watch({
     loc = useLocation(),
     episode = Math.max(1, Math.min(episodes.length, explicit ?? initial));
   const canonical = signedRelayUrl(film.playback_urls?.[episode - 1]);
-  const mirrorUrl = canonical && signedRelayUrl(film.verified_mirror_urls?.[episode - 1]);
+  const mirrorUrl =
+    canonical && signedRelayUrl(film.verified_mirror_urls?.[episode - 1]);
   const canMirror = !!mirrorUrl && canReadMirrors();
   const mirrorKey = `lune.segmentMirrors:${JSON.stringify([user, film.source, film.id, episode])}`;
   const [choice, setChoice] = useState<{ key: string; enabled: boolean }>();
-  const mirrorEnabled = choice?.key === mirrorKey ? choice.enabled : savedValue(mirrorKey) === "true";
+  const mirrorEnabled =
+    choice?.key === mirrorKey
+      ? choice.enabled
+      : savedValue(mirrorKey) === "true";
   function setMirrorEnabled(enabled: boolean) {
     setChoice({ key: mirrorKey, enabled });
     storeValue(mirrorKey, String(enabled));
@@ -162,7 +244,11 @@ function Watch({
     [error, setError] = useState("");
   const favs = useApi<MediaVersion>(versionPath("/api/favorites", key)),
     saved = !!favs.data?.record;
-  const artwork = usePlaybackPoster(film, record, favs.data?.record ?? undefined);
+  const artwork = usePlaybackPoster(
+    film,
+    record,
+    favs.data?.record ?? undefined,
+  );
   const base = {
     title: film.title,
     source_name: film.source_name,
@@ -267,7 +353,14 @@ function Watch({
       {favs.isError && (
         <Problem retry={() => favs.refetch()}>{message(favs.error)}</Problem>
       )}
-      <div className="cinema-stage">
+      <div
+        className="cinema-stage"
+        ref={stage}
+        data-web-fullscreen={webFullscreen || undefined}
+        role={webFullscreen ? "dialog" : undefined}
+        aria-modal={webFullscreen || undefined}
+        aria-label={webFullscreen ? film.title : undefined}
+      >
         <header className="cinema-heading">
           <div>
             <h1>{film.title}</h1>
@@ -309,7 +402,11 @@ function Watch({
                 choose(episode + 1);
               }
             }}
-            url={(mirrorUrl && (canMirror && mirrorEnabled ? mirrorUrl : canonical)) || episodes[episode - 1]}
+            url={
+              (mirrorUrl &&
+                (canMirror && mirrorEnabled ? mirrorUrl : canonical)) ||
+              episodes[episode - 1]
+            }
             preferMse={canMirror}
             relay={canonical}
             poster={artwork?.url}
@@ -338,46 +435,132 @@ function Watch({
         ) : (
           <Empty title={t("暂无可播放的剧集", "No playable episodes")} />
         )}
-      </div>
-      {episodes.length > 0 && (
-        <div className="cinema-toolbar">
-          <Suspense fallback={null}>
-            {video && episodes.length > 0 && (
-              <PlayerTools
-                video={video}
-                mirror={canMirror ? { enabled: mirrorEnabled, setEnabled: setMirrorEnabled } : undefined}
-                source={film.source}
-                id={film.id}
-                title={film.title}
-                episode={episode}
-                url={film.playback_urls?.[episode - 1] || episodes[episode - 1]}
-              />
+        {episodes.length > 0 && (
+          <div
+            className="cinema-toolbar"
+            data-autohide={autoHideTools || undefined}
+            data-revealed={toolsRevealed || undefined}
+          >
+            <div className="cinema-toolbar-content" id={toolsId}>
+              <Suspense fallback={null}>
+                {video && episodes.length > 0 && (
+                  <PlayerTools
+                    video={video}
+                    mirror={
+                      canMirror
+                        ? {
+                            enabled: mirrorEnabled,
+                            setEnabled: setMirrorEnabled,
+                          }
+                        : undefined
+                    }
+                    source={film.source}
+                    id={film.id}
+                    title={film.title}
+                    episode={episode}
+                    url={
+                      film.playback_urls?.[episode - 1] || episodes[episode - 1]
+                    }
+                  />
+                )}
+              </Suspense>
+              <label className="cinema-speed">
+                <Gauge size={17} aria-hidden="true" />
+                <span>{t("播放速度", "Playback speed")}</span>
+                <select
+                  value={speed}
+                  onChange={(e) => {
+                    const value = Number(e.target.value);
+                    setSpeed(value);
+                    try {
+                      localStorage.setItem("lune.speed", String(value));
+                    } catch {
+                      /* private browsing */
+                    }
+                  }}
+                >
+                  {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => (
+                    <option key={s} value={s}>
+                      {s}×
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="cinema-utility">
+              {autoHideTools && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-controls={toolsId}
+                  aria-pressed={toolsRevealed}
+                  aria-label={t("显示播放工具", "Show player tools")}
+                  title={t("显示播放工具", "Show player tools")}
+                  onClick={() => setToolsRevealed((shown) => !shown)}
+                >
+                  <Eye size={17} aria-hidden />
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-btn"
+                aria-pressed={autoHideTools}
+                aria-label={t("自动隐藏播放工具", "Auto-hide player tools")}
+                title={t("自动隐藏播放工具", "Auto-hide player tools")}
+                onClick={() => {
+                  setAutoHideTools(!autoHideTools);
+                  setToolsRevealed(false);
+                  storeValue(
+                    "lune.autoHidePlayerTools",
+                    String(!autoHideTools),
+                  );
+                }}
+              >
+                <EyeOff size={17} aria-hidden />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                ref={webToggle}
+                aria-pressed={webFullscreen}
+                aria-label={t("网页全屏", "Web fullscreen")}
+                title={t("网页全屏", "Web fullscreen")}
+                onClick={() => {
+                  setWebFullscreen(!webFullscreen);
+                  webToggle.current?.focus();
+                }}
+              >
+                <Monitor size={17} aria-hidden />
+              </button>
+              {(document.fullscreenEnabled ||
+                (video && "webkitEnterFullscreen" in video)) && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-pressed={nativeFullscreen}
+                  aria-label={t("全屏", "Fullscreen")}
+                  title={t("全屏", "Fullscreen")}
+                  onClick={() => void toggleNativeFullscreen()}
+                >
+                  {nativeFullscreen ? (
+                    <Minimize size={17} aria-hidden />
+                  ) : (
+                    <Maximize size={17} aria-hidden />
+                  )}
+                </button>
+              )}
+            </div>
+            {fullscreenError && (
+              <p className="cinema-fullscreen-error" role="status">
+                {t(
+                  "浏览器未能进入全屏。",
+                  "The browser could not enter fullscreen.",
+                )}
+              </p>
             )}
-          </Suspense>
-          <label className="cinema-speed">
-            <Gauge size={17} aria-hidden="true" />
-            <span>{t("播放速度", "Playback speed")}</span>
-            <select
-              value={speed}
-              onChange={(e) => {
-                const value = Number(e.target.value);
-                setSpeed(value);
-                try {
-                  localStorage.setItem("lune.speed", String(value));
-                } catch {
-                  /* private browsing */
-                }
-              }}
-            >
-              {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => (
-                <option key={s} value={s}>
-                  {s}×
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      )}
+          </div>
+        )}
+      </div>
       {episodes.length > 1 && (
         <EpisodePicker
           count={episodes.length}

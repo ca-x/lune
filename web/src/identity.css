@@ -142,6 +142,65 @@
   max-width: none;
   margin: 0;
 }
+.identity-admin > .page-intro {
+  margin-block-end: clamp(0.75rem, 2vw, 1.5rem);
+}
+.identity-admin > .page-intro h1 {
+  font-size: clamp(1.8rem, 4vw, 2.65rem);
+}
+.identity-config > .identity-block {
+  padding-block: 1.15rem;
+}
+.identity-config > .identity-block:first-child {
+  padding-block-start: 0;
+}
+.identity-config h2 {
+  margin-block: 0 0.7rem;
+}
+.identity-config .site-preference-groups {
+  display: grid;
+  gap: 1rem;
+  background: var(--panel);
+  box-shadow: none;
+}
+.identity-config .site-preferences fieldset {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+.identity-config .config-tools > details {
+  border-block-start: 1px solid var(--line);
+}
+.identity-config .config-tools > details[open] {
+  padding-block-end: 0.9rem;
+}
+.identity-config .config-tools > details > label {
+  max-inline-size: 34rem;
+}
+.identity-config .subscription-form {
+  display: grid;
+  gap: 0.5rem;
+  max-inline-size: 44rem;
+  margin-block: 0.5rem 0.75rem;
+  justify-items: start;
+}
+.identity-config .subscription-form label {
+  inline-size: 100%;
+}
+.identity-config .subscription-form textarea {
+  inline-size: 100%;
+  font-size: 1rem;
+}
+.identity-config .subscription-form p {
+  margin: 0;
+}
+.identity-config .config-tools .identity-advanced {
+  padding-block: 0;
+}
+.identity-config .config-save {
+  justify-content: end;
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 0.9rem;
+}
 .identity-block,
 .permissions .perm-sections > section {
   min-width: 0;
@@ -284,7 +343,8 @@
 .identity-dialog input {
   min-width: 0;
 }
-.identity-dialog input:not([type="checkbox"]) {
+.identity-dialog input:not([type="checkbox"]),
+.identity-dialog select {
   width: 100%;
 }
 .identity-dialog input[type="file"] {
@@ -364,7 +424,6 @@
   }
 }
 @media (min-width: 48rem) {
-  .identity-config .identity-block,
   .identity-backup .identity-block {
     display: grid;
     align-content: start;
@@ -372,12 +431,10 @@
     grid-template-columns: minmax(11rem, 1fr) minmax(0, 2fr);
     gap: 0.5rem 2rem;
   }
-  .identity-config .identity-block > h2,
   .identity-backup .identity-block > h2 {
     grid-column: 1;
     grid-row: 1;
   }
-  .identity-config .identity-block > :not(h2),
   .identity-backup .identity-block > :not(h2) {
     grid-column: 2;
     margin-block-start: 0;
@@ -385,12 +442,16 @@
   .identity-backup button {
     justify-self: start;
   }
-  .identity-config .site-fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
+  .identity-config .site-preference-groups {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 1.35rem;
   }
-  .identity-config .site-fields label:has(textarea) {
-    grid-row: span 2;
+  .identity-config .site-preferences fieldset + fieldset {
+    margin: 0;
+    padding-block-start: 0;
+    padding-inline-start: 1.35rem;
+    border-block-start: 0;
+    border-inline-start: 1px solid var(--line);
   }
 }
 @media (max-width: 47.99rem) {

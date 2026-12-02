@@ -83,13 +83,15 @@ pub(crate) fn validate(config: &Value) -> Result<(), Error> {
             return Err(Error::bad(format!("{key} must be an object")));
         }
     }
-    if let Some(sub) = config.get("ConfigSubscribtion")
-        && (!sub.is_object()
-            || sub["AutoUpdate"] == true && !sub["URL"].as_str().is_some_and(http_url))
-    {
-        return Err(Error::bad(
-            "automatic updates require an HTTP(S) subscription URL",
-        ));
+    if let Some(sub) = config.get("ConfigSubscribtion") {
+        if !sub.is_object() {
+            return Err(Error::bad("ConfigSubscribtion must be an object"));
+        }
+        if subscription::configured_urls(sub)?.is_empty() && sub["AutoUpdate"] == true {
+            return Err(Error::bad(
+                "automatic updates require an HTTP(S) subscription URL",
+            ));
+        }
     }
     if config
         .get("cache_time")
@@ -268,6 +270,9 @@ async fn legacy_save(
             value[key] = field.clone();
         }
         if let Some(url) = input.subscription_url {
+            if let Some(sub) = value["ConfigSubscribtion"].as_object_mut() {
+                sub.shift_remove("URLs");
+            }
             value["ConfigSubscribtion"]["URL"] = url.into();
         }
         if let Some(stamp) = input.last_check_time {

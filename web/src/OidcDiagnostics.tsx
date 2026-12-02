@@ -1,3 +1,4 @@
+import { localizedOidcName } from "./messages";
 import { useEffect, useRef, useState } from "react";
 import { api, useApi } from "./api";
 import { useText } from "./preferences";
@@ -16,7 +17,7 @@ type Option = {
 function options(draft: string, deployments: string[]): Option[] {
   const rows: Option[] = deployments.map((id) => ({
     key: `env-${id}`,
-    label: `${id} (env)`,
+    label: id,
     request: { deployment: id },
   }));
   try {
@@ -77,8 +78,8 @@ export default function OidcDiagnostics({ draft }: { draft: string }) {
   }
   if (!available.length && !deployment.isError) return null;
   return (
-    <section className="identity-block">
-      <h2>{t("OIDC 登录检查", "OIDC sign-in checks")}</h2>
+    <details>
+      <summary>{t("OIDC 登录检查", "OIDC sign-in checks")}</summary>
       {deployment.isError && (
         <Problem retry={deployment.refetch}>
           {t("无法读取部署提供方。", "Could not load deployment providers.")}
@@ -94,7 +95,12 @@ export default function OidcDiagnostics({ draft }: { draft: string }) {
             >
               {available.map((p) => (
                 <option key={p.key} value={p.key}>
-                  {p.label}
+                  {p.request.deployment
+                    ? t(
+                        `${localizedOidcName(p.label)}（环境变量）`,
+                        `${p.label} (env)`,
+                      )
+                    : localizedOidcName(p.label)}
                 </option>
               ))}
             </select>
@@ -155,6 +161,6 @@ export default function OidcDiagnostics({ draft }: { draft: string }) {
           )}
         </>
       )}
-    </section>
+    </details>
   );
 }

@@ -18,6 +18,7 @@ import {
   Search as SearchIcon,
   Bookmark,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   X,
@@ -39,6 +40,7 @@ import {
   type Film,
   type Site,
   type Session,
+  type Saved,
   type Source,
 } from "./api";
 import { Button, Empty, Grid, More, Poster, Problem, Waiting } from "./ui";
@@ -52,12 +54,16 @@ import {
   type TitleGroup,
 } from "./aggregateLibrary";
 import "./aggregateLibrary.css";
+import "./browse-categories.css";
+import "./watch-timeline.css";
 import { useSavedFilms } from "./catalogPosters";
 import { HomeDouban, LibrarySections } from "./HomeDouban";
 import { CategoryLinks } from "./collections";
 import { useEnabledSourceKeys, usePluginEnabled, usePluginSources } from "./plugins";
 import { useSourceSearch } from "./useSourceSearch";
 import { useText } from "./preferences";
+import IdentityDialog from "./IdentityDialog";
+import { useShelfScroll } from "./useShelfScroll";
 
 type Category = { type_id: string | number; type_name: string };
 function Spotlight({ films }: { films: (Film | TitleGroup)[] }) {
@@ -152,35 +158,7 @@ function ContinueShelf({ records }: { records?: Collection }) {
   const t = useText(),
     enabled = useEnabledSourceKeys("playback"),
     films = useSavedFilms(records).filter((f) => enabled?.has(f.source)).slice(0, 12);
-  const rail = useRef<HTMLDivElement>(null);
-  const [edges, setEdges] = useState({ left: false, right: false });
-  useEffect(() => {
-    const el = rail.current;
-    if (!el) return;
-    const measure = () =>
-      setEdges({
-        left: el.scrollLeft > 2,
-        right: el.scrollWidth - el.clientWidth - el.scrollLeft > 2,
-      });
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    measure();
-    el.addEventListener("scroll", measure, { passive: true });
-    return () => {
-      observer.disconnect();
-      el.removeEventListener("scroll", measure);
-    };
-  }, [films.length]);
-  const move = (direction: number) => {
-    const el = rail.current;
-    if (el)
-      el.scrollBy({
-        left: direction * el.clientWidth * 0.85,
-        behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
-          ? "instant"
-          : "smooth",
-      });
-  };
+  const { rail, edges, move } = useShelfScroll(films.length);
   if (!films.length) return null;
   return (
     <section
@@ -255,6 +233,80 @@ function ContinueShelf({ records }: { records?: Collection }) {
         })}
       </div>
     </section>
+  );
+}
+
+function BrowseCategories({
+  items,
+  current,
+  choose,
+}: {
+  items: Category[];
+  current: string;
+  choose: (id: string) => void;
+}) {
+  const t = useText();
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const options = [{ type_id: "", type_name: t("全部", "All") }, ...items];
+  const active = items.find((item) => String(item.type_id) === current);
+  const quick = [options[0], ...(active ? [active] : []), ...items
+    .filter((item) => item !== active)
+    .slice(0, active ? 2 : 3)];
+  const matches = options.filter((item) => item.type_name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  return (
+    <>
+      <div className="browse-categories" role="group" aria-label={t("分类", "Categories")}>
+        {quick.map((item) => {
+          const id = String(item.type_id);
+          return (
+            <Button
+              key={id}
+              className={id && id !== current ? "category-shortcut" : undefined}
+              aria-pressed={id === current}
+              onPress={() => choose(id)}
+            >
+              {item.type_name}
+            </Button>
+          );
+        })}
+        <Button
+          className="category-picker-trigger"
+          aria-haspopup="dialog"
+          onPress={() => { setSearch(""); setOpen(true); }}
+        >
+          {t("全部分类", "All categories")}
+          <ChevronDown size={16} aria-hidden />
+        </Button>
+      </div>
+      {open && (
+        <IdentityDialog title={t("选择分类", "Choose a category")} onDismiss={() => setOpen(false)}>
+          <div className="browse-category-picker">
+            <label>
+              {t("查找分类", "Find a category")}
+              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
+            </label>
+            {matches.length ? (
+              <ul className="browse-category-list">
+                {matches.map((item) => {
+                  const id = String(item.type_id);
+                  return (
+                    <li key={id}>
+                      <Button aria-pressed={id === current} onPress={() => { setOpen(false); choose(id); }}>
+                        <span>{item.type_name}</span>
+                        {id === current && <Check size={16} aria-hidden />}
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p role="status">{t("没有匹配的分类。", "No matching categories.")}</p>
+            )}
+          </div>
+        </IdentityDialog>
+      )}
+    </>
   );
 }
 
@@ -501,46 +553,18 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
               </div>
             )}
             {!!categoriesShown.length && (
-              <div className="filter-row" role="group" aria-label={t("分类", "Categories")}>
-                <button
-                  aria-pressed={!category && !genre}
-                  className={!category && !genre ? "chosen" : ""}
-                  onClick={() =>
-                    filter({
-                      type_id: "",
-                      genre: "",
-                      q: "",
-                      year: "",
-                      page: "1",
-                    })
-                  }
-                >
-                  {t("全部", "All")}
-                </button>
-                {categoriesShown.map((c) => (
-                  <button
-                    key={c.type_id}
-                    aria-pressed={
-                      String(c.type_id) === (source ? category : genre)
-                    }
-                    className={
-                      String(c.type_id) === (source ? category : genre)
-                        ? "chosen"
-                        : ""
-                    }
-                    onClick={() =>
-                      filter({
-                        [source ? "type_id" : "genre"]: String(c.type_id),
-                        q: "",
-                        year: "",
-                        page: "1",
-                      })
-                    }
-                  >
-                    {c.type_name}
-                  </button>
-                ))}
-              </div>
+              <BrowseCategories
+                key={source?.key ?? "all"}
+                items={categoriesShown}
+                current={source ? category : genre}
+                choose={(id) => filter({
+                  type_id: source ? id : "",
+                  genre: source ? "" : id,
+                  q: "",
+                  year: "",
+                  page: "1",
+                })}
+              />
             )}
             {catalog.length ? (
               source ? (
@@ -897,6 +921,93 @@ export function SearchView({ site }: { site: Site }) {
   );
 }
 
+function WatchHistory({
+  films,
+  rows,
+  timeline,
+  manage,
+  remove,
+}: {
+  films: Film[];
+  rows: Collection;
+  timeline: boolean;
+  manage: boolean;
+  remove: (key: string) => void;
+}) {
+  const t = useText();
+  const available = useEnabledSourceKeys("playback");
+  const [limit, setLimit] = useState(48);
+  const locale = t("zh-CN", "en-US");
+  const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "full" });
+  const timeFormat = new Intl.DateTimeFormat(locale, { timeStyle: "short", ...(!timeline && { dateStyle: "short" }) });
+  const days = new Map<string, { date?: Date; items: { key: string; film: Film; record: Saved; time?: Date }[] }>();
+  for (const film of films.slice(0, limit)) {
+    const key = `${film.source}+${film.id}`;
+    const record = rows[key];
+    if (!record) continue;
+    const parsed = new Date(record.save_time);
+    const time = record.save_time > 0 && Number.isFinite(parsed.getTime()) ? parsed : undefined;
+    const day = timeline ? (time?.toDateString() ?? "unknown") : "list";
+    let group = days.get(day);
+    if (!group) {
+      group = { date: time, items: [] };
+      days.set(day, group);
+    }
+    group.items.push({ key, film, record, time });
+  }
+  return (
+    <div className={timeline ? "watch-history watch-timeline" : "watch-history watch-list"}>
+      {[...days].map(([day, group]) => (
+        <section key={day} className="watch-day">
+          {timeline && <h2>{group.date ? dateFormat.format(group.date) : t("日期未知", "Unknown date")}</h2>}
+          <ol>
+            {group.items.map(({ key, film, record, time }) => {
+              const canPlay = available?.has(film.source);
+              const { total_time: duration = 0, play_time: position } = record;
+              const progress = duration > 0 && typeof position === "number" && Number.isFinite(position)
+                ? Math.min(100, Math.max(0, Math.round((position / duration) * 100)))
+                : undefined;
+              const details = [film.remarks, film.source_name, progress != null && t(`已看 ${progress}%`, `${progress}% watched`)].filter(Boolean).join(" · ");
+              const copy = (
+                <>
+                  <Poster film={film} />
+                  <div className="watch-copy">
+                    <strong>{film.title}</strong>
+                    {details && <small>{details}</small>}
+                    {!canPlay && <small>{t("片源不可用", "Source unavailable")}</small>}
+                  </div>
+                </>
+              );
+              return (
+                <li key={key}>
+                  {time && <time dateTime={time.toISOString()}>{timeFormat.format(time)}</time>}
+                  <div className="watch-entry">
+                    {canPlay ? (
+                      <Link className="watch-card" to={filmLink(film)} state={{ autoplay: true }}>{copy}</Link>
+                    ) : (
+                      <div className="watch-card">{copy}</div>
+                    )}
+                    {manage && (
+                      <Button className="icon-btn" aria-label={t(`移除 ${film.title}`, `Remove ${film.title}`)} onPress={() => remove(key)}>
+                        <Trash2 size={17} aria-hidden />
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      ))}
+      {films.length > limit && (
+        <Button className="secondary" onPress={() => setLimit((count) => count + 48)}>
+          {t("显示更早记录", "Show earlier history")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function Personal({ kind }: { kind: "favorites" | "playrecords" }) {
   const t = useText(),
     history = kind === "playrecords",
@@ -904,6 +1015,8 @@ export function Personal({ kind }: { kind: "favorites" | "playrecords" }) {
     rows = useApi<Collection>(url),
     [manage, setManage] = useState(false),
     [error, setError] = useState("");
+  const [params, setParams] = useSearchParams();
+  const timeline = params.get("view") !== "list";
   const films = useSavedFilms(rows.data);
   async function remove(key: string) {
     try {
@@ -915,17 +1028,33 @@ export function Personal({ kind }: { kind: "favorites" | "playrecords" }) {
   }
   return (
     <>
-      <div className="page-intro">
+      <div className={`page-intro${history ? " watch-intro" : ""}`}>
         <h1>
           {history
             ? t("观看历史", "Watch history")
             : t("我的收藏", "Favorites")}
         </h1>
         {!!films.length && (
-          <Button className="secondary" onClick={() => setManage(!manage)}>
-            {manage ? <Check size={16} /> : <Trash2 size={16} />}
-            {manage ? t("完成", "Done") : t("管理", "Manage")}
-          </Button>
+          <div className="inline-actions watch-view-actions">
+            {history && (
+              <div className="watch-view-switch" role="group" aria-label={t("观看历史视图", "Watch history view")}>
+                <Button aria-pressed={timeline} onPress={() => setParams((current) => {
+                  const next = new URLSearchParams(current);
+                  next.delete("view");
+                  return next;
+                }, { preventScrollReset: true })}>{t("时间线", "Timeline")}</Button>
+                <Button aria-pressed={!timeline} onPress={() => setParams((current) => {
+                  const next = new URLSearchParams(current);
+                  next.set("view", "list");
+                  return next;
+                }, { preventScrollReset: true })}>{t("列表", "List")}</Button>
+              </div>
+            )}
+            <Button className="secondary" onPress={() => setManage(!manage)}>
+              {manage ? <Check size={16} aria-hidden /> : <Trash2 size={16} aria-hidden />}
+              {manage ? t("完成", "Done") : t("管理", "Manage")}
+            </Button>
+          </div>
         )}
       </div>
       {error && <Problem>{error}</Problem>}
@@ -952,6 +1081,8 @@ export function Personal({ kind }: { kind: "favorites" | "playrecords" }) {
                 )
           }
         />
+      ) : history && rows.data ? (
+        <WatchHistory films={films} rows={rows.data} timeline={timeline} manage={manage} remove={remove} />
       ) : !manage ? (
         <Grid films={films} />
       ) : (

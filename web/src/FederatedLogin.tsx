@@ -1,3 +1,4 @@
+import { localizedOidcName } from "./messages";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, post, useApi } from "./api";
 import { useText } from "./preferences";
@@ -122,7 +123,10 @@ export default function FederatedLogin() {
         >
           <KeyRound size={17} aria-hidden />
           <span>
-            {t(`使用 ${provider.name} 登录`, `Continue with ${provider.name}`)}
+            {t(
+              `使用 ${localizedOidcName(provider.name)} 登录`,
+              `Continue with ${provider.name}`,
+            )}
           </span>
           <ArrowUpRight size={16} aria-hidden />
         </a>

@@ -10,6 +10,9 @@
   --accent-fill: #282726;
   --on-accent: #fff;
   --focus: #975522;
+  --wall-column: clamp(6.65rem, 12.5vw, 9.15rem);
+  --wall-column-gap: clamp(0.55rem, 1.25vw, 1.15rem);
+  --wall-row-gap: clamp(1.15rem, 2vw, 1.75rem);
   --issue: #9e342d;
   --ease-out: cubic-bezier(0.2, 0.72, 0.24, 1);
   font-family:
@@ -605,8 +608,8 @@ html:lang(en) .brand {
 }
 .poster-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(155px, 100%), 1fr));
-  gap: 24px clamp(12px, 1.4vw, 20px);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--wall-column)), 1fr));
+  gap: var(--wall-row-gap) var(--wall-column-gap);
 }
 .film-card {
   min-width: 0;
@@ -667,7 +670,8 @@ html:lang(en) .brand {
   gap: 12px;
   overflow-x: auto;
   scroll-snap-type: x proximity;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  overscroll-behavior-inline: contain;
   padding: 4px;
   margin: -4px;
 }
@@ -956,10 +960,6 @@ html:lang(en) .brand {
   }
   .first-run > div {
     max-width: 80%;
-  }
-  .poster-grid {
-    grid-template-columns: repeat(auto-fill, minmax(min(103px, 42%), 1fr));
-    gap: 18px 9px;
   }
   .player-header h1 {
     font-size: 2rem;
@@ -1379,8 +1379,8 @@ html:lang(en) .brand {
 .shelf-step {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   border-radius: 100%;
 }
 .spotlight-controls button:hover {
@@ -1488,24 +1488,6 @@ html:lang(en) .brand {
 }
 .poster-grid .film-card small {
   font-size: 0.77rem;
-}
-.catalog-section .filter-row {
-  align-items: center;
-  flex-wrap: nowrap;
-  overflow: auto;
-  padding: 3px;
-  margin: 0 -3px 16px;
-  scrollbar-width: thin;
-}
-.catalog-section .filter-row button {
-  flex: none;
-  min-height: 38px;
-  border-radius: 100px;
-}
-.catalog-section .filter-row button.chosen {
-  background: var(--accent-fill);
-  color: var(--on-accent);
-  box-shadow: none;
 }
 .catalog-section .browse-options .icon-btn,
 .browse-options select {
@@ -1629,9 +1611,6 @@ html:lang(en) .brand {
   }
   .search-intro .search-box {
     height: 48px;
-  }
-  .shelf-step {
-    display: none;
   }
   .search-skeleton {
     grid-template-columns: repeat(3, 1fr);

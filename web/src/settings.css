@@ -276,10 +276,6 @@
 .discovery-filter-set label:only-of-type {
   grid-column: 1 / -1;
 }
-.catalog-section .filter-row button {
-  min-block-size: 44px;
-}
-
 .source-current {
   margin: 0;
   padding: 0.75rem 0.875rem;
@@ -388,7 +384,6 @@
   }
   .mode-options input:checked + span,
   .color-options label:has(:checked),
-  .catalog-section .filter-row [aria-pressed="true"],
   .identity-admin .admin-tabs [aria-selected="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;

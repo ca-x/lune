@@ -2,6 +2,7 @@ use super::{
     AppState, Error, Extension, Json, Reply, State, Value, http_url, json, owner, storage, validate,
 };
 use chrono::{DateTime, Utc};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use sea_orm::TransactionTrait;
 use serde::Deserialize;
 use serde_json::Map;
@@ -13,11 +14,13 @@ use std::{
 const MAX_JSON: usize = 2 * 1024 * 1024;
 // Base58 conversion is quadratic. Large subscriptions can be served as plain JSON.
 const MAX_BASE58: usize = 64 * 1024;
+const MAX_FEEDS: usize = 16;
 const MEDIA_KEYS: [&str; 4] = ["api_site", "lives", "custom_category", "cache_time"];
 
 #[derive(Deserialize)]
 pub(super) struct Subscription {
-    url: String,
+    url: Option<String>,
+    urls: Option<Vec<String>>,
     draft_media: Option<Value>,
 }
 
@@ -27,7 +30,15 @@ pub(super) async fn fetch(
     Json(input): Json<Subscription>,
 ) -> Reply {
     owner(&user, &state)?;
-    let media = download(&state.http, &input.url).await?;
+    let media = if let Some(urls) = input.urls {
+        let urls = normalize_urls(urls.iter().map(String::as_str))?;
+        if urls.is_empty() {
+            return Err(Error::bad("at least one subscription URL is required"));
+        }
+        download_all(&state.http, &urls).await?
+    } else {
+        download(&state.http, input.url.as_deref().unwrap_or_default()).await?
+    };
     if let Some(mut draft) = input.draft_media {
         let fields = draft
             .as_object_mut()
@@ -46,6 +57,89 @@ pub(super) async fn fetch(
     Ok(Json(
         json!({"success":true,"configContent":media.to_string()}),
     ))
+}
+
+fn url_identity(value: &str) -> Option<String> {
+    let mut url = url::Url::parse(value.trim()).ok()?;
+    url.set_fragment(None);
+    Some(url.into())
+}
+
+fn normalize_urls<'a>(urls: impl IntoIterator<Item = &'a str>) -> Result<Vec<String>, Error> {
+    let mut unique = HashSet::new();
+    let mut result = Vec::new();
+    for url in urls {
+        if !http_url(url.trim()) {
+            return Err(Error::bad("use up to 16 HTTP(S) subscription URLs"));
+        }
+        if let Some(key) = url_identity(url)
+            && unique.insert(key.clone())
+        {
+            if result.len() == MAX_FEEDS {
+                return Err(Error::bad("use up to 16 HTTP(S) subscription URLs"));
+            }
+            result.push(key);
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn configured_urls(sub: &Value) -> Result<Vec<String>, Error> {
+    if let Some(urls) = sub.get("URLs") {
+        let urls = urls
+            .as_array()
+            .ok_or_else(|| Error::bad("use up to 16 HTTP(S) subscription URLs"))?;
+        return normalize_urls(urls.iter().map(|value| value.as_str().unwrap_or_default()));
+    }
+    normalize_urls(sub["URL"].as_str().filter(|url| http_url(url.trim())))
+}
+
+async fn download_all(client: &reqwest::Client, urls: &[String]) -> Result<Value, Error> {
+    let feeds: Vec<Value> = stream::iter(urls.iter().cloned().enumerate().map(
+        |(index, url)| async move {
+            download(client, &url)
+                .await
+                .map_err(|err| Error::bad(format!("subscription {}: {}", index + 1, err.1)))
+        },
+    ))
+    .buffered(4)
+    .try_collect()
+    .await?;
+    Ok(combine(feeds))
+}
+
+fn combine(feeds: Vec<Value>) -> Value {
+    // An absent group in the complete feed set removes only former subscription rows.
+    let mut combined = json!({"api_site":{},"lives":{},"custom_category":[]});
+    let mut categories = HashSet::new();
+    for feed in feeds {
+        for key in ["api_site", "lives"] {
+            if let (Some(sources), Some(incoming)) =
+                (combined[key].as_object_mut(), feed[key].as_object())
+            {
+                for (id, source) in incoming {
+                    sources.entry(id).or_insert_with(|| source.clone());
+                }
+            }
+        }
+        if let (Some(rows), Some(incoming)) = (
+            combined["custom_category"].as_array_mut(),
+            feed["custom_category"].as_array(),
+        ) {
+            for row in incoming {
+                let key = (row["type"].to_string(), row["query"].to_string());
+                if categories.insert(key) {
+                    rows.push(row.clone());
+                }
+            }
+        }
+        if combined.get("cache_time").is_none()
+            && let Some(ttl) = feed.get("cache_time")
+        {
+            combined["cache_time"] = ttl.clone();
+        }
+    }
+    combined
 }
 
 async fn download(client: &reqwest::Client, url: &str) -> Result<Value, Error> {
@@ -133,18 +227,18 @@ fn decode(bytes: &[u8]) -> Result<Value, Error> {
     Ok(parsed)
 }
 
-fn due(config: &Value) -> Option<&str> {
+fn due(config: &Value) -> Result<Vec<String>, Error> {
     let sub = &config["ConfigSubscribtion"];
     if sub["AutoUpdate"] != true {
-        return None;
+        return Ok(vec![]);
     }
     let last = sub["LastCheck"]
         .as_str()
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
     if last.is_some_and(|t| Utc::now().signed_duration_since(t).num_hours() < 24) {
-        return None;
+        return Ok(vec![]);
     }
-    sub["URL"].as_str().filter(|url| http_url(url))
+    configured_urls(sub)
 }
 
 fn merge(config: &mut Value, mut remote: Value) {
@@ -165,6 +259,7 @@ fn merge(config: &mut Value, mut remote: Value) {
             config[key].as_object().cloned().unwrap_or_default()
         };
         sources.retain(|id, old| old["from"] != "config" || incoming.contains_key(id));
+        let priority: Vec<_> = incoming.keys().cloned().collect();
         for (id, mut entry) in std::mem::take(incoming) {
             if let Some(old) = sources.get_mut(&id).and_then(Value::as_object_mut) {
                 let fields: &[&str] = if key == "api_site" {
@@ -183,6 +278,21 @@ fn merge(config: &mut Value, mut remote: Value) {
             } else {
                 entry["from"] = Value::from("config");
                 sources.insert(id, entry);
+            }
+        }
+        let endpoint = if key == "api_site" { "api" } else { "url" };
+        let mut seen: HashSet<_> = sources
+            .values()
+            .filter(|entry| entry["from"] != "config")
+            .filter_map(|entry| url_identity(entry[endpoint].as_str()?))
+            .collect();
+        for id in priority {
+            if let Some(entry) = sources.get(&id)
+                && entry["from"] == "config"
+                && let Some(url) = entry[endpoint].as_str().and_then(url_identity)
+                && !seen.insert(url)
+            {
+                sources.shift_remove(&id);
             }
         }
         if let Some(map) = config.as_object_mut() {
@@ -237,10 +347,15 @@ fn merge(config: &mut Value, mut remote: Value) {
 async fn refresh(state: &AppState) -> Result<(), Error> {
     let _writer = crate::account::background_write().await;
     let snapshot = state.config().await?;
-    let Some(url) = due(&snapshot) else {
+    let urls = due(&snapshot)?;
+    if urls.is_empty() {
         return Ok(());
+    }
+    let remote = if snapshot["ConfigSubscribtion"].get("URLs").is_some() {
+        download_all(&state.http, &urls).await?
+    } else {
+        download(&state.http, &urls[0]).await?
     };
-    let remote = download(&state.http, url).await?;
     let tx = state.db.begin().await?;
     let mut current = storage::locked_config(&tx).await?;
     if current["ConfigSubscribtion"] == snapshot["ConfigSubscribtion"]
@@ -323,12 +438,51 @@ mod tests {
     fn automatic_refresh_obeys_saved_time_and_opt_in() {
         let mut config =
             json!({"ConfigSubscribtion":{"URL":"https://example.org/feed","AutoUpdate":true}});
-        assert!(due(&config).is_some());
+        assert_eq!(due(&config).unwrap().len(), 1);
         config["ConfigSubscribtion"]["LastCheck"] = Utc::now().to_rfc3339().into();
-        assert!(due(&config).is_none());
+        assert!(due(&config).unwrap().is_empty());
         config["ConfigSubscribtion"]["LastCheck"] = "2020-01-01T01:00:00Z".into();
-        assert!(due(&config).is_some());
+        assert_eq!(due(&config).unwrap().len(), 1);
         config["ConfigSubscribtion"]["AutoUpdate"] = false.into();
-        assert!(due(&config).is_none());
+        assert!(due(&config).unwrap().is_empty());
+    }
+
+    #[test]
+    fn multiple_feeds_reconcile_once_and_prefer_the_first_matching_source() {
+        let urls = configured_urls(&json!({"URLs":[
+            "https://EXAMPLE.test/a#fragment", "https://example.test:443/a",
+            "https://example.test/b"
+        ], "URL":"https://unused.test"}))
+        .unwrap();
+        assert_eq!(urls, ["https://example.test/a", "https://example.test/b"]);
+        let feeds = vec![
+            json!({"api_site": {
+                "first":{"api":"https://same.test/catalog","name":"First"},
+                "manual_copy":{"api":"https://manual.test/catalog"}
+            },"custom_category":[{"type":"tv","query":"drama","name":"First"}]}),
+            json!({"api_site": {
+                "first":{"api":"https://example.test/conflict"},
+                "duplicate":{"api":"https://SAME.test:443/catalog#item"},
+                "other":{"api":"https://other.test/catalog"}
+            },"custom_category":[{"type":"tv","query":"drama","name":"Second"}]}),
+        ];
+        let mut current = json!({"api_site": {
+            "duplicate":{"api":"https://same.test/catalog","from":"config"},
+            "first":{"api":"https://same.test/catalog","from":"config","disabled":true},
+            "manual":{"api":"https://manual.test/catalog","name":"Manual"},
+            "retired":{"api":"https://retired.test/catalog","from":"config"}
+        },"lives":{"old":{"url":"https://old.test","from":"config"},"local":{"url":"https://local.test"}}});
+        let remote = combine(feeds);
+        merge(&mut current, remote.clone());
+        assert_eq!(current["api_site"].as_object().unwrap().len(), 3);
+        assert_eq!(current["api_site"]["first"]["name"], "First");
+        assert_eq!(current["api_site"]["first"]["disabled"], true);
+        assert_eq!(current["api_site"]["manual"]["name"], "Manual");
+        assert_eq!(current["lives"].as_object().unwrap().len(), 1);
+        assert_eq!(current["custom_category"].as_array().unwrap().len(), 1);
+        assert_eq!(current["custom_category"][0]["name"], "First");
+        let previous = current.clone();
+        merge(&mut current, remote);
+        assert_eq!(current, previous);
     }
 }

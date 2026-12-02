@@ -1,3 +1,4 @@
+import { localizedOidcName } from "./messages";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, useApi } from "./api";
@@ -108,7 +109,7 @@ export default function OidcBindings({ accountKey }: { accountKey: string }) {
                     disabled={pending}
                     onPress={() => void act("bind", { provider: p.id })}
                   >
-                    {t(`绑定 ${p.name}`, `Link ${p.name}`)}
+                    {t(`绑定 ${localizedOidcName(p.name)}`, `Link ${p.name}`)}
                   </Button>
                 ))}
               </>

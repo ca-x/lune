@@ -404,7 +404,7 @@ function ResultCard({
       )}
       <span className="discovery-caption">
         <strong dir="auto">{item.title}</strong>
-        {item.subtitle && <small dir="auto">{item.subtitle}</small>}
+        {item.subtitle && <small className="discovery-subtitle" dir="auto">{item.subtitle}</small>}
         {(day || date || item.rating) && (
           <small>
             {(day || date) && <span>{[day && t(day[0], day[1]), date].filter(Boolean).join(' · ')}</span>}
@@ -460,22 +460,26 @@ function ResultCard({
       ) : (
         <div className="discovery-card">{content}</div>
       )}
-      {isCatalogue(provider) && /^\d+$/.test(item.id) && (
-        <button type="button" className="discovery-action" onClick={() => details(item)}>{t('查看详情', 'View details')}</button>
-      )}
-      {library && (
-        <Link className="discovery-action" to={query('/search', { q: item.title })}>
-          <SearchIcon size={15} aria-hidden="true" />
-          {t('搜索片库', 'Search library')}
-        </Link>
-      )}
-      {enclosure && (
-        <a className="discovery-action" href={enclosure} target="_blank" rel="noopener noreferrer">
-          <ExternalLink size={15} aria-hidden="true" />
-          {enclosure.startsWith('magnet:')
-            ? t('打开磁力链接', 'Open magnet link')
-            : t('打开种子', 'Open torrent')}
-        </a>
+      {(isCatalogue(provider) || library || enclosure) && (
+        <div className="discovery-card-actions">
+          {isCatalogue(provider) && /^\d+$/.test(item.id) && (
+            <button type="button" className="discovery-action" onClick={() => details(item)}>{t('查看详情', 'View details')}</button>
+          )}
+          {library && (
+            <Link className="discovery-action" to={query('/search', { q: item.title })}>
+              <SearchIcon size={15} aria-hidden="true" />
+              {t('搜索片库', 'Search library')}
+            </Link>
+          )}
+          {enclosure && (
+            <a className="discovery-action" href={enclosure} target="_blank" rel="noopener noreferrer">
+              <ExternalLink size={15} aria-hidden="true" />
+              {enclosure.startsWith('magnet:')
+                ? t('打开磁力链接', 'Open magnet link')
+                : t('打开种子', 'Open torrent')}
+            </a>
+          )}
+        </div>
       )}
     </>
   );
@@ -902,21 +906,10 @@ export default function Discovery() {
     'bangumi';
   const saved = location.state?.discovery as DiscoveryHistory | undefined;
   const entry = saved?.provider === id ? saved : undefined;
-  const nav = useRef<HTMLElement>(null);
-  useEffect(() => {
-    // Deep links and browser Back can select a provider outside a narrow navigation strip.
-    const strip = nav.current;
-    const link = strip?.querySelector('[aria-current="page"]');
-    if (!strip || !link) return;
-    const bounds = strip.getBoundingClientRect();
-    const target = link.getBoundingClientRect();
-    if (target.left < bounds.left) strip.scrollLeft += target.left - bounds.left;
-    else if (target.right > bounds.right) strip.scrollLeft += target.right - bounds.right;
-  }, [id, lang]);
   return (
     <section className="discovery-page">
       <h1>{t('发现', 'Discover')}</h1>
-      <nav className="discovery-nav" ref={nav} aria-label={t('内容服务', 'Content providers')}>
+      <nav className="discovery-nav" aria-label={t('内容服务', 'Content providers')}>
         {providerIds.map((p) => (
           <Link key={p} to={query('/discover', { provider: p })} aria-current={p === id ? 'page' : undefined}>
             {t(names[p][0], names[p][1])}

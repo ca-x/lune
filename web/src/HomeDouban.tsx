@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Settings2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronLeft,
+  ChevronRight,
+  Settings2,
+} from "lucide-react";
 import { Link } from "react-router-dom";
 import { api, ApiError, client, message, query, type Session } from "./api";
 import { providerListing } from "./providerData";
@@ -9,6 +15,8 @@ import { usePluginEnabled } from "./plugins";
 import { useText } from "./preferences";
 import { Button, Poster, Problem, Waiting } from "./ui";
 import "./home-douban.css";
+import IdentityDialog from "./IdentityDialog";
+import { useShelfScroll } from "./useShelfScroll";
 
 const groups = {
   movies: {
@@ -94,11 +102,43 @@ function Shelf({ id, eager }: { id: Group; eager: boolean }) {
     staleTime: 120_000,
     retry: false,
   });
+  const { rail, edges, move } = useShelfScroll(list.data?.items.length ?? 0);
+  const railId = `douban-rail-${id}`;
   return (
     <section className="douban-shelf" ref={ref} aria-labelledby={`shelf-${id}`}>
-      <h3 id={`shelf-${id}`}>{t(zh, en)}</h3>
+      <header className="douban-shelf-heading">
+        <h3 id={`shelf-${id}`}>{t(zh, en)}</h3>
+        {(edges.left || edges.right) && (
+          <div className="shelf-tools">
+            <button
+              type="button"
+              className="icon-btn shelf-step"
+              aria-controls={railId}
+              aria-label={t("向前浏览", "Scroll back")}
+              aria-disabled={!edges.left}
+              onClick={() => {
+                if (edges.left) move(-1);
+              }}
+            >
+              <ChevronLeft size={18} aria-hidden />
+            </button>
+            <button
+              type="button"
+              className="icon-btn shelf-step"
+              aria-controls={railId}
+              aria-label={t("向后浏览", "Scroll forward")}
+              aria-disabled={!edges.right}
+              onClick={() => {
+                if (edges.right) move(1);
+              }}
+            >
+              <ChevronRight size={18} aria-hidden />
+            </button>
+          </div>
+        )}
+      </header>
       {list.data?.items.length ? (
-        <div className="douban-rail">
+        <div className="douban-rail" ref={rail} id={railId}>
           {list.data.items.map((item) => {
             const year = (item.date || item.subtitle)?.match(
               /\b(?:19|20)\d{2}\b/,
@@ -184,68 +224,77 @@ function Editor({
     }
   }
   return (
-    <fieldset className="douban-editor" disabled={busy}>
-      <legend>{t("首页显示的分类", "Categories on your home page")}</legend>
-      <ol>
-        {ordered.map((id, i) => {
-          const group = groups[id],
-            label = t(group.zh, group.en),
-            on = selected.includes(id);
-          return (
-            <li key={id}>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={on}
-                  onChange={() =>
-                    setSelected(
-                      on
-                        ? selected.filter((entry) => entry !== id)
-                        : [...selected, id],
-                    )
-                  }
-                />
-                {label}
-              </label>
-              {on && (
-                <div className="douban-order">
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    disabled={!i}
-                    aria-label={t(`上移${label}`, `Move ${label} up`)}
-                    onClick={() => swap(i, -1)}
-                  >
-                    <ArrowUp size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    disabled={i === selected.length - 1}
-                    aria-label={t(`下移${label}`, `Move ${label} down`)}
-                    onClick={() => swap(i, 1)}
-                  >
-                    <ArrowDown size={16} />
-                  </button>
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ol>
-      {error && <Problem>{error}</Problem>}
-      <div className="douban-actions">
-        <Button className="primary" onPress={() => void save(false)}>
-          {t("保存", "Save")}
-        </Button>
-        <Button className="secondary" onPress={() => void save(true)}>
-          {t("恢复站点默认", "Restore site defaults")}
-        </Button>
-        <Button className="secondary" onPress={close}>
-          {t("取消", "Cancel")}
-        </Button>
-      </div>
-    </fieldset>
+    <IdentityDialog
+      title={t("首页显示的分类", "Categories on your home page")}
+      busy={busy}
+      onDismiss={close}
+    >
+      <fieldset
+        className="douban-editor"
+        aria-label={t("首页显示的分类", "Categories on your home page")}
+        disabled={busy}
+      >
+        <ol>
+          {ordered.map((id, i) => {
+            const group = groups[id],
+              label = t(group.zh, group.en),
+              on = selected.includes(id);
+            return (
+              <li key={id}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    onChange={() =>
+                      setSelected(
+                        on
+                          ? selected.filter((entry) => entry !== id)
+                          : [...selected, id],
+                      )
+                    }
+                  />
+                  <span>{label}</span>
+                </label>
+                {on && (
+                  <div className="douban-order">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      disabled={!i}
+                      aria-label={t(`上移${label}`, `Move ${label} up`)}
+                      onClick={() => swap(i, -1)}
+                    >
+                      <ArrowUp size={16} aria-hidden />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      disabled={i === selected.length - 1}
+                      aria-label={t(`下移${label}`, `Move ${label} down`)}
+                      onClick={() => swap(i, 1)}
+                    >
+                      <ArrowDown size={16} aria-hidden />
+                    </button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+        {error && <Problem>{error}</Problem>}
+        <div className="douban-actions">
+          <Button className="primary" onPress={() => void save(false)}>
+            {t("保存", "Save")}
+          </Button>
+          <Button className="secondary" onPress={() => void save(true)}>
+            {t("恢复站点默认", "Restore site defaults")}
+          </Button>
+          <Button className="secondary" onPress={close}>
+            {t("取消", "Cancel")}
+          </Button>
+        </div>
+      </fieldset>
+    </IdentityDialog>
   );
 }
 
@@ -259,12 +308,12 @@ export function HomeDouban() {
     refetchOnWindowFocus: true,
   });
   const [editing, setEditing] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const close = () => {
-    setEditing(false);
-    trigger.current?.focus();
-  };
-  if (prefs.error instanceof ApiError && [401, 403, 409].includes(prefs.error.status)) return null;
+  const close = () => setEditing(false);
+  if (
+    prefs.error instanceof ApiError &&
+    [401, 403, 409].includes(prefs.error.status)
+  )
+    return null;
   return (
     <section
       className="library-section home-douban"
@@ -275,13 +324,12 @@ export function HomeDouban() {
         <h2 id="home-douban-heading">{t("豆瓣推荐", "Douban picks")}</h2>
         {prefs.data && (
           <button
-            ref={trigger}
             type="button"
             className="secondary"
-            aria-expanded={editing}
-            onClick={() => setEditing(!editing)}
+            aria-haspopup="dialog"
+            onClick={() => setEditing(true)}
           >
-            <Settings2 size={16} />
+            <Settings2 size={16} aria-hidden />
             {t("选择分类", "Choose categories")}
           </button>
         )}

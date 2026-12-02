@@ -1,6 +1,7 @@
 use axum::{
     Extension, Json, Router,
     extract::{Query, State},
+    http::StatusCode,
     routing::get,
 };
 use rand::{Rng, rngs::OsRng};
@@ -78,9 +79,19 @@ struct Action {
     action: String,
     #[serde(default)]
     target_username: String,
+    expected_user: Option<String>,
+    expected_target: Option<AccountSnapshot>,
     #[serde(flatten)]
     options: serde_json::Map<String, Value>,
     target_password: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountSnapshot {
+    created_at: i64,
+    role: String,
+    banned: bool,
 }
 async fn manage(
     State(s): State<AppState>,
@@ -88,6 +99,13 @@ async fn manage(
     Json(body): Json<Action>,
 ) -> Reply {
     admin(&operator)?;
+    if body
+        .expected_user
+        .as_ref()
+        .is_some_and(|expected| expected != &operator.username)
+    {
+        return Err(Error(StatusCode::CONFLICT, "Active account changed".into()));
+    }
     let action = body.action.as_str();
     if matches!(
         action,
@@ -125,6 +143,14 @@ async fn manage(
     let target = viewer::Entity::find_by_id(&name).one(&tx).await?;
     if target.as_ref().is_some_and(|v| v.admin) && !owner {
         return Err(Error::forbidden());
+    }
+    if let Some(expected) = body.expected_target
+        && !target.as_ref().is_some_and(|v| {
+            let role = if v.admin { "admin" } else { "user" };
+            v.created == expected.created_at && role == expected.role && v.banned == expected.banned
+        })
+    {
+        return Err(Error(StatusCode::CONFLICT, "Member account changed".into()));
     }
     if action == "add" {
         validate_name(&name)?;

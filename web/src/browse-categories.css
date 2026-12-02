@@ -1,0 +1,78 @@
+.browse-categories {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin-block: 0.25rem 1rem;
+}
+.browse-categories button,
+.browse-category-list button {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  padding: 0.45rem 0.8rem;
+  border-radius: 0.55rem;
+  overflow-wrap: anywhere;
+}
+.browse-categories .category-picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.browse-categories [aria-pressed="true"],
+.browse-category-list [aria-pressed="true"] {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+.browse-category-picker {
+  display: grid;
+  gap: 0.75rem;
+}
+.browse-category-picker input {
+  font-size: 1rem;
+}
+.browse-category-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  align-content: start;
+  gap: 0.4rem;
+  max-block-size: min(23rem, 48dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  margin: 0;
+  padding: 0.2rem 0.4rem 0.2rem 0.2rem;
+  list-style: none;
+}
+.browse-category-list button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  inline-size: 100%;
+  block-size: 100%;
+  text-align: start;
+  border: 1px solid var(--line);
+}
+.browse-category-list button svg {
+  flex-shrink: 0;
+}
+@media (hover: hover) {
+  .browse-categories button:not([aria-pressed="true"]):hover,
+  .browse-category-list button:not([aria-pressed="true"]):hover {
+    background: var(--soft);
+  }
+}
+@media (max-width: 40rem) {
+  .browse-categories .category-shortcut {
+    display: none;
+  }
+}
+@media (forced-colors: active) {
+  .browse-categories [aria-pressed="true"],
+  .browse-category-list [aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

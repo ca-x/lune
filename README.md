@@ -25,13 +25,13 @@ docker compose up -d --build
 
 访问 `http://localhost:3000`，用 `.env` 中的站长账号登录。Compose 使用名为 `lune-data` 的持久卷。设置 `LUNE_PORT` 可以更改宿主机端口。
 
-也可直接使用已构建镜像。在 `.env` 中加入 `LUNE_IMAGE=ghcr.io/ca-x/lune:0.2.0`，运行 `docker compose pull` 和 `docker compose up -d --no-build`。镜像支持 Linux amd64 和 arm64。
+也可直接使用已构建镜像。在 `.env` 中加入 `LUNE_IMAGE=ghcr.io/ca-x/lune:0.3.0`，运行 `docker compose pull` 和 `docker compose up -d --no-build`。镜像支持 Linux amd64 和 arm64。
 
 懒猫微服适配包、安装说明和版本记录见[月白懒猫适配仓库](https://github.com/lazycat-contrib/lune-lzcapp)。
 
-### 懒猫自动登录与本地账号
+### 懒猫登录与本地账号
 
-懒猫适配包从平台注入 OIDC 发行者、客户端 ID 和密钥，默认自动登录。首次安装并允许注册时，首位通过 OIDC 创建的用户获得管理员角色。后续用户按普通成员注册。已有站点保留原有角色。部署时设置的本地站长账号可从 `/login?method=local` 登录；主动退出后也会回到此页。
+懒猫适配包从平台注入 OIDC 发行者、客户端 ID 和密钥。在登录页选择「使用懒猫微服登录」后进入授权。首次安装并允许注册时，首位通过 OIDC 创建的用户获得管理员角色。后续用户按普通成员注册。已有站点保留原有角色。部署时设置的本地站长账号可从 `/login?method=local` 登录；主动退出后也会回到此页。
 
 已有普通账号的用户可以先用密码登录，进入「个人资料 → 账号设置」绑定或解除外部身份。绑定时需到身份提供方完成授权。自行对接平台时，设置 `LUNE_OIDC_ISSUER`、`LUNE_OIDC_CLIENT_ID` 和 `LUNE_OIDC_CLIENT_SECRET`，在身份提供方登记 `SITE_BASE/api/auth/oidc/callback/lazycat`。`LUNE_OIDC_AUTO_LOGIN=true` 开启自动跳转。使用私有 CA 时，把其根证书加入月白运行环境的系统信任库。
 

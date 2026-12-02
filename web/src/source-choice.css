@@ -246,3 +246,19 @@
   padding: 0;
   accent-color: var(--accent);
 }
+
+.aggregate-recovery {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin-block-start: 0.75rem;
+  padding-block-start: 0.55rem;
+  border-block-start: 1px solid var(--line);
+}
+.aggregate-recovery a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 44px;
+}
