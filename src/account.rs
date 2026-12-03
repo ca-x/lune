@@ -285,21 +285,29 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User, Err
     Ok(user)
 }
 pub(crate) async fn session_user(state: &AppState, digest: &str) -> Result<User, Error> {
+    session_viewer(&state.db, &state.owner, digest).await
+}
+
+async fn session_viewer(
+    db: &impl ConnectionTrait,
+    owner: &str,
+    digest: &str,
+) -> Result<User, Error> {
     let (_, account) = session::Entity::find_by_id(digest)
         .filter(session::Column::Expires.gt(now()))
         .find_also_related(viewer::Entity)
-        .one(&state.db)
+        .one(db)
         .await?
         .ok_or_else(Error::unauthorized)?;
     let user = account
         .filter(|u| !u.banned)
         .ok_or_else(Error::unauthorized)?;
     let role = if user.hash == parental::CHILD_VIEWER {
-        if !parental::enabled(&state.db, &state.owner).await? {
+        if !parental::enabled(db, owner).await? {
             return Err(Error::unauthorized());
         }
         "child"
-    } else if user.username == state.owner {
+    } else if user.username == owner {
         "owner"
     } else if user.admin {
         "admin"

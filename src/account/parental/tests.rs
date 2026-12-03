@@ -10,6 +10,7 @@ use axum::{
     routing::get,
 };
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, ConnectionTrait, EntityTrait};
+use tokio::sync::Notify;
 use tower::ServiceExt;
 
 use super::*;
@@ -22,6 +23,18 @@ async fn call(
     body: Value,
     status: S,
 ) -> (Value, String) {
+    let (actual, body, token) = request(app, method, path, cookie, body).await;
+    assert_eq!(actual, status, "{path}: {body}");
+    (body, token)
+}
+
+async fn request(
+    app: &Router,
+    method: Method,
+    path: &str,
+    cookie: &str,
+    body: Value,
+) -> (S, Value, String) {
     let response = app
         .clone()
         .oneshot(
@@ -44,13 +57,11 @@ async fn call(
         .unwrap_or_default()
         .to_owned();
     let bytes = to_bytes(response.into_body(), 512 * 1024).await.unwrap();
-    assert_eq!(
+    (
         res_status,
-        status,
-        "{path}: {}",
-        String::from_utf8_lossy(&bytes)
-    );
-    (serde_json::from_slice(&bytes).unwrap_or_default(), token)
+        serde_json::from_slice(&bytes).unwrap_or_default(),
+        token,
+    )
 }
 
 async fn query(app: &Router, path: &str, cookie: &str, status: S) -> Value {
@@ -61,8 +72,11 @@ async fn query(app: &Router, path: &str, cookie: &str, status: S) -> Value {
 
 const LOGIN: &str = "/api/parental-control/login";
 const CHILDREN: &str = "/api/parental-control/children";
+const CONTENT: &str = "/api/parental-control/content";
+const POLICIES: &str = "/api/parental-control/time-policies";
 const TIME: &str = "/api/parental-control/time";
 const PLAYBACK: &str = "/api/parental-control/playback";
+const MOVIES: &str = "/api/parental-control/movies";
 const CHILD: &str = "little_owl";
 const A: &str = "01db2b7825e444b888a5f684962a280f";
 const B: &str = "175fa226993b4bee9edc5ba5ec6c8e3d";
@@ -89,21 +103,37 @@ async fn contract(url: &str) {
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let hits = Arc::new(AtomicUsize::new(0));
+    let douban_hits = Arc::new(AtomicUsize::new(0));
+    let pending = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let media = format!("{base}/movie.mp4");
     let router = Router::new().route("/cms", get({
         let hits = hits.clone();
         let media = media.clone();
+        let pending = pending.clone();
+        let resume = resume.clone();
         move |Query(q): Query<std::collections::HashMap<String, String>>| {
             let response = json!({"pagecount":1, "list": [
-                {"vod_id":"safe","vod_name":"Space rabbits","type_name":"动画","vod_play_url":format!("One${media}")},
-                {"vod_id":"blocked","vod_name":"Bad Movie","type_name":"动画","vod_play_url":format!("One${media}")},
+                {"vod_id":"safe","vod_name":"Space rabbits","type_name":"电影","vod_play_url":format!("One${media}")},
+                {"vod_id":"blocked","vod_name":"Bad Movie","type_name":"剧情片","vod_play_url":format!("One${media}")},
                 {"vod_id":"adult","vod_name":"Unrated video","type_name":"限制級","vod_play_url":format!("One${media}")},
-                {"vod_id":"adult2","vod_name":"Unrated video 2","type_name":"影片","vod_class":"18＋","vod_play_url":format!("One${media}")},
-            ],"class":[{"type_id":1,"type_name":"动画"},{"type_id":2,"type_name":"18禁"}]});
+                {"vod_id":"adult2","vod_name":"Unrated video 2","type_name":"电影","vod_class":"18＋","vod_play_url":format!("One${media}")},
+                {"vod_id":"adult3","vod_name":"Unrated video 3","type_name":"电影","is_adult":true,"vod_play_url":format!("One${media}")},
+                {"vod_id":"series","vod_name":"Forest series","type_name":"国产剧","vod_play_url":format!("One${media}")},
+                {"vod_id":"animation","vod_name":"Forest animation","type_name":"電影","vod_class":"動畫","vod_play_url":format!("One${media}")},
+                {"vod_id":"short","vod_name":"Forest short","type_name":"微短劇","vod_play_url":format!("One${media}")},
+                {"vod_id":"unknown","vod_name":"Another film","type_name":"热门","vod_play_url":format!("One${media}")},
+            ],"class":[{"type_id":1,"type_name":"电影"},{"type_id":2,"type_name":"18禁"},{"type_id":3,"type_name":"微短劇"}]});
             hits.fetch_add(1, Ordering::SeqCst);
+            let pending = pending.clone();
+            let resume = resume.clone();
             async move {
+                if q.get("pg").is_some_and(|page| page == "97") {
+                    pending.notify_one();
+                    resume.notified().await;
+                }
                 if let Some(id) = q.get("ids") {
                     let mut response = response;
                     response["list"].as_array_mut().unwrap().retain(|row| row["vod_id"] == *id);
@@ -111,12 +141,23 @@ async fn contract(url: &str) {
                 } else { Json(response) }
             }
         }
-    })).route("/movie.mp4", get(|| async { ([("Content-Type", "video/mp4")], "fixture video") }));
+    })).route("/movie.mp4", get(|| async { ([("Content-Type", "video/mp4")], "fixture video") }))
+    .route("/douban", get({
+        let hits = douban_hits.clone();
+        move || {
+            hits.fetch_add(1, Ordering::SeqCst);
+            async { Json(json!({"items":[
+                {"id":"1","title":"Space rabbits","type":"movie"},
+                {"id":"2","title":"Bad Movie","type":"movie"},
+                {"id":"3","title":"Excluded movie","type":"movie","adult":true}
+            ]})) }
+        }
+    }));
     let fixture = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     storage::seed_config(
         &state.db,
         json!({
-            "SiteConfig": {"ShowAdultContent":true,"DisableYellowFilter":true},
+            "SiteConfig": {"ShowAdultContent":true,"DisableYellowFilter":true,"DoubanProxyType":"custom","DoubanProxy":format!("{base}/douban?url=")},
             "api_site": {
                 "family":{"api":format!("{base}/cms"), "name":"Family"},
                 "adult":{"api":format!("{base}/cms"), "name":"Explicit", "is_adult":true},
@@ -188,6 +229,17 @@ async fn contract(url: &str) {
         family["children"][0]["blockedKeywords"],
         json!(["bad movie"])
     );
+    // Existing profiles have no row in the additive settings table after the upgrade.
+    settings::Entity::delete_by_id(CHILD)
+        .exec(&state.db)
+        .await
+        .unwrap();
+    let family = query(&app, CHILDREN, &owner, S::OK).await;
+    assert_eq!(
+        family["children"][0]["viewing"]["allowedTypes"],
+        json!(["movie"])
+    );
+    assert_eq!(family["children"][0]["dailyMinutes"], 1);
     let public = query(&app, LOGIN, "", S::OK).await;
     let id = public["children"][0]["id"].as_str().unwrap();
     assert_eq!(
@@ -220,6 +272,18 @@ async fn contract(url: &str) {
         query(&app, "/api/session", &child, S::OK).await,
         json!({"username":CHILD,"admin":false,"role":"child"})
     );
+    assert_eq!(
+        query(&app, CONTENT, &child, S::OK).await,
+        json!({"allowedTypes":["movie"],"suggestedKeywords":[],"revision":""})
+    );
+    query(
+        &app,
+        &format!("{CONTENT}?expectedUser=another_owl"),
+        &child,
+        S::CONFLICT,
+    )
+    .await;
+    query(&app, CONTENT, &owner, S::FORBIDDEN).await;
     assert_eq!(
         query(&app, "/api/sources", &child, S::OK).await,
         json!([{"key":"family","name":"Family"}])
@@ -298,7 +362,16 @@ async fn contract(url: &str) {
     let found = query(&app, "/api/search?q=rabbit", &child, S::OK).await;
     assert_eq!(found["results"].as_array().unwrap().len(), 1);
     assert!(found["results"][0].get("episodes").is_none());
-    for id in ["blocked", "adult", "adult2"] {
+    for id in [
+        "blocked",
+        "adult",
+        "adult2",
+        "adult3",
+        "series",
+        "animation",
+        "short",
+        "unknown",
+    ] {
         query(
             &app,
             &format!("/api/detail?source=family&id={id}"),
@@ -329,6 +402,128 @@ async fn contract(url: &str) {
     assert_eq!(
         query(&app, "/api/favorites", &owner, S::OK).await,
         json!({})
+    );
+
+    let path = format!("{CHILDREN}/{CHILD}");
+    let other_path = format!("{CHILDREN}/another_owl");
+    call(
+        &app,
+        Method::POST,
+        CHILDREN,
+        &owner,
+        json!({"username":"another_owl","displayName":"Second Owl",
+        "password":"owl-pass","blockedKeywords":["Space rabbits"]}),
+        S::NO_CONTENT,
+    )
+    .await;
+    let profiles = query(&app, LOGIN, "", S::OK).await;
+    let sibling_id = profiles["children"][1]["id"].as_str().unwrap();
+    let (_, sibling) = call(
+        &app,
+        Method::POST,
+        LOGIN,
+        "",
+        json!({"profileId":sibling_id,"password":"owl-pass"}),
+        S::OK,
+    )
+    .await;
+    let shelf = "/api/source-browser/list?source=family&mediaType=movie";
+    let first = query(&app, shelf, &child, S::OK).await;
+    let warm = hits.load(Ordering::SeqCst);
+    let second = query(&app, shelf, &sibling, S::OK).await;
+    assert_eq!(hits.load(Ordering::SeqCst), warm);
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["id"], "safe");
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second["items"][0]["id"], "blocked");
+    let first = query(&app, MOVIES, &child, S::OK).await;
+    let second = query(&app, MOVIES, &sibling, S::OK).await;
+    assert_eq!(douban_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["id"], "1");
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second["items"][0]["id"], "2");
+    assert_eq!(
+        query(&app, "/api/favorites", &sibling, S::OK).await,
+        json!({})
+    );
+    let delayed = "/api/source-browser/list?source=family&page=97";
+    tokio::join!(query(&app, delayed, &sibling, S::CONFLICT), async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), pending.notified())
+            .await
+            .unwrap();
+        call(
+            &app,
+            Method::PUT,
+            &other_path,
+            &owner,
+            json!({"displayName":"Second Owl",
+            "blockedKeywords":["Space rabbits", "Bad Movie"]}),
+            S::NO_CONTENT,
+        )
+        .await;
+        resume.notify_one();
+    });
+    let warm = hits.load(Ordering::SeqCst);
+    assert_eq!(
+        query(&app, delayed, &sibling, S::OK).await["items"],
+        json!([])
+    );
+    assert_eq!(
+        query(&app, MOVIES, &sibling, S::OK).await["items"],
+        json!([])
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), warm);
+    assert_eq!(douban_hits.load(Ordering::SeqCst), 1);
+    call(
+        &app,
+        Method::DELETE,
+        &other_path,
+        &owner,
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+    for (kind, id) in [
+        ("series", "series"),
+        ("animation", "animation"),
+        ("short-drama", "short"),
+    ] {
+        call(&app, Method::PUT, &path, &owner, json!({"displayName":"Little Owl","blockedKeywords":["Bad Movie"],
+            "viewing":{"allowedTypes":[kind],"suggestedKeywords":[" Forest ","Ｆｏｒｅｓｔ","Bad Movie"]}}), S::NO_CONTENT).await;
+        assert_eq!(
+            query(&app, CONTENT, &child, S::OK).await["suggestedKeywords"],
+            json!(["Forest"])
+        );
+        let found = query(&app, "/api/search?q=forest", &child, S::OK).await;
+        assert_eq!(found["results"].as_array().unwrap().len(), 1);
+        assert_eq!(found["results"][0]["id"], id);
+        let details = query(
+            &app,
+            &format!("/api/detail?source=family&id={id}"),
+            &child,
+            S::OK,
+        )
+        .await;
+        query(
+            &app,
+            details["episodes"][0].as_str().unwrap(),
+            &child,
+            S::OK,
+        )
+        .await;
+        query(&app, stream, &child, S::FORBIDDEN).await;
+        assert_eq!(
+            query(&app, "/api/favorites", &child, S::OK).await,
+            json!({})
+        );
+    }
+    call(&app, Method::PUT, &path, &owner, json!({"displayName":"Little Owl","blockedKeywords":["Bad Movie"],"viewing":{"allowedTypes":[]}}), S::NO_CONTENT).await;
+    assert_eq!(query(&app, "/api/sources", &child, S::OK).await, json!([]));
+    call(&app, Method::PUT, &path, &owner, json!({"displayName":"Little Owl","blockedKeywords":["Bad Movie"],"viewing":{"allowedTypes":["movie"]}}), S::NO_CONTENT).await;
+    assert_eq!(
+        query(&app, "/api/favorites", &child, S::OK).await["family+safe"]["title"],
+        "Space rabbits"
     );
 
     let tick = |cookie, id, sequence, playing| {
@@ -393,7 +588,6 @@ async fn contract(url: &str) {
     assert_eq!(tick(&child, A, 4, true).await.0["permitted"], false);
     query(&app, stream, &child, S::FORBIDDEN).await;
 
-    let path = format!("{CHILDREN}/{CHILD}");
     call(&app, Method::PUT, &path, &owner, json!({"displayName":"Owl","password":"new-pass","dailyMinutes":2,"blockedKeywords":["space"]}), S::NO_CONTENT).await;
     query(&app, "/api/session", &child, S::UNAUTHORIZED).await;
     query(&app, "/api/session", &other_device, S::UNAUTHORIZED).await;
@@ -423,6 +617,112 @@ async fn contract(url: &str) {
         S::NOT_FOUND,
     )
     .await;
+    let policy = json!({"name":"School week","weekdayMinutes":3,"weekendMinutes":5});
+    call(
+        &app,
+        Method::POST,
+        POLICIES,
+        &child,
+        policy.clone(),
+        S::FORBIDDEN,
+    )
+    .await;
+    call(
+        &app,
+        Method::POST,
+        POLICIES,
+        &owner,
+        policy.clone(),
+        S::NO_CONTENT,
+    )
+    .await;
+    call(&app, Method::POST, POLICIES, &owner, policy, S::CONFLICT).await;
+    let family = query(&app, CHILDREN, &owner, S::OK).await;
+    let policy_id = family["timePolicies"][0]["id"].as_str().unwrap();
+    let policy_path = format!("{POLICIES}/{policy_id}");
+    let assign = json!({"displayName":"Owl","blockedKeywords":["space"],"viewing":{
+        "timePolicyId":policy_id,"allowedTypes":["animation"],"suggestedKeywords":["Forest"]}});
+    let (assigned, deleted) = tokio::join!(
+        request(&app, Method::PUT, &path, &owner, assign.clone()),
+        request(&app, Method::DELETE, &policy_path, &owner, Value::Null),
+    );
+    let (policy_id, policy_path) = match (assigned.0, deleted.0) {
+        (S::NO_CONTENT, S::CONFLICT) => (policy_id.to_owned(), policy_path),
+        (S::BAD_REQUEST, S::NO_CONTENT) => {
+            let family = query(&app, CHILDREN, &owner, S::OK).await;
+            assert!(family["children"][0]["viewing"]["timePolicyId"].is_null());
+            call(
+                &app,
+                Method::POST,
+                POLICIES,
+                &owner,
+                json!({"name":"School week","weekdayMinutes":3,"weekendMinutes":5}),
+                S::NO_CONTENT,
+            )
+            .await;
+            let family = query(&app, CHILDREN, &owner, S::OK).await;
+            let id = family["timePolicies"][0]["id"].as_str().unwrap().to_owned();
+            let mut assign = assign;
+            assign["viewing"]["timePolicyId"] = json!(id);
+            call(&app, Method::PUT, &path, &owner, assign, S::NO_CONTENT).await;
+            let policy_path = format!("{POLICIES}/{id}");
+            (id, policy_path)
+        }
+        statuses => panic!("assignment and deletion failed to serialize: {statuses:?}"),
+    };
+    let family = query(&app, CHILDREN, &owner, S::OK).await;
+    assert_eq!(family["children"][0]["viewing"]["timePolicyId"], policy_id);
+    let allowance = family["children"][0]["dailyMinutes"].as_i64().unwrap() * 60;
+    assert!([180, 300].contains(&allowance));
+    assert_eq!(family["children"][0]["usedSeconds"], 60);
+    assert_eq!(
+        query(&app, TIME, &child, S::OK).await["remainingSeconds"],
+        allowance - 60
+    );
+    call(
+        &app,
+        Method::DELETE,
+        &policy_path,
+        &owner,
+        Value::Null,
+        S::CONFLICT,
+    )
+    .await;
+    tokio::join!(
+        tick(&child, A, 5, true),
+        call(
+            &app,
+            Method::PUT,
+            &policy_path,
+            &owner,
+            json!({"name":"School week","weekdayMinutes":0,"weekendMinutes":0}),
+            S::NO_CONTENT
+        ),
+    );
+    assert_eq!(
+        query(&app, TIME, &child, S::OK).await["remainingSeconds"],
+        0
+    );
+    let lease = watch::Entity::find_by_id(CHILD)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(lease.session.is_none());
+    assert_eq!(tick(&child, A, 6, true).await.0["permitted"], false);
+    call(
+        &app,
+        Method::PUT,
+        &policy_path,
+        &owner,
+        json!({"name":"School week","weekdayMinutes":4,"weekendMinutes":4}),
+        S::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        query(&app, TIME, &child, S::OK).await["remainingSeconds"],
+        180
+    );
     let (_, backup) = super::super::backup::export_encrypted(&state, "test-encryption".into())
         .await
         .unwrap();
@@ -448,7 +748,15 @@ async fn contract(url: &str) {
     let (_, child) = call(&app, Method::POST, LOGIN, "", updated.clone(), S::OK).await;
     assert_eq!(
         query(&app, TIME, &child, S::OK).await["remainingSeconds"],
-        60
+        180
+    );
+    assert_eq!(
+        query(&app, CONTENT, &child, S::OK).await["allowedTypes"],
+        json!(["animation"])
+    );
+    assert_eq!(
+        query(&app, CONTENT, &child, S::OK).await["suggestedKeywords"],
+        json!(["Forest"])
     );
     let owner = format!(
         "user_auth={}",
@@ -479,6 +787,15 @@ async fn contract(url: &str) {
             .is_none()
     );
     assert_eq!(query(&app, LOGIN, "", S::OK).await["children"], json!([]));
+    call(
+        &app,
+        Method::DELETE,
+        &policy_path,
+        &owner,
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
     call(&app, Method::POST, LOGIN, "", updated, S::UNAUTHORIZED).await;
     fixture.abort();
     state.plugins.shutdown().await.unwrap();

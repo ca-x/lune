@@ -1,6 +1,7 @@
 use axum::{
     Extension, Json, Router,
     extract::{Query, State},
+    http::HeaderMap,
     routing::{get, post},
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
@@ -8,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Reply, User, now};
-use crate::{AppState, Error, storage};
+use crate::{AppState, Error, catalog::ChildLibrary, storage};
 
 #[derive(Clone, Copy)]
 pub(super) enum Collection {
@@ -92,45 +93,51 @@ async fn read(
     Extension(user): Extension<User>,
     Extension(kind): Extension<Collection>,
     Query(query): Query<Key>,
+    headers: HeaderMap,
 ) -> Reply {
     let child = if user.role == "child" {
-        Some((
-            crate::catalog::child_source_keys(&s, &user.username).await?,
-            super::parental::SearchRules::load(&s, &user.username).await?,
-        ))
+        if query
+            .expected_user
+            .as_ref()
+            .is_some_and(|expected| expected != &user.username)
+        {
+            return Err(Error(
+                axum::http::StatusCode::CONFLICT,
+                "Active account changed".into(),
+            ));
+        }
+        Some(ChildLibrary::load(&s, &user.username, &headers).await?)
     } else {
         None
-    };
-    let visible = |key: &str, row: &Value| {
-        child.as_ref().is_none_or(|(sources, rules)| {
-            key.split_once('+')
-                .is_some_and(|(source, _)| sources.contains(source))
-                && row["title"]
-                    .as_str()
-                    .is_some_and(|title| !rules.blocks(title))
-        })
     };
     if query.versioned == Some(true) {
         let key = media_key(query.key.as_deref().unwrap_or_default())?;
         let tx = super::read_snapshot(&s.db).await?;
         let revision =
             super::library_revision::load(&tx, &user.username, kind.field(), key).await?;
-        let record = storage::item(&tx, &user.username, kind.field(), key)
-            .await?
-            .filter(|row| visible(key, row));
+        let mut record = storage::item(&tx, &user.username, kind.field(), key).await?;
         tx.commit().await?;
+        if let Some(child) = &child {
+            if let Some(row) = &record
+                && !child.permits(&s, key, row).await
+            {
+                record = None;
+            }
+            child.recheck(&s).await?;
+        }
         return Ok(Json(json!({"record":record,"revision":revision.token})));
     }
     let Json(mut records) =
         read_item(&s.db, &user.username, kind.field(), query.key.as_deref()).await?;
-    if child.is_some() {
+    if let Some(child) = child {
         if let Some(key) = &query.key {
-            if !visible(key, &records) {
+            if !records.is_null() && !child.permits(&s, key, &records).await {
                 records = Value::Null;
             }
-        } else if let Some(rows) = records.as_object_mut() {
-            rows.retain(|key, row| visible(key, row));
+        } else if let Value::Object(rows) = records {
+            records = Value::Object(child.filter(&s, rows).await);
         }
+        child.recheck(&s).await?;
     }
     Ok(Json(records))
 }
@@ -148,6 +155,7 @@ async fn save(
     State(s): State<AppState>,
     Extension(user): Extension<User>,
     Extension(kind): Extension<Collection>,
+    headers: HeaderMap,
     Json(mut body): Json<Value>,
 ) -> Reply {
     if let Some(expected) = body.get("expectedUser")
@@ -177,6 +185,15 @@ async fn save(
     if matches!(kind, Collection::Reminder) {
         property(&value, "releaseDate")?;
     }
+    let child = if user.role == "child" {
+        let child = ChildLibrary::load(&s, &user.username, &headers).await?;
+        if !child.permits(&s, &key, &value).await {
+            return Err(Error::forbidden());
+        }
+        Some(child)
+    } else {
+        None
+    };
     let revision = body
         .get("revision")
         .map(|v| {
@@ -188,7 +205,20 @@ async fn save(
     if let Some(fields) = value.as_object_mut() {
         fields.remove("revision");
     }
-    if !save_media(&s.db, &user.username, kind, &key, value, revision).await? {
+    let child_write = child
+        .as_ref()
+        .map(|scope| (scope, s.owner.as_str(), &headers));
+    if !save_media(
+        &s.db,
+        &user.username,
+        kind,
+        &key,
+        value,
+        revision,
+        child_write,
+    )
+    .await?
+    {
         return Err(Error(
             axum::http::StatusCode::PRECONDITION_FAILED,
             "记录已删除或已恢复备份，请重新打开影片".into(),
@@ -204,9 +234,17 @@ pub(super) async fn save_media(
     key: &str,
     mut value: Value,
     expected: Option<&str>,
-) -> Result<bool, sea_orm::DbErr> {
+    child: Option<(&ChildLibrary, &str, &HeaderMap)>,
+) -> Result<bool, Error> {
     let tx = db.begin().await?;
+    if let Some((_, owner, _)) = child {
+        super::parental::lock_site(&tx, owner).await?;
+    }
     storage::lock_viewer(&tx, user).await?;
+    if let Some((scope, owner, headers)) = child {
+        super::lock_live_session(&tx, user, headers).await?;
+        scope.recheck_in(&tx, owner).await?;
+    }
     let stamp = value["save_time"].as_i64().unwrap_or_else(now);
     let revision = super::library_revision::load(&tx, user, kind.field(), key).await?;
     if let Some(expected) = expected {

@@ -41,6 +41,7 @@ export function useCatalogPages(
   term: string,
   search = false,
   order: "arrival" | "source" = "arrival",
+  child?: { mediaType: string; revision: string },
 ) {
   const [run] = useState(requestPool);
   const user = client.getQueryData<Session>(["/api/session"])?.username;
@@ -54,10 +55,12 @@ export function useCatalogPages(
               source: s.key,
               page,
               ...(term ? { q: term } : { type_id: category }),
+              mediaType: child?.mediaType,
+              expectedUser: child ? user : undefined,
             },
           );
       return {
-        queryKey: ["catalog-page", user, url],
+        queryKey: ["catalog-page", user, url, child?.revision],
         retry: false,
         queryFn: ({ signal }: { signal: AbortSignal }) =>
           run(signal, async () => {
@@ -65,7 +68,7 @@ export function useCatalogPages(
               const body = await api<{ results: Film[] }>(url, { signal });
               return { films: body.results, pageCount: 1 };
             }
-            const { items, meta } = await api<Listing>(url, { signal });
+            const { items, meta } = await api<Listing>(url, { signal, cache: child ? "no-store" : undefined });
             return {
               films:
                 page > meta.pagecount && page > 1
@@ -94,12 +97,15 @@ export function useCatalogPages(
     : page.isFetching || page.isPending,
   ).length;
   const failures = pages.filter((p) => p.isError);
+  const reportedCount = pages.reduce<number | undefined>(
+    (max, { data }) => data ? Math.max(max ?? 1, data.pageCount) : max,
+    undefined,
+  );
   return {
     films: completed.flatMap((p) => p.data!.films),
-    pageCount: completed.reduce(
-      (max, p) => Math.max(max, p.data!.pageCount),
-      1,
-    ),
+    pageCount: reportedCount ?? 1,
+    pageCountKnown: reportedCount !== undefined,
+    pageCountFinal: pages.length > 0 && pages.every((result) => result.isSuccess && result.fetchStatus === "idle"),
     done: pages.length - pending,
     total: pages.length,
     pending: pending > 0,
@@ -116,6 +122,16 @@ export type TitleGroup = Film & { candidates: Candidate[] };
 const releaseYear = (film: Film) => film.year?.match(/\d{4}/u)?.[0];
 export function titleLink(film: Film) {
   return query("/play", { title: film.title.trim(), year: releaseYear(film) });
+}
+function catalogPlayback(film: TitleGroup) {
+  const title = film.title.trim();
+  return {
+    to: query("/play", { source: film.source, id: film.id, title, year: releaseYear(film) }),
+    state: {
+      fromCatalog: true,
+      resolvedSource: { ...film.candidates[0], title },
+    },
+  };
 }
 export function groupTitles(films: Film[]): TitleGroup[] {
   const groups = new Map<string, TitleGroup>();
@@ -150,10 +166,12 @@ export function AggregateGrid({
   films,
   searchFrom,
   initialLimit = 48,
+  fromCatalog = false,
 }: {
   films: TitleGroup[];
   searchFrom?: string;
   initialLimit?: number;
+  fromCatalog?: boolean;
 }) {
   const [limit, setLimit] = useState(48),
     t = useText();
@@ -163,12 +181,15 @@ export function AggregateGrid({
       <div className="poster-grid">
         {films.slice(0, visible).map((film) => {
           const count = new Set(film.candidates.map((c) => c.source)).size;
+          const href = titleLink(film);
+          const playback = fromCatalog ? catalogPlayback(film) : { to: href, state: undefined };
           return (
             <Link
               className="film-card"
-              key={titleLink(film)}
-              to={titleLink(film)}
+              key={href}
+              to={playback.to}
               state={{
+                ...playback.state,
                 candidates: film.candidates,
                 searchFrom,
                 autoplay: true,

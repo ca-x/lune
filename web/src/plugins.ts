@@ -135,7 +135,7 @@ function useCatalog(user: string, child: boolean) {
     queryFn: async ({ signal }): Promise<Catalog> => {
       if (!child) return fetchForUser<Catalog>(user, { signal });
       // The child player needs CMS permissions, which the basic sources API already scopes.
-      const sources = await api<Source[]>("/api/sources", { signal, cache: "no-store" });
+      const sources = await api<Source[]>(query("/api/sources", { expectedUser: user }), { signal, cache: "no-store" });
       return { plugins: sources.map(({ key, name }) => ({ id: `cms:${key}`, name, kind: "playback", enabled: true })) };
     },
     refetchOnWindowFocus: true,

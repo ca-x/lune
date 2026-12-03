@@ -126,7 +126,7 @@
 .cinema-stage .notice button { color: inherit; }
 .cinema .cinema-stage:is([data-web-fullscreen], :fullscreen) {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   border-radius: 0;
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
     env(safe-area-inset-bottom) env(safe-area-inset-left);
@@ -137,7 +137,25 @@
   z-index: 60;
 }
 body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
-.cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-heading { border-radius: 0; }
+.cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-playback { isolation: isolate; }
+.cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-heading {
+  position: absolute;
+  inset-block-start: env(safe-area-inset-top, 0px);
+  inset-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+  z-index: 1;
+  min-block-size: 3rem;
+  border-radius: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-heading:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (any-hover: hover) {
+  .cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-heading { pointer-events: auto; }
+  .cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-heading:hover { opacity: 1; }
+}
 .cinema-stage:is([data-web-fullscreen], :fullscreen) .media-block {
   height: 100%;
   display: flex;

@@ -12,6 +12,8 @@ use sea_orm::{
 };
 use serde_json::{Map, Value};
 
+const SCHEMA_VERSION: u64 = 3;
+
 pub(crate) async fn connect(url: &str) -> anyhow::Result<DatabaseConnection> {
     let mut options = ConnectOptions::new(url);
     if url.starts_with("sqlite:") {
@@ -54,14 +56,19 @@ async fn migrate(tx: &DatabaseTransaction) -> Result<(), DbErr> {
     let current = setting::Entity::find_by_id("schema_version")
         .one(tx)
         .await?;
-    if let Some(version) = &current {
-        if version.value == 2 {
-            return parental::migrate(tx, &schema).await;
-        }
-        if version.value != 1 {
-            return Err(DbErr::Custom("数据库版本不兼容".into()));
-        }
+    match current.as_ref().map(|row| row.value.as_u64()) {
+        Some(Some(SCHEMA_VERSION)) => return Ok(()),
+        Some(Some(2)) => {}
+        None | Some(Some(1)) => migrate_base(tx, &schema).await?,
+        _ => return Err(DbErr::Custom("数据库版本不兼容".into())),
     }
+    parental::migrate(tx, &schema).await?;
+    // Older releases would fall back to the fixed daily limit and disregard these policies.
+    save_setting(tx, "schema_version", &SCHEMA_VERSION.into()).await
+}
+
+async fn migrate_base(tx: &DatabaseTransaction, schema: &Schema) -> Result<(), DbErr> {
+    let backend = tx.get_database_backend();
     for mut table in [
         schema.create_table_from_entity(viewer::Entity),
         schema.create_table_from_entity(session::Entity),
@@ -88,8 +95,7 @@ async fn migrate(tx: &DatabaseTransaction) -> Result<(), DbErr> {
         ),
     )
     .await?;
-    parental::migrate(tx, &schema).await?;
-    save_setting(tx, "schema_version", &2.into()).await
+    Ok(())
 }
 
 pub(crate) async fn seed_config(db: &impl ConnectionTrait, value: Value) -> Result<(), DbErr> {

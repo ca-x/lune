@@ -295,8 +295,9 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
   const source = sources.data?.find((s) => s.key === requested);
   const selected = requested ? (source ? [source] : []) : sources.data || [];
   const genre = params.get("genre") || "";
-  const category = params.get("type_id") || "",
-    page = Math.max(1, Number(params.get("page")) || 1);
+  const category = params.get("type_id") || "";
+  const pageValue = Number(params.get("page"));
+  const page = Number.isSafeInteger(pageValue) && pageValue > 0 ? pageValue : 1;
   const categories = useApi<{ categories: Category[] }>(
     query("/api/source-browser/categories", { source: source?.key }),
     !!source,
@@ -321,6 +322,19 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
     false,
     home ? "source" : "arrival",
   );
+  const pageScope = JSON.stringify([user, requested, category, genre, term, year, selected.map((item) => item.key).sort()]);
+  const [pageEvidence, setPageEvidence] = useState<{ scope: string; count?: number }>();
+  const earlierCount = pageEvidence?.scope === pageScope ? pageEvidence.count : undefined;
+  // A partial response on the next page can add to the known bound. A complete response can revise it.
+  const pageCount = list.pageCountFinal ? list.pageCount : Math.max(
+    earlierCount ?? 0,
+    list.pageCountKnown ? list.pageCount : 0,
+  ) || undefined;
+  if (pageEvidence?.scope !== pageScope || pageEvidence.count !== pageCount) {
+    setPageEvidence({ scope: pageScope, count: pageCount });
+  }
+  const hasNextPage = pageCount !== undefined &&
+    (page < pageCount || (page === pageCount && list.pending));
   function filter(values: Record<string, string>) {
     const next = new URLSearchParams(params);
     for (const [k, v] of Object.entries(values)) {
@@ -548,7 +562,7 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
               source ? (
                 <Grid films={items} />
               ) : (
-                <AggregateGrid films={grouped} />
+                <AggregateGrid films={grouped} fromCatalog={!home} />
               )
             ) : list.initialPending ? (
               <ListSkeleton variant="posters" />
@@ -564,8 +578,8 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
               </div>
             )}
             <SourceNotice failures={list.failures} retry={list.retry} />
-            {(list.pageCount > 1 || page > 1) && (
-              <div className="pagination">
+            {((pageCount ?? 0) > 1 || page > 1 || hasNextPage) && (
+              <nav className="pagination" aria-label={t("片库翻页", "Library pages")}>
                 <Button
                   className="secondary"
                   disabled={page <= 1}
@@ -574,18 +588,22 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
                   <ChevronLeft size={16} />
                   {t("上一页", "Previous")}
                 </Button>
-                <span>
-                  {page} / {Math.max(page, list.pageCount)}
+                <span role="status">
+                  {list.pageCountFinal ? `${page} / ${pageCount}` : pageCount !== undefined
+                    ? t(`第 ${page} 页 · 至少 ${pageCount} 页`, `Page ${page} · At least ${pageCount} pages`)
+                    : list.pending
+                      ? t(`第 ${page} 页 · 正在确认总页数`, `Page ${page} · Checking total pages`)
+                      : t(`第 ${page} 页 · 总页数暂不可用`, `Page ${page} · Total pages unavailable`)}
                 </span>
                 <Button
                   className="secondary"
-                  disabled={page >= Math.max(page, list.pageCount)}
+                  disabled={!hasNextPage}
                   onClick={() => filter({ page: String(page + 1) })}
                 >
                   {t("下一页", "Next")}
                   <ChevronRight size={16} />
                 </Button>
-              </div>
+              </nav>
             )}
           </>
         )}

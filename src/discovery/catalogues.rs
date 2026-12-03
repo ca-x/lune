@@ -3,11 +3,16 @@ use super::provider_routes::{
     Channel::{BangumiData, DoubanData},
     Route,
 };
-use crate::account::User;
+use crate::account::{
+    User,
+    parental::{MediaType, SearchRules},
+    session_digest,
+};
 use axum::{
     Extension, Json,
     extract::{Query, State},
-    response::Response,
+    http::{HeaderMap, header},
+    response::{IntoResponse, Response},
 };
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -17,7 +22,7 @@ use url::{Url, form_urlencoded};
 
 use super::{
     AppState, Browse, Error, Item, Listing, Listings, PAGE_SIZE, Provider, Result, Search, input,
-    json, link, next_page, page, rows,
+    invalid_response, json, link, next_page, page, rows,
     settings::{DramaSource, drama_sources},
     text, upstream_error,
 };
@@ -116,6 +121,7 @@ pub(super) async fn douban_list(
     State(state): State<AppState>,
     Query(params): Query<TagQuery>,
     Extension(user): Extension<User>,
+    headers: HeaderMap,
 ) -> Result<Response> {
     let config = Provider::Douban.config(&state).await?;
     let page = page(params.page)?;
@@ -128,7 +134,7 @@ pub(super) async fn douban_list(
         ("page_limit", &PAGE_SIZE.to_string()),
         ("page_start", &((page - 1) * PAGE_SIZE).to_string()),
     ]);
-    provider_routes::douban_listing(
+    let listing = provider_routes::douban_listing(
         &state,
         &user.username,
         &config,
@@ -137,27 +143,24 @@ pub(super) async fn douban_list(
         page,
         DoubanList::Tags,
     )
-    .await
+    .await?;
+    Ok(listing.conditional_response(&headers))
 }
 pub(super) async fn douban_categories(
     State(state): State<AppState>,
     Query(params): Query<CategoryQuery>,
     Extension(user): Extension<User>,
+    headers: HeaderMap,
 ) -> Result<Response> {
     let config = Provider::Douban.config(&state).await?;
     let page = page(params.page)?;
-    let mut url = Url::parse(&format!(
-        "https://m.douban.com/rexxar/api/v2/subject/recent_hot/{}",
-        params.kind.as_str()
-    ))
-    .expect("official category URL");
-    url.query_pairs_mut().extend_pairs([
-        ("category", input(&params.category, 40)?),
-        ("type", input(&params.filter, 40)?),
-        ("limit", &PAGE_SIZE.to_string()),
-        ("start", &((page - 1) * PAGE_SIZE).to_string()),
-    ]);
-    provider_routes::douban_listing(
+    let url = douban_chart(
+        params.kind,
+        input(&params.category, 40)?,
+        input(&params.filter, 40)?,
+        page,
+    );
+    let listing = provider_routes::douban_listing(
         &state,
         &user.username,
         &config,
@@ -166,7 +169,80 @@ pub(super) async fn douban_categories(
         page,
         DoubanList::Chart,
     )
-    .await
+    .await?;
+    Ok(listing.conditional_response(&headers))
+}
+
+fn douban_chart(kind: Media, category: &str, filter: &str, page: u32) -> Url {
+    let mut url = Url::parse(&format!(
+        "https://m.douban.com/rexxar/api/v2/subject/recent_hot/{}",
+        kind.as_str()
+    ))
+    .expect("official category URL");
+    url.query_pairs_mut().extend_pairs([
+        ("category", category),
+        ("type", filter),
+        ("limit", &PAGE_SIZE.to_string()),
+        ("start", &((page - 1) * PAGE_SIZE).to_string()),
+    ]);
+    url
+}
+
+pub(super) async fn child_movies(
+    State(state): State<AppState>,
+    Query(params): Query<ChildMovies>,
+    Extension(user): Extension<User>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    params.viewer.verify(&user)?;
+    if user.role != "child"
+        || !SearchRules::load(&state, &user.username)
+            .await?
+            .permits(MediaType::Movie)
+    {
+        return Err(Error::forbidden());
+    }
+    let session = session_digest(&headers)?;
+    let config = Provider::Douban.config(&state).await?;
+    let page = page(params.page)?;
+    let listing = provider_routes::douban_listing(
+        &state,
+        &user.username,
+        &config,
+        None,
+        douban_recommend_url(Media::Movie, page, "{}", ""),
+        page,
+        DoubanList::ChildMovies,
+    )
+    .await?;
+    // The cache is shared by accounts. Apply each child's current blocked words after reading it.
+    let rules = SearchRules::load(&state, &user.username).await?;
+    if !rules.permits(MediaType::Movie) {
+        return Err(Error::forbidden());
+    }
+    let mut catalog: Value = serde_json::from_slice(&listing.bytes).map_err(Error::internal)?;
+    if let Some(items) = catalog["items"].as_array_mut() {
+        items.retain(|row| {
+            row["title"]
+                .as_str()
+                .is_some_and(|title| !rules.blocks(title))
+        });
+    }
+    rules
+        .verify_current(&state, &user.username, &session)
+        .await?;
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(catalog),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub(super) struct ChildMovies {
+    page: Option<u32>,
+    #[serde(flatten)]
+    viewer: crate::plugins::ViewerCheck,
 }
 
 #[derive(Deserialize)]
@@ -184,6 +260,7 @@ pub(super) async fn douban_recommends(
     State(state): State<AppState>,
     Query(params): Query<RecommendQuery>,
     Extension(user): Extension<User>,
+    headers: HeaderMap,
 ) -> Result<Response> {
     let config = Provider::Douban.config(&state).await?;
     let page = page(params.page)?;
@@ -199,22 +276,13 @@ pub(super) async fn douban_recommends(
             tags.push(value);
         }
     }
-    let mut url = Url::parse(&format!(
-        "https://m.douban.com/rexxar/api/v2/{}/recommend",
-        params.kind.as_str(),
-    ))
-    .expect("official recommendation URL");
-    url.query_pairs_mut().extend_pairs([
-        ("refresh", "0"),
-        ("start", &((page - 1) * PAGE_SIZE).to_string()),
-        ("count", &PAGE_SIZE.to_string()),
-        ("selected_categories", &Value::Object(selected).to_string()),
-        ("uncollect", "false"),
-        ("score_range", "0,10"),
-        ("tags", &tags.join(",")),
-        ("sort", "T"),
-    ]);
-    provider_routes::douban_listing(
+    let url = douban_recommend_url(
+        params.kind,
+        page,
+        &Value::Object(selected).to_string(),
+        &tags.join(","),
+    );
+    let listing = provider_routes::douban_listing(
         &state,
         &user.username,
         &config,
@@ -223,22 +291,49 @@ pub(super) async fn douban_recommends(
         page,
         DoubanList::Recommendations,
     )
-    .await
+    .await?;
+    Ok(listing.conditional_response(&headers))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+fn douban_recommend_url(kind: Media, page: u32, selected: &str, tags: &str) -> Url {
+    let mut url = Url::parse(&format!(
+        "https://m.douban.com/rexxar/api/v2/{}/recommend",
+        kind.as_str(),
+    ))
+    .expect("official recommendation URL");
+    url.query_pairs_mut().extend_pairs([
+        ("refresh", "0"),
+        ("start", &((page - 1) * PAGE_SIZE).to_string()),
+        ("count", &PAGE_SIZE.to_string()),
+        ("selected_categories", selected),
+        ("uncollect", "false"),
+        ("score_range", "0,10"),
+        ("tags", tags),
+        ("sort", "T"),
+    ]);
+    url
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub(super) enum DoubanList {
     Tags,
     Chart,
+    ChildMovies,
     Recommendations,
 }
 
 pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<Listing> {
     let category = list != DoubanList::Tags;
     let values = rows(data, if category { "/items" } else { "/subjects" })?;
+    if values.iter().any(|row| !row.is_object()) {
+        return Err(invalid_response());
+    }
     let items = values
         .iter()
         .filter_map(|v| {
+            if list == DoubanList::ChildMovies && !child_movie(v) {
+                return None;
+            }
             if list == DoubanList::Recommendations
                 && !matches!(v["type"].as_str(), Some("movie" | "tv"))
             {
@@ -258,6 +353,15 @@ pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<L
             } else {
                 link(&v["cover"])
             };
+            if list == DoubanList::ChildMovies {
+                return Some(Item {
+                    id,
+                    title: v["title"].as_str()?.to_owned(),
+                    image: provider_routes::child_movie_image(&image),
+                    date: text(&v["year"]),
+                    ..Item::default()
+                });
+            }
             Some(Item {
                 url: format!("https://movie.douban.com/subject/{id}/"),
                 id,
@@ -283,6 +387,40 @@ pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<L
         items,
         next: next_page(page, more),
     })
+}
+
+fn child_movie(item: &Value) -> bool {
+    let adult = crate::catalog::adult_category;
+    item["type"] == "movie"
+        && item["adult"] != true
+        && item["is_adult"] != true
+        && [
+            "card_subtitle",
+            "classification",
+            "certification",
+            "content_rating",
+            "type_name",
+        ]
+        .into_iter()
+        .filter_map(|key| item[key].as_str())
+        .all(|label| {
+            !adult(label)
+                && !crate::catalog::explicit_non_movie_label(label)
+                && !matches!(
+                    label.to_ascii_uppercase().as_str(),
+                    "R18" | "NC-17" | "TV-MA"
+                )
+        })
+        && ["genres", "tags"]
+            .into_iter()
+            .flat_map(|key| item[key].as_array().into_iter().flatten())
+            .filter_map(|entry| {
+                entry
+                    .as_str()
+                    .or_else(|| entry["title"].as_str())
+                    .or_else(|| entry["name"].as_str())
+            })
+            .all(|label| !adult(label) && !crate::catalog::explicit_non_movie_label(label))
 }
 
 #[derive(Deserialize)]

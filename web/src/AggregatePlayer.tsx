@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useReducer,
@@ -76,6 +77,7 @@ export type AggregatePlayback = {
 export type AggregateMatches = ReturnType<typeof useSourceSearch> & {
   candidates: SourceCandidate[];
   samples?: Map<string, Probe>;
+  findMore?: () => void;
 };
 
 type Props = {
@@ -103,36 +105,54 @@ export default function AggregatePlayer({
   const smart = usePluginEnabled("smart-source") === true;
   const permitted = useEnabledSourceKeys("playback");
   const [manualSearch, setManualSearch] = useState(false);
+  const findMore = useCallback(() => setManualSearch(true), []);
   const user = client.getQueryData<Session>(["/api/session"])!.username;
   const preferred = useMemo(() => preferredSources(user), [user]);
   const samples = useRef(new Map<string, Probe>());
   const budget = useRef({ remaining: probeBudget() });
   const [order, setOrder] = useState<string[]>([]);
   const [rankError, setRankError] = useState(false);
+  const resolved = useMemo(
+    () => candidateHints([loc.state?.resolvedSource])[0],
+    [loc.state?.resolvedSource],
+  );
+  const hints = useMemo(() => candidateHints(loc.state?.candidates), [loc.state?.candidates]);
+  const fromCatalog = loc.state?.fromCatalog === true && !!resolved;
+  const known = useMemo(() => matchingCandidates(
+    resolved ? [resolved, ...hints] : hints,
+    title,
+    term,
+    year,
+  ).filter((c) => permitted?.has(c.source)), [resolved, hints, title, term, year, permitted]);
+  const [round, dispatch] = useReducer(advance, { tried: [] });
+  const { current, film, ready, tried } = round;
+  const nextKnown = fromCatalog
+    ? known.find((candidate) => !tried.includes(candidateKey(candidate)))
+    : undefined;
+  const knownCurrent = fromCatalog && !!current && known.some(
+    (candidate) => candidateKey(candidate) === candidateKey(current),
+  );
+  const original = knownCurrent && !!resolved && candidateKey(current) === candidateKey(resolved);
+  const needFallbackSearch = fromCatalog && smart && !!permitted?.size &&
+    !current && !ready && !round.manual && !nextKnown && tried.length < MAX_ATTEMPTS;
+  useEffect(() => {
+    if (needFallbackSearch) findMore();
+  }, [findMore, needFallbackSearch]);
   const search = useSourceSearch(
-    permitted && (smart || manualSearch) ? term : "",
+    permitted && (manualSearch || (smart && !fromCatalog)) ? term : "",
     true,
   );
   const { progress } = search;
-  const hints = useMemo(
-    () => [
-      ...candidateHints([loc.state?.resolvedSource]),
-      ...candidateHints(loc.state?.candidates),
-    ],
-    [loc.state?.resolvedSource, loc.state?.candidates],
-  );
   const candidates = useMemo(
     () =>
       matchingCandidates(
-        [...hints, ...preferred, ...progress.results],
+        [...known, ...preferred, ...progress.results],
         title,
         term,
         year,
       ).filter((c) => permitted?.has(c.source)),
-    [hints, preferred, permitted, progress.results, title, term, year],
+    [known, preferred, permitted, progress.results, title, term, year],
   );
-  const [round, dispatch] = useReducer(advance, { tried: [] });
-  const { current, film, ready, tried } = round;
   const eligible = candidates.filter((c) => !tried.includes(candidateKey(c)));
   const pending = useRef(eligible);
   pending.current = eligible;
@@ -140,8 +160,9 @@ export default function AggregatePlayer({
   const allowed =
     current &&
     permitted?.has(current.source) &&
-    (ready || smart || round.manual);
-  const automatic = smart && !rankError && !round.manual && !current && hasNext;
+    (ready || smart || round.manual || knownCurrent);
+  const startKnown = !!nextKnown && !tried.length;
+  const automatic = (smart || startKnown) && !rankError && !round.manual && !current && hasNext;
   const episode = Math.max(
     1,
     Number(params.get("episode") || Number(params.get("index") || 0) + 1) || 1,
@@ -158,6 +179,10 @@ export default function AggregatePlayer({
   }, [smart]);
   useEffect(() => {
     if (!automatic) return;
+    if (nextKnown) {
+      dispatch({ type: "try", candidate: nextKnown });
+      return;
+    }
     const controller = new AbortController();
     const timer = window.setTimeout(
       () => {
@@ -168,10 +193,7 @@ export default function AggregatePlayer({
     );
     async function choose() {
       const options = pending.current;
-      const pinned = [
-        ...candidateHints([loc.state?.resolvedSource]),
-        ...preferred,
-      ]
+      const pinned = (resolved ? [resolved, ...preferred] : preferred)
         .map((c) => options.find((o) => candidateKey(o) === candidateKey(c)))
         .find(Boolean);
       try {
@@ -208,17 +230,19 @@ export default function AggregatePlayer({
     permitted,
     episode,
     preferred,
-    loc.state?.resolvedSource,
+    resolved,
+    nextKnown,
     tried,
   ]);
   useEffect(() => {
-    if (!current || !allowed) return;
+    if (!current || !allowed || ready) return;
     const candidate = current;
     const controller = new AbortController();
+    // The catalogue's first choice can use the CMS HTML lookup and its API fallback.
     const deadline = window.setTimeout(() => {
       controller.abort();
       dispatch({ type: "failed", candidate });
-    }, 6500);
+    }, original ? 22_000 : 6500);
     const url = query("/api/detail", {
       source: candidate.source,
       id: candidate.id,
@@ -235,7 +259,7 @@ export default function AggregatePlayer({
           film.source !== candidate.source ||
           film.id !== candidate.id ||
           !(
-            matchesTitle(film, title, year) || matchesTitle(film, term, year)
+            knownCurrent || matchesTitle(film, title, year) || matchesTitle(film, term, year)
           ) ||
           !film.episodes?.some((url) => safeMedia(url))
         ) {
@@ -243,7 +267,11 @@ export default function AggregatePlayer({
           return;
         }
         client.setQueryData([url], film);
-        dispatch({ type: "loaded", candidate, film });
+        dispatch({
+          type: "loaded",
+          candidate,
+          film: knownCurrent && !film.title.trim() ? { ...film, title: candidate.title } : film,
+        });
       })
       .catch(() => {
         if (!controller.signal.aborted) dispatch({ type: "failed", candidate });
@@ -253,7 +281,7 @@ export default function AggregatePlayer({
       window.clearTimeout(deadline);
       controller.abort();
     };
-  }, [current, !!allowed, title, term, year]);
+  }, [current, !!allowed, ready, original, knownCurrent, title, term, year]);
   useEffect(() => {
     if (!current || !film || ready) return;
     const timer = window.setTimeout(
@@ -301,7 +329,8 @@ export default function AggregatePlayer({
     : current
       ? t(`正在连接 ${current.source_name}`, `Connecting to ${current.source_name}`)
       : t("正在查找可播放的片源", "Finding a playable source");
-  const manual = !smart || rankError || !!round.manual;
+  const startingKnown = fromCatalog && (!permitted || knownCurrent || startKnown);
+  const manual = rankError || !!round.manual || (!smart && !startingKnown);
   const loading = !exhausted && (!manual || !!current);
   const showSearchProgress = !current && progress.total > 0;
   const presented = order.length
@@ -315,6 +344,7 @@ export default function AggregatePlayer({
     : candidates;
   function retry() {
     setRankError(false);
+    if (fromCatalog) setManualSearch(false);
     samples.current.clear();
     budget.current.remaining = probeBudget();
     dispatch({ type: "retry" });
@@ -341,7 +371,7 @@ export default function AggregatePlayer({
                 <Button
                   className="text-action"
                   onPress={() => {
-                    setManualSearch(true);
+                    findMore();
                     if (manualSearch) search.retry();
                   }}
                 >
@@ -471,6 +501,7 @@ export default function AggregatePlayer({
             ...search,
             candidates: presented,
             samples: smart ? samples.current : undefined,
+            findMore: fromCatalog ? findMore : undefined,
           },
           ready
             ? undefined

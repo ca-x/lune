@@ -258,6 +258,9 @@ async fn fixture(OriginalUri(uri): OriginalUri, headers: HeaderMap) -> Response 
         "/rexxar/api/v2/subject/recent_hot/tv" => {
             Json(json!({"items":[{"id":17,"title":"Film","pic":{"normal":COVER}}]})).into_response()
         }
+        "/rexxar/api/v2/movie/recommend" => {
+            Json(json!({"items":[{"id":17,"type":"movie","title":"Film"}]})).into_response()
+        }
         "/rexxar/api/v2/tv/17" => {
             Json(json!({"title":"Film","intro":"Plot","pic":{"large":COVER}})).into_response()
         }
@@ -328,6 +331,7 @@ async fn configured_site_serves_both_catalogues_details_and_posters() {
             "/items/0/image",
             COVER,
         ),
+        ("/api/douban/recommends", "/items/0/title", "Film"),
         (
             "/api/douban/details?id=17&type=tv&route=site",
             "/summary",
@@ -336,7 +340,7 @@ async fn configured_site_serves_both_catalogues_details_and_posters() {
         ("/api/bangumi/calendar?weekday=1", "/items/0/title", "番組"),
         ("/api/bangumi/details?id=17", "/image", BGM_COVER),
     ] {
-        let (status, _, body) = fetch(&app, path).await;
+        let (status, headers, body) = fetch(&app, path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(
             serde_json::from_slice::<Value>(&body)
@@ -345,6 +349,21 @@ async fn configured_site_serves_both_catalogues_details_and_posters() {
                 .unwrap(),
             expected
         );
+        if pointer.starts_with("/items/") && path.starts_with("/api/douban") {
+            assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
+            let conditional = app
+                .clone()
+                .oneshot(
+                    Request::get(path)
+                        .header(header::IF_NONE_MATCH, "*")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(conditional.status(), StatusCode::NOT_MODIFIED, "{path}");
+            assert_eq!(conditional.headers()[header::ETAG], headers[header::ETAG]);
+        }
     }
     for (provider, original) in [("douban", COVER), ("bangumi", BGM_COVER)] {
         let query = url::form_urlencoded::Serializer::new(String::new())
@@ -388,4 +407,247 @@ async fn configured_site_serves_both_catalogues_details_and_posters() {
     config["SiteConfig"]["Announcement"] = json!("fixture announcement");
     assert_eq!(crate::storage::config(&db).await.unwrap().unwrap(), config);
     upstream.abort();
+}
+
+#[tokio::test]
+async fn douban_listing_revalidates_with_the_upstream_and_checks_live_access() {
+    use std::{
+        collections::VecDeque,
+        sync::{Arc, Mutex},
+    };
+
+    use crate::storage::entities::{session, viewer};
+    use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+
+    const UPSTREAM_TAG: &str = "\"proxy-version-1\"";
+    const LAST_MODIFIED: &str = "Wed, 21 Oct 2015 07:28:00 GMT";
+    const PATH: &str = "/api/douban/recommends";
+    let film = |title, extra| {
+        Json(json!({"items":[{"id":17,"type":"movie","title":title,"extra":extra}]}))
+    };
+    let official = |title, extra| {
+        (
+            [
+                (header::CACHE_CONTROL, "must-revalidate, no-cache, private"),
+                (header::EXPIRES, "Sun, 01 Jan 2006 00:00:00 GMT"),
+            ],
+            film(title, extra),
+        )
+            .into_response()
+    };
+    let replies = Arc::new(Mutex::new(VecDeque::from([
+        (
+            [
+                (header::ETAG, UPSTREAM_TAG),
+                (header::LAST_MODIFIED, LAST_MODIFIED),
+            ],
+            film("Film", 1),
+        )
+            .into_response(),
+        StatusCode::NOT_MODIFIED.into_response(),
+        ([(header::LAST_MODIFIED, LAST_MODIFIED)], film("Film", 2)).into_response(),
+        StatusCode::NOT_MODIFIED.into_response(),
+        official("Film", 3),
+        official("Film", 4),
+        official("Updated", 5),
+        StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Json(json!({"items":[false]})).into_response(),
+        StatusCode::NOT_MODIFIED.into_response(),
+        official("Updated", 6),
+    ])));
+    let (requests, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = tokio::spawn(async move {
+        let handler = move |OriginalUri(uri): OriginalUri, headers: HeaderMap| {
+            let reply = replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("scripted request");
+            requests.send((uri, headers)).unwrap();
+            async { reply }
+        };
+        axum::serve(listener, Router::new().route("/fetch", get(handler)))
+            .await
+            .unwrap()
+    });
+
+    let db = crate::storage::connect("sqlite::memory:").await.unwrap();
+    crate::storage::save_config(
+        &db,
+        &json!({"SiteConfig":{"DoubanProxyType":"custom","DoubanProxy":format!("{base}/fetch?url=")}}),
+    )
+    .await
+    .unwrap();
+    viewer::ActiveModel {
+        username: Set("owner".into()),
+        hash: Set(String::new()),
+        admin: Set(false),
+        banned: Set(false),
+        created: Set(0),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let cookie = format!("user_auth={:064x}", rand::random::<u128>());
+    let mut auth = HeaderMap::new();
+    auth.insert(header::COOKIE, cookie.parse().unwrap());
+    let digest = crate::account::session_digest(&auth).unwrap();
+    session::ActiveModel {
+        username: Set("owner".into()),
+        digest: Set(digest.clone()),
+        expires: Set(i64::MAX),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let state = AppState {
+        db,
+        http: Client::new(),
+        owner: "owner".into(),
+        catalog: Default::default(),
+        rooms: Default::default(),
+        plugins: crate::plugins::Runtime::start().await.unwrap(),
+    };
+    let catalog = state
+        .plugins
+        .service::<crate::discovery::DoubanCatalog>()
+        .unwrap();
+    let app = crate::app(state.clone());
+    let fetch = |tag: &HeaderValue| {
+        app.clone().oneshot(
+            Request::get(PATH)
+                .header(header::COOKIE, &cookie)
+                .header(header::IF_NONE_MATCH, tag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let assert_upstream = |headers: &HeaderMap, etag, last_modified| {
+        assert_eq!(
+            headers
+                .get(header::IF_NONE_MATCH)
+                .map(|v| v.to_str().unwrap()),
+            etag
+        );
+        assert_eq!(
+            headers
+                .get(header::IF_MODIFIED_SINCE)
+                .map(|v| v.to_str().unwrap()),
+            last_modified
+        );
+        assert!(!headers.contains_key(header::COOKIE));
+        assert!(!headers.contains_key(header::AUTHORIZATION));
+    };
+    let initial = fetch(&HeaderValue::from_static("\"browser-supplied\""))
+        .await
+        .unwrap();
+    assert_eq!(initial.status(), StatusCode::OK);
+    assert_eq!(
+        initial.headers()[header::CACHE_CONTROL],
+        "private, no-cache"
+    );
+    assert_eq!(initial.headers()[header::VARY], "Cookie, Accept-Encoding");
+    let first_tag = initial.headers()[header::ETAG].clone();
+    assert!(first_tag.to_str().unwrap().starts_with("W/\""));
+    let (uri, headers) = observed.try_recv().unwrap();
+    assert_upstream(&headers, None, None);
+    let key = ListKey::new(
+        &(Custom, Url::parse(&format!("{base}{uri}")).unwrap()),
+        "",
+        DoubanList::Recommendations,
+    );
+
+    let strong = first_tag.to_str().unwrap().strip_prefix("W/").unwrap();
+    let alternatives = format!("\"another,unrelated\", {strong}").parse().unwrap();
+    let hit = fetch(&alternatives).await.unwrap();
+    assert_eq!(hit.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(hit.headers()[header::CACHE_CONTROL], "private, no-cache");
+    assert_eq!(hit.headers()[header::VARY], "Cookie, Accept-Encoding");
+    assert_eq!(hit.headers()[header::ETAG], first_tag);
+    assert!(to_bytes(hit.into_body(), 32).await.unwrap().is_empty());
+    assert!(observed.try_recv().is_err(), "fresh hit fetched upstream");
+
+    for (etag, last_modified) in [
+        (Some(UPSTREAM_TAG), Some(LAST_MODIFIED)), // 304 retains both validators
+        (Some(UPSTREAM_TAG), Some(LAST_MODIFIED)), // 200 replaces the validator set
+        (None, Some(LAST_MODIFIED)),               // 304 with Last-Modified alone
+        (None, Some(LAST_MODIFIED)),               // 200 with no source validators
+        (None, None), // Same normalized value after an unconditional 200
+    ] {
+        catalog.cache.expire_listing(&key).await;
+        let response = fetch(&first_tag).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(response.headers()[header::ETAG], first_tag);
+        assert_upstream(&observed.try_recv().unwrap().1, etag, last_modified);
+    }
+
+    catalog.cache.expire_listing(&key).await;
+    let changed = fetch(&first_tag).await.unwrap();
+    assert_eq!(changed.status(), StatusCode::OK);
+    let current_tag = changed.headers()[header::ETAG].clone();
+    assert_ne!(current_tag, first_tag);
+    let body = to_bytes(changed.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["items"][0]["title"],
+        "Updated"
+    );
+    assert_upstream(&observed.try_recv().unwrap().1, None, None);
+
+    for failure in ["temporary outage", "malformed payload"] {
+        catalog.cache.expire_listing(&key).await;
+        let fallback = fetch(&current_tag).await.unwrap();
+        assert_eq!(fallback.status(), StatusCode::NOT_MODIFIED, "{failure}");
+        assert_eq!(fallback.headers()[header::ETAG], current_tag);
+        assert_upstream(&observed.try_recv().unwrap().1, None, None);
+        let cooled = fetch(&first_tag).await.unwrap();
+        assert_eq!(cooled.status(), StatusCode::OK);
+        assert_eq!(to_bytes(cooled.into_body(), 1024).await.unwrap(), body);
+        assert!(observed.try_recv().is_err(), "cooldown fetched upstream");
+    }
+    catalog.cache.expire_listing(&key).await;
+    let unsolicited = fetch(&current_tag).await.unwrap();
+    assert_eq!(unsolicited.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        unsolicited.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    assert!(!unsolicited.headers().contains_key(header::ETAG));
+    assert_upstream(&observed.try_recv().unwrap().1, None, None);
+
+    assert_eq!(
+        fetch(&current_tag).await.unwrap().status(),
+        StatusCode::NOT_MODIFIED
+    );
+    assert_upstream(&observed.try_recv().unwrap().1, None, None);
+    let opt_out = app
+        .clone()
+        .oneshot(
+            Request::put("/api/plugins")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"id":"douban-catalog","enabled":false}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(opt_out.status(), StatusCode::OK);
+    let denied = fetch(&current_tag).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(!denied.headers().contains_key(header::ETAG));
+
+    session::Entity::delete_by_id(digest)
+        .exec(&state.db)
+        .await
+        .unwrap();
+    let logged_out = fetch(&current_tag).await.unwrap();
+    assert_eq!(logged_out.status(), StatusCode::UNAUTHORIZED);
+    assert!(!logged_out.headers().contains_key(header::ETAG));
+    assert!(
+        observed.try_recv().is_err(),
+        "denied request fetched upstream"
+    );
+    upstream.abort();
+    state.plugins.shutdown().await.unwrap();
 }

@@ -78,10 +78,13 @@ pub(super) async fn search(
         return Ok(Json(json!({"results":[]})));
     };
     cfg.check_search(q)?;
+    let kind = cms::child_type(&cfg, &query)?;
     let terms = cms::variants(q);
     if let Some(key) = query.get("source").filter(|key| !key.is_empty()) {
         let site = cfg.site(key)?;
-        let rows = from_site(&state, &cfg, site, &terms).await?;
+        let mut rows = from_site(&state, &cfg, site, &terms).await?;
+        cfg.recheck_child(&state).await?;
+        rows.retain(|row| kind.is_none_or(|kind| cms::media_type(site, row) == Some(kind)));
         return Ok(Json(
             json!({"results": rows, "failures": 0, "failedSources": []}),
         ));
@@ -100,11 +103,15 @@ pub(super) async fn search(
     let mut batches = Vec::new();
     let mut succeeded = vec![false; cfg.sites.len()];
     while let Ok(Some((i, result))) = tokio::time::timeout_at(deadline, tasks.next()).await {
-        if let Ok(rows) = result {
+        if let Ok(mut rows) = result {
+            rows.retain(|row| {
+                kind.is_none_or(|kind| cms::media_type(&cfg.sites[i], row) == Some(kind))
+            });
             succeeded[i] = true;
             batches.push((i, rows));
         }
     }
+    cfg.recheck_child(&state).await?;
     batches.sort_by_key(|(i, _)| *i);
     let failed_sources: Vec<_> = cfg
         .sites
@@ -135,6 +142,7 @@ pub(super) async fn one(
             .into_response());
     };
     let mut rows = from_site(&state, &cfg, site, &cms::variants(q)).await?;
+    cfg.recheck_child(&state).await?;
     rows.retain(|v| v["title"] == q);
     if rows.is_empty() {
         Ok((
@@ -177,6 +185,10 @@ pub(super) async fn progressive(
         }).collect::<Vec<_>>();
         let mut tasks = stream::iter(requests).buffer_unordered(8);
         while let Some((site, result)) = tasks.next().await {
+            if let Err(error) = cfg.recheck_child(&state).await {
+                yield event(json!({"type":"error", "error":error.1}));
+                return;
+            }
             completed += 1;
             let mut body = json!({
                 "source": site.key, "sourceName": site.name,
@@ -220,6 +232,7 @@ pub(super) async fn suggestions(
     };
     let term = q.trim().to_lowercase();
     let (rows, _) = cms::page(&state, site, cfg.ttl, q.trim(), 1).await?;
+    cfg.recheck_child(&state).await?;
     let mut seen = HashSet::new();
     let mut suggestions = Vec::new();
     for row in rows.iter().filter(|r| cfg.permits_item(site, r)) {

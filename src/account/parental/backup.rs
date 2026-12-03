@@ -2,15 +2,14 @@ use std::collections::HashSet;
 
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, DatabaseTransaction, EntityTrait};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
-use super::{CHILD_VIEWER, Rules, playback};
+use super::{CHILD_VIEWER, Rules, ViewingRules, playback, schedule};
 use crate::{
     Error,
     account::now,
     storage::{
         entities::viewer,
-        parental::{profile, watch},
+        parental::{profile, settings, time_policy, watch},
     },
 };
 
@@ -25,6 +24,8 @@ struct SavedChild {
     display_name: String,
     daily_minutes: i32,
     blocked_keywords: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    viewing: Option<ViewingRules>,
     usage: Option<Usage>,
 }
 
@@ -32,6 +33,39 @@ struct SavedChild {
 struct Usage {
     day: i32,
     used_millis: i64,
+}
+
+#[derive(Deserialize, Serialize, Default)]
+pub(in crate::account) struct ScheduleArchive(Vec<schedule::Policy>);
+
+impl ScheduleArchive {
+    pub(in crate::account) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(in crate::account) async fn export(tx: &DatabaseTransaction) -> Result<Self, Error> {
+        Ok(Self(schedule::list(tx).await?))
+    }
+
+    fn validate(&self) -> Result<HashSet<&str>, Error> {
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        for policy in &self.0 {
+            policy.validate()?;
+            if !ids.insert(policy.id.as_str()) || !names.insert(policy.name()) {
+                return Err(Error::bad("备份含重复的时间策略"));
+            }
+        }
+        Ok(ids)
+    }
+
+    pub(in crate::account) async fn restore(self, tx: &DatabaseTransaction) -> Result<(), Error> {
+        time_policy::Entity::delete_many().exec(tx).await?;
+        for policy in self.0 {
+            policy.insert(tx).await?;
+        }
+        Ok(())
+    }
 }
 
 impl Archive {
@@ -48,7 +82,11 @@ impl Archive {
             .map(|row| (row.username.clone(), row))
             .collect::<std::collections::HashMap<_, _>>();
         let mut children = Vec::new();
-        for row in profile::Entity::find().all(tx).await? {
+        for (row, settings) in profile::Entity::find()
+            .find_also_related(settings::Entity)
+            .all(tx)
+            .await?
+        {
             let usage = watches.remove(&row.username).map(|watch| {
                 let watch = playback::snapshot(watch, time);
                 Usage {
@@ -64,6 +102,10 @@ impl Archive {
                 daily_minutes: row.daily_minutes,
                 blocked_keywords: serde_json::from_value(row.blocked_keywords)
                     .map_err(Error::internal)?,
+                viewing: settings
+                    .as_ref()
+                    .map(|row| ViewingRules::load(Some(row)))
+                    .transpose()?,
                 usage,
             });
         }
@@ -72,11 +114,13 @@ impl Archive {
 
     pub(in crate::account) fn validate(
         &self,
+        policies: &ScheduleArchive,
         users: &[viewer::Model],
         source_owner: &str,
         owner: &str,
     ) -> Result<HashSet<String>, Error> {
         let invalid = || Error::bad("备份中的儿童账号无效");
+        let policies = policies.validate()?;
         let shadows: HashSet<&str> = users
             .iter()
             .filter(|row| row.hash == CHILD_VIEWER)
@@ -101,6 +145,11 @@ impl Archive {
                 || !child.selection_id.bytes().all(|b| b.is_ascii_hexdigit())
                 || !ids.insert(&child.selection_id)
                 || !crate::account::backup::valid_hash(&child.hash)
+                || child
+                    .viewing
+                    .as_ref()
+                    .and_then(|v| v.time_policy_id.as_deref())
+                    .is_some_and(|id| !policies.contains(id))
                 || child.usage.as_ref().is_some_and(|r| {
                     !(0..=90_000_000).contains(&r.used_millis)
                         || chrono::NaiveDate::from_num_days_from_ce_opt(r.day).is_none()
@@ -118,22 +167,31 @@ impl Archive {
     pub(in crate::account) async fn restore(self, tx: &DatabaseTransaction) -> Result<(), Error> {
         let time = now();
         for child in self.0 {
-            let rules = Rules {
+            let mut rules = Rules {
                 display_name: child.display_name,
-                daily_minutes: child.daily_minutes,
+                daily_minutes: Some(child.daily_minutes),
                 blocked_keywords: child.blocked_keywords,
+                viewing: child.viewing,
             }
             .validate()?;
-            profile::ActiveModel {
+            let viewing = rules.viewing.take();
+            let mut row = profile::ActiveModel {
                 username: Set(child.username.clone()),
                 hash: Set(child.hash),
                 selection_id: Set(child.selection_id),
-                display_name: Set(rules.display_name),
-                daily_minutes: Set(rules.daily_minutes),
-                blocked_keywords: Set(json!(rules.blocked_keywords)),
+                ..Default::default()
+            };
+            rules.apply(&mut row);
+            row.insert(tx).await?;
+            if let Some(viewing) = viewing {
+                viewing
+                    .store(
+                        tx,
+                        &child.username,
+                        super::super::library_revision::random(),
+                    )
+                    .await?;
             }
-            .insert(tx)
-            .await?;
             if let Some(usage) = child.usage {
                 watch::ActiveModel {
                     username: Set(child.username),

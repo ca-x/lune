@@ -625,6 +625,7 @@ function Browser({
     queryFn: ({ signal }) => isCatalogue(id) && catalogueRoute ? providerListing(id, path, catalogueRoute.choice, siteMode, signal) : api<Listing>(path, { signal }),
     enabled: Boolean(path) && info?.available === true && (id !== 'shortdrama' || !!cms?.size) && (id !== 'douban' || douban === true),
     staleTime: id === 'douban' ? 120_000 : undefined,
+    refetchOnWindowFocus: id === 'douban',
     retry: false,
   });
   const actor = id === 'tmdb' && draft.mode === 'actor';

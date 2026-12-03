@@ -11,12 +11,13 @@ import { ArrowLeft, Check, ChevronRight, ListVideo, X } from "lucide-react";
 import { client, message, query, useApi, type Film, type Site, type Session } from "./api";
 import { candidateHints, candidateKey, matchingCandidates, type SourceCandidate } from "./sourceCandidates";
 import { useEnabledSourceKeys, usePluginEnabled } from "./plugins";
-import { rememberSource, sampleLabel, type Probe } from "./smartSources";
+import { rememberSource, sampleLabel } from "./smartSources";
 import { matchingEpisode } from "./sourceEpisodes";
 import { useSourceSearch } from "./useSourceSearch";
 import { useText } from "./preferences";
 import { Button, Problem, Waiting } from "./ui";
 import { ListSkeleton } from "./ListSkeleton";
+import type { AggregateMatches } from "./AggregatePlayer";
 import "./source-choice.css";
 
 function useMatches(term: string) {
@@ -27,7 +28,7 @@ type SwitchProps = {
   film: Film;
   episode: number;
   video: HTMLVideoElement | null;
-  matches?: ReturnType<typeof useSourceSearch> & { candidates: SourceCandidate[]; samples?: Map<string, Probe> };
+  matches?: AggregateMatches;
 };
 function SearchedList(props: SwitchProps & { close: () => void }) {
   const search = useMatches(props.film.title);
@@ -46,7 +47,8 @@ function SourceList({
   const t = useText();
   const nav = useNavigate();
   const location = useLocation();
-  const { progress, retry } = matches;
+  const { progress, retry, findMore } = matches;
+  useEffect(() => { findMore?.(); }, [findMore]);
   const permitted = useEnabledSourceKeys("playback");
   const [selected, select] = useState<SourceCandidate>();
   const detail = useApi<Film>(
@@ -229,7 +231,7 @@ export function SwitchSource(props: SwitchProps) {
       <ModalOverlay className="source-scrim" isDismissable>
         <Modal className="source-sheet">
           <Dialog className="source-picker">
-            {({ close }) => smart && props.matches
+            {({ close }) => props.matches && (smart || props.matches.findMore)
               ? <SourceList {...props} matches={props.matches} close={close} />
               : <SearchedList {...props} close={close} />}
           </Dialog>

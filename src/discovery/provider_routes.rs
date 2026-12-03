@@ -5,7 +5,7 @@ use axum::{
     Extension,
     body::{Body, Bytes},
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use reqwest::{Client, RequestBuilder};
@@ -14,10 +14,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use super::{AppState, Error, Provider, Result, invalid_response, upstream_error, web_url};
+use super::{
+    AppState, Error, Provider, Result,
+    catalogues::{self, DoubanList},
+    invalid_response, upstream_error, web_url,
+};
 mod cache;
 pub(super) use cache::DoubanCache;
-use cache::{CacheKey, Poster};
+use cache::{CacheKey, ListKey, Poster};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Channel {
@@ -365,7 +369,10 @@ fn transport(err: reqwest::Error) -> Error {
     }
 }
 async fn response(request: RequestBuilder) -> Result<reqwest::Response> {
-    let response = request.send().await.map_err(transport)?;
+    successful(request.send().await.map_err(transport)?)
+}
+
+fn successful(response: reqwest::Response) -> Result<reqwest::Response> {
     let status = response.status();
     if status.is_success() {
         Ok(response)
@@ -407,7 +414,135 @@ async fn fetch_json(channel: Channel, config: &Value, plan: (Route, Url)) -> Res
     let response =
         response(request(channel, config, plan)?.header(header::ACCEPT, "application/json"))
             .await?;
+    json_body(response).await
+}
+
+async fn json_body(response: reqwest::Response) -> Result<Value> {
     serde_json::from_slice(&body(response, 4 * 1024 * 1024).await?).map_err(|_| invalid_response())
+}
+
+#[derive(Clone, Debug, Default)]
+struct UpstreamValidators {
+    etag: Option<HeaderValue>,
+    last_modified: Option<HeaderValue>,
+}
+
+impl UpstreamValidators {
+    fn from_headers(headers: &HeaderMap) -> Self {
+        let etag = headers.get(header::ETAG).filter(|value| {
+            without_weak_prefix(value.as_bytes())
+                .strip_prefix(b"\"")
+                .and_then(|value| value.strip_suffix(b"\""))
+                .is_some_and(|value| {
+                    value
+                        .iter()
+                        .all(|byte| matches!(byte, b'!' | b'#'..=b'~' | 0x80..=0xff))
+                })
+        });
+        let last_modified = headers.get(header::LAST_MODIFIED).filter(|value| {
+            value
+                .to_str()
+                .is_ok_and(|value| chrono::DateTime::parse_from_rfc2822(value).is_ok())
+        });
+        Self {
+            etag: etag.cloned(),
+            last_modified: last_modified.cloned(),
+        }
+    }
+
+    fn apply(self, mut request: RequestBuilder) -> RequestBuilder {
+        if let Some(etag) = self.etag {
+            request = request.header(header::IF_NONE_MATCH, etag);
+        }
+        if let Some(last_modified) = self.last_modified {
+            request = request.header(header::IF_MODIFIED_SINCE, last_modified);
+        }
+        request
+    }
+
+    fn is_empty(&self) -> bool {
+        self.etag.is_none() && self.last_modified.is_none()
+    }
+
+    fn weight(&self) -> u32 {
+        [self.etag.as_ref(), self.last_modified.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|value| value.as_bytes().len() as u32)
+            .sum()
+    }
+
+    fn updated(self, headers: Self) -> Self {
+        Self {
+            etag: headers.etag.or(self.etag),
+            last_modified: headers.last_modified.or(self.last_modified),
+        }
+    }
+}
+
+enum ListRefresh {
+    Updated {
+        bytes: Bytes,
+        validators: UpstreamValidators,
+    },
+    NotModified(UpstreamValidators),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ListRepresentation {
+    pub(super) bytes: Bytes,
+    etag: HeaderValue,
+}
+
+impl ListRepresentation {
+    fn new(bytes: Bytes) -> Self {
+        // Compression can change the wire bytes while the normalized JSON stays the same.
+        let etag = format!("W/\"{:x}\"", Sha256::digest(&bytes))
+            .parse()
+            .expect("a SHA-256 entity tag is a valid header value");
+        Self { bytes, etag }
+    }
+
+    pub(super) fn conditional_response(self, headers: &HeaderMap) -> Response {
+        let mut response = if list_etag_matches(headers, &self.etag) {
+            StatusCode::NOT_MODIFIED.into_response()
+        } else {
+            ([(header::CONTENT_TYPE, "application/json")], self.bytes).into_response()
+        };
+        response.headers_mut().extend([
+            (header::ETAG, self.etag),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-cache"),
+            ),
+            (
+                header::VARY,
+                HeaderValue::from_static("Cookie, Accept-Encoding"),
+            ),
+        ]);
+        response
+    }
+}
+
+fn without_weak_prefix(tag: &[u8]) -> &[u8] {
+    tag.strip_prefix(b"W/").unwrap_or(tag)
+}
+
+fn list_etag_matches(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+    let etag = without_weak_prefix(etag.as_bytes());
+    headers.get_all(header::IF_NONE_MATCH).iter().any(|value| {
+        let value = value.as_bytes().trim_ascii();
+        let mut quoted = false;
+        value == b"*"
+            || value
+                .split(|byte| {
+                    if *byte == b'"' {
+                        quoted = !quoted;
+                    }
+                    *byte == b',' && !quoted
+                })
+                .any(|candidate| without_weak_prefix(candidate.trim_ascii()) == etag)
+    })
 }
 
 pub(super) async fn douban_listing(
@@ -417,21 +552,46 @@ pub(super) async fn douban_listing(
     requested: Option<Route>,
     official: Url,
     page: u32,
-    list: super::catalogues::DoubanList,
-) -> Result<Response> {
+    list: DoubanList,
+) -> Result<ListRepresentation> {
     let resolved = plan(state, username, DoubanData, config, requested, official).await?;
-    let key = CacheKey::new(&resolved, douban_cookie(config, resolved.0));
+    let key = ListKey::new(&resolved, douban_cookie(config, resolved.0), list);
     let cache = &state.plugins.service::<super::DoubanCatalog>()?.cache;
-    let bytes = cache
-        .list(key, async {
-            let data = fetch_json(DoubanData, config, resolved).await?;
-            let list = super::catalogues::douban_page(&data, page, list)?;
-            serde_json::to_vec(&list)
-                .map(Bytes::from)
-                .map_err(Error::internal)
+    cache
+        .list(key, |validators| {
+            refresh_douban_listing(config, resolved, page, list, validators)
         })
-        .await?;
-    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+        .await
+}
+
+async fn refresh_douban_listing(
+    config: &Value,
+    resolved: (Route, Url),
+    page: u32,
+    list: DoubanList,
+    validators: UpstreamValidators,
+) -> Result<ListRefresh> {
+    let request = request(DoubanData, config, resolved)?.header(header::ACCEPT, "application/json");
+    let response = validators.apply(request).send().await.map_err(transport)?;
+    let validators = UpstreamValidators::from_headers(response.headers());
+    if response.status() == StatusCode::NOT_MODIFIED {
+        return Ok(ListRefresh::NotModified(validators));
+    }
+    let response = successful(response)?;
+    if response.status() != StatusCode::OK {
+        return Err(invalid_response());
+    }
+    let data = json_body(response).await?;
+    let listing = catalogues::douban_page(&data, page, list)?;
+    let bytes = serde_json::to_vec(&listing).map_err(Error::internal)?;
+    Ok(ListRefresh::Updated {
+        bytes: Bytes::from(bytes),
+        validators,
+    })
+}
+
+pub(super) fn child_movie_image(input: &str) -> String {
+    original_image(DoubanImage, input).map_or_else(|_| String::new(), Url::into)
 }
 
 /// Prepare the fixed search endpoint after applying the same account and transport policy as details.

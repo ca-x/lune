@@ -2,11 +2,14 @@
 
 mod backup;
 mod playback;
+mod schedule;
 #[cfg(test)]
 mod tests;
 
-pub(super) use backup::Archive;
+pub(super) use backup::{Archive, ScheduleArchive};
 pub(crate) use playback::remaining_for_media;
+
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     Extension, Json, Router,
@@ -18,6 +21,7 @@ use axum::{
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseTransaction,
     DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
+    sea_query::OnConflict,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,7 +34,7 @@ use crate::{
     storage::{
         self,
         entities::{session, viewer},
-        parental::{profile, watch},
+        parental::{profile, settings, time_policy, watch},
     },
 };
 
@@ -49,10 +53,12 @@ pub(super) fn routes() -> Router<AppState> {
             put(edit).delete(remove),
         )
         .route("/api/parental-control/time", get(playback::time))
+        .route("/api/parental-control/content", get(content))
         .route(
             "/api/parental-control/playback",
             axum::routing::post(playback::update),
         )
+        .merge(schedule::routes())
 }
 
 pub(super) fn public_routes() -> Router<AppState> {
@@ -83,6 +89,8 @@ pub(super) fn allows(path: &str) -> bool {
             | "/api/episode-skip-config"
             | "/api/parental-control/time"
             | "/api/parental-control/playback"
+            | "/api/parental-control/content"
+            | "/api/parental-control/movies"
     ) || path.starts_with("/api/media/relay/")
 }
 
@@ -113,7 +121,7 @@ async fn login_options(State(state): State<AppState>) -> Result<Json<Value>, Err
     Ok(Json(json!({"enabled": enabled, "children": children})))
 }
 
-async fn lock_site(tx: &DatabaseTransaction, owner: &str) -> Result<(), Error> {
+pub(super) async fn lock_site(tx: &DatabaseTransaction, owner: &str) -> Result<(), Error> {
     if tx.get_database_backend() == DbBackend::Postgres {
         viewer::Entity::find_by_id(owner)
             .lock_shared()
@@ -151,7 +159,12 @@ async fn owner_write(
     headers: &HeaderMap,
 ) -> Result<DatabaseTransaction, Error> {
     let tx = state.db.begin().await?;
-    lock_site(&tx, &state.owner).await?;
+    // Rule and policy writes serialize with assignment, heartbeat and plugin disable.
+    if tx.get_database_backend() == DbBackend::Postgres {
+        storage::lock_viewer(&tx, &state.owner).await?;
+    } else {
+        lock_site(&tx, &state.owner).await?;
+    }
     super::lock_live_session(&tx, &user.username, headers).await?;
     require_enabled(&tx, &state.owner).await?;
     Ok(tx)
@@ -211,8 +224,9 @@ async fn login(
 #[serde(rename_all = "camelCase")]
 struct Rules {
     display_name: String,
-    daily_minutes: i32,
+    daily_minutes: Option<i32>,
     blocked_keywords: Vec<String>,
+    viewing: Option<ViewingRules>,
 }
 
 impl Rules {
@@ -224,35 +238,36 @@ impl Rules {
         {
             return Err(Error::bad("昵称需要 1 到 40 个字符"));
         }
-        if !(0..=1440).contains(&self.daily_minutes) {
-            return Err(Error::bad("每日观看时长需要在 0 到 1440 分钟之间"));
+        if let Some(minutes) = self.daily_minutes {
+            schedule::validate_minutes(minutes)?;
         }
-        if self.blocked_keywords.len() > 80
-            || self
-                .blocked_keywords
-                .iter()
-                .any(|word| word.chars().count() > 80)
-        {
-            return Err(Error::bad("最多设置 80 个关键词，每个不超过 80 个字符"));
-        }
-        let mut seen = std::collections::HashSet::new();
-        self.blocked_keywords = self
-            .blocked_keywords
-            .into_iter()
-            .filter_map(|word| {
-                let word = word.trim();
-                let normalized = normalized(word);
-                (!normalized.is_empty() && seen.insert(normalized)).then(|| word.to_owned())
-            })
-            .collect();
+        self.blocked_keywords = keywords(self.blocked_keywords)?;
+        self.viewing = self.viewing.map(ViewingRules::validate).transpose()?;
         Ok(self)
     }
 
     fn apply(self, model: &mut profile::ActiveModel) {
         model.display_name = Set(self.display_name);
-        model.daily_minutes = Set(self.daily_minutes);
+        if let Some(minutes) = self.daily_minutes {
+            model.daily_minutes = Set(minutes);
+        }
         model.blocked_keywords = Set(json!(self.blocked_keywords));
     }
+}
+
+fn keywords(words: Vec<String>) -> Result<Vec<String>, Error> {
+    if words.len() > 80 || words.iter().any(|word| word.chars().count() > 80) {
+        return Err(Error::bad("每组最多设置 80 个关键词，每个不超过 80 个字符"));
+    }
+    let mut seen = HashSet::new();
+    Ok(words
+        .into_iter()
+        .filter_map(|word| {
+            let word = word.trim();
+            let key = normalized(word);
+            (!key.is_empty() && seen.insert(key)).then(|| word.to_owned())
+        })
+        .collect())
 }
 
 fn normalized(input: &str) -> String {
@@ -264,32 +279,181 @@ fn normalized(input: &str) -> String {
     fast2s::convert(&input)
 }
 
-pub(crate) struct SearchRules(Vec<String>);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum MediaType {
+    Movie,
+    Series,
+    Animation,
+    ShortDrama,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct ViewingRules {
+    time_policy_id: Option<String>,
+    allowed_types: Vec<MediaType>,
+    suggested_keywords: Vec<String>,
+}
+
+impl Default for ViewingRules {
+    fn default() -> Self {
+        Self {
+            time_policy_id: None,
+            allowed_types: vec![MediaType::Movie],
+            suggested_keywords: vec![],
+        }
+    }
+}
+
+impl ViewingRules {
+    fn validate(mut self) -> Result<Self, Error> {
+        self.allowed_types.sort_unstable();
+        self.allowed_types.dedup();
+        self.suggested_keywords = keywords(self.suggested_keywords)?;
+        Ok(self)
+    }
+
+    fn load(row: Option<&settings::Model>) -> Result<Self, Error> {
+        let Some(row) = row else {
+            return Ok(Self::default());
+        };
+        Ok(Self {
+            time_policy_id: row.time_policy_id.clone(),
+            allowed_types: serde_json::from_value(row.allowed_types.clone())
+                .map_err(Error::internal)?,
+            suggested_keywords: serde_json::from_value(row.suggested_keywords.clone())
+                .map_err(Error::internal)?,
+        })
+    }
+
+    async fn store(
+        self,
+        db: &impl ConnectionTrait,
+        user: &str,
+        revision: String,
+    ) -> Result<(), Error> {
+        settings::Entity::insert(settings::ActiveModel {
+            username: Set(user.to_owned()),
+            time_policy_id: Set(self.time_policy_id),
+            allowed_types: Set(json!(self.allowed_types)),
+            suggested_keywords: Set(json!(self.suggested_keywords)),
+            content_revision: Set(revision),
+        })
+        .on_conflict(
+            OnConflict::column(settings::Column::Username)
+                .update_columns([
+                    settings::Column::TimePolicyId,
+                    settings::Column::AllowedTypes,
+                    settings::Column::SuggestedKeywords,
+                    settings::Column::ContentRevision,
+                ])
+                .to_owned(),
+        )
+        .exec_without_returning(db)
+        .await?;
+        Ok(())
+    }
+}
+
+pub(crate) struct SearchRules {
+    blocked: Vec<String>,
+    viewing: ViewingRules,
+    revision: String,
+}
 
 impl SearchRules {
     pub(crate) async fn load(state: &AppState, user: &str) -> Result<Self, Error> {
-        let profile = profile::Entity::find_by_id(user)
+        let (profile, settings) = profile::Entity::find_by_id(user)
+            .find_also_related(settings::Entity)
             .one(&state.db)
             .await?
             .ok_or_else(Error::unauthorized)?;
         let keywords: Vec<String> =
             serde_json::from_value(profile.blocked_keywords).map_err(Error::internal)?;
-        Ok(Self(
-            keywords
+        Ok(Self {
+            blocked: keywords
                 .into_iter()
                 .map(|word| normalized(&word))
                 .filter(|word| !word.is_empty())
                 .collect(),
-        ))
+            viewing: ViewingRules::load(settings.as_ref())?,
+            revision: settings.map_or_else(String::new, |row| row.content_revision),
+        })
     }
 
     pub(crate) fn blocks(&self, input: &str) -> bool {
-        if self.0.is_empty() {
+        if self.blocked.is_empty() {
             return false;
         }
         let term = normalized(input);
-        self.0.iter().any(|word| term.contains(word))
+        self.blocked.iter().any(|word| term.contains(word))
     }
+
+    pub(crate) fn permits(&self, kind: MediaType) -> bool {
+        self.viewing.allowed_types.contains(&kind)
+    }
+
+    pub(crate) fn has_types(&self) -> bool {
+        !self.viewing.allowed_types.is_empty()
+    }
+
+    pub(crate) async fn verify_current(
+        &self,
+        state: &AppState,
+        username: &str,
+        session: &str,
+    ) -> Result<(), Error> {
+        let tx = super::read_snapshot(&state.db).await?;
+        self.verify_in(&tx, &state.owner, username, session).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn verify_in(
+        &self,
+        db: &impl ConnectionTrait,
+        owner: &str,
+        username: &str,
+        session: &str,
+    ) -> Result<(), Error> {
+        let viewer = super::session_viewer(db, owner, session).await?;
+        if viewer.username != username || viewer.role != "child" {
+            return Err(Error::unauthorized());
+        }
+        let settings = settings::Entity::find_by_id(username).one(db).await?;
+        let revision = settings.as_ref().map_or("", |row| &row.content_revision);
+        if self.revision != revision {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "儿童片库设置已更新，请刷新".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+async fn content(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(check): Query<ViewerCheck>,
+) -> Result<Json<Value>, Error> {
+    check.verify(&user)?;
+    if user.role != "child" {
+        return Err(Error::forbidden());
+    }
+    let rules = SearchRules::load(&state, &user.username).await?;
+    let suggestions = rules
+        .viewing
+        .suggested_keywords
+        .iter()
+        .filter(|word| !rules.blocks(word))
+        .collect::<Vec<_>>();
+    Ok(Json(json!({
+        "allowedTypes": rules.viewing.allowed_types,
+        "suggestedKeywords": suggestions,
+        "revision": rules.revision,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -315,7 +479,10 @@ struct Child {
     username: String,
     display_name: String,
     daily_minutes: i32,
+    legacy_daily_minutes: i32,
     blocked_keywords: Value,
+    viewing: ViewingRules,
+    used_seconds: i64,
     remaining_seconds: i64,
 }
 
@@ -327,7 +494,7 @@ async fn children(
     owner(&user, &check)?;
     let tx = super::read_snapshot(&state.db).await?;
     require_enabled(&tx, &state.owner).await?;
-    let usage: std::collections::HashMap<_, _> = watch::Entity::find()
+    let mut usage: HashMap<_, _> = watch::Entity::find()
         .all(&tx)
         .await?
         .into_iter()
@@ -335,25 +502,51 @@ async fn children(
         .collect();
     let profiles = profile::Entity::find()
         .order_by_asc(profile::Column::Username)
+        .find_also_related(settings::Entity)
         .all(&tx)
         .await?;
+    let policies = schedule::list(&tx).await?;
     tx.commit().await?;
     let now = super::now();
+    let minutes: HashMap<_, _> = policies
+        .iter()
+        .map(|policy| (policy.id.as_str(), policy.today(now)))
+        .collect();
     let children = profiles
         .into_iter()
-        .map(|row| {
-            let remaining_seconds =
-                playback::remaining(usage.get(&row.username).cloned(), row.daily_minutes, now);
-            Child {
+        .map(|(row, settings)| {
+            let viewing = ViewingRules::load(settings.as_ref())?;
+            let daily_minutes = viewing
+                .time_policy_id
+                .as_deref()
+                .and_then(|id| minutes.get(id).copied())
+                .unwrap_or(row.daily_minutes);
+            let (used_seconds, remaining_seconds) =
+                playback::usage(usage.remove(&row.username), daily_minutes, now);
+            Ok(Child {
                 username: row.username,
                 display_name: row.display_name,
-                daily_minutes: row.daily_minutes,
+                daily_minutes,
+                legacy_daily_minutes: row.daily_minutes,
                 blocked_keywords: row.blocked_keywords,
+                viewing,
+                used_seconds,
                 remaining_seconds,
-            }
+            })
         })
-        .collect::<Vec<_>>();
-    Ok(Json(json!({"children": children})))
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(Json(
+        json!({"children": children, "timePolicies": policies}),
+    ))
+}
+
+async fn check_assignment(db: &impl ConnectionTrait, viewing: &ViewingRules) -> Result<(), Error> {
+    if let Some(id) = &viewing.time_policy_id
+        && time_policy::Entity::find_by_id(id).one(db).await?.is_none()
+    {
+        return Err(Error::bad("请选择已存在的时间策略"));
+    }
+    Ok(())
 }
 
 async fn create(
@@ -367,9 +560,11 @@ async fn create(
     let name = input.username.trim();
     validate_name(name)?;
     validate_secret(&input.secret)?;
-    let rules = input.rules.validate()?;
+    let mut rules = input.rules.validate()?;
+    let viewing = rules.viewing.take().unwrap_or_default();
     let hash = hash_secret(input.secret).await.map_err(kdf_error)?;
     let tx = owner_write(&state, &user, &headers).await?;
+    check_assignment(&tx, &viewing).await?;
     if let Err(err) = super::create(&tx, name, CHILD_VIEWER.into()).await {
         if matches!(
             err.sql_err(),
@@ -383,10 +578,14 @@ async fn create(
         username: Set(name.to_owned()),
         hash: Set(hash),
         selection_id: Set(super::library_revision::random()),
+        daily_minutes: Set(schedule::DEFAULT_MINUTES),
         ..Default::default()
     };
     rules.apply(&mut child);
     child.insert(&tx).await.map_err(nickname_error)?;
+    viewing
+        .store(&tx, name, super::library_revision::random())
+        .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -400,7 +599,7 @@ async fn edit(
     Json(input): Json<EditChild>,
 ) -> Result<StatusCode, Error> {
     owner(&user, &check)?;
-    let rules = input.rules.validate()?;
+    let mut rules = input.rules.validate()?;
     let hash = if let Some(secret) = input.secret {
         validate_secret(&secret)?;
         Some(hash_secret(secret).await.map_err(kdf_error)?)
@@ -409,12 +608,29 @@ async fn edit(
     };
     let tx = owner_write(&state, &user, &headers).await?;
     storage::lock_viewer(&tx, &name).await?;
-    let mut child: profile::ActiveModel = profile::Entity::find_by_id(&name)
+    let (row, settings) = profile::Entity::find_by_id(&name)
+        .find_also_related(settings::Entity)
         .one(&tx)
         .await?
-        .ok_or_else(|| Error(StatusCode::NOT_FOUND, "儿童账号不存在".into()))?
-        .into();
-    let stop = hash.is_some() || rules.daily_minutes == 0;
+        .ok_or_else(|| Error(StatusCode::NOT_FOUND, "儿童账号不存在".into()))?;
+    let previous = ViewingRules::load(settings.as_ref())?;
+    let viewing = rules.viewing.take().unwrap_or_else(|| previous.clone());
+    check_assignment(&tx, &viewing).await?;
+    let changed = previous.allowed_types != viewing.allowed_types
+        || row.blocked_keywords != json!(rules.blocked_keywords);
+    let stop = changed
+        || hash.is_some()
+        || previous.time_policy_id != viewing.time_policy_id
+        || (viewing.time_policy_id.is_none()
+            && rules
+                .daily_minutes
+                .is_some_and(|minutes| minutes != row.daily_minutes));
+    let revision = if changed {
+        super::library_revision::random()
+    } else {
+        settings.map_or_else(String::new, |row| row.content_revision)
+    };
+    let mut child: profile::ActiveModel = row.into();
     if let Some(hash) = hash {
         child.hash = Set(hash);
         super::revoke(&tx, &name).await?;
@@ -424,6 +640,7 @@ async fn edit(
     }
     rules.apply(&mut child);
     child.update(&tx).await.map_err(nickname_error)?;
+    viewing.store(&tx, &name, revision).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

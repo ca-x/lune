@@ -1,4 +1,25 @@
-# 月白 0.3.10 · LUNE 0.3.10
+# 月白 0.3.11 · LUNE 0.3.11
+
+- 家长可为每个孩子单独开启电影、剧集、动漫和短剧。儿童片库默认显示豆瓣电影。
+- 每个孩子可收到自己的推荐搜索词，点一下即可搜索，再从结果中选择影片播放。
+- 新增时间策略列表。每条策略可分别设置周内与周末的每日观看时长，再分配给儿童账号。已有每日额度会保留。
+- 改进视频播放与分类翻页。分类卡片优先使用原片源打开视频，片源响应较慢时保留已确认的翻页范围。
+- 全屏和网页全屏时收起片名，鼠标移到画面顶部时浮出标题。
+- 豆瓣片单支持条件请求。回到首页或发现页时会检查过期列表，片单未变时无需重新下载。
+
+Set movies, series, animation and short dramas individually for each child. The kids library opens with Douban movies by default. Children can tap their own suggested keywords to find and play a title.
+
+Create time policies with separate daily allowances for weekdays and weekends, and assign them to individual children. Existing allowances carry over.
+
+Video playback from a category starts with the source that supplied the title. Pagination keeps the available range as sources respond. Both fullscreen modes reveal the title when the pointer moves to the top of the player.
+
+Douban lists support conditional requests. Returning to Home or Discover rechecks stale lists and reuses the response when it is current.
+
+本次升级会迁移数据库。回到 0.3.10 时，请使用升级前的数据库快照或加密备份。
+
+This upgrade migrates the database. To return to 0.3.10, restore a database snapshot or encrypted backup taken before upgrading.
+
+## 月白 0.3.10 · LUNE 0.3.10
 
 - 「资源搜索」默认关闭。在插件设置逐项选择磁力引擎。成人引擎要由当前账号确认已满 18 岁后才能选择。取消确认会清除已选的成人引擎。
 - 新增 manko.fun、JavDB 和 Sukebei 磁力引擎。三者都需要年龄确认，也需要单独勾选。

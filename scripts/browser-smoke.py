@@ -177,6 +177,33 @@ def keyboard(page):
     print('PASS  Page-focused playback, seeking, fullscreen and native speed selector keyboard controls', flush=True)
 
 
+def fullscreen_title(page):
+    from playwright.sync_api import expect
+
+    stage = page.locator('.cinema-stage')
+    heading = stage.locator('.cinema-heading')
+    frame = stage.locator('.art-media')
+    for name, active in (('Web fullscreen', '.cinema-stage[data-web-fullscreen]'),
+                         ('Fullscreen', '.cinema-stage:fullscreen')):
+        button = page.get_by_role('button', name=name, exact=True)
+        button.click()
+        expect(page.locator(active)).to_be_visible()
+        bounds = stage.bounding_box()
+        page.mouse.move(bounds['x'] + 30, bounds['y'] + bounds['height'] / 2)
+        expect(heading).to_have_css('opacity', '0')
+        original = frame.bounding_box()
+        check(abs(original['y'] - bounds['y']) <= 1, 'fullscreen header reserved layout space')
+        page.mouse.move(bounds['x'] + 30, bounds['y'] + 12)
+        expect(heading).to_have_css('opacity', '1')
+        check(frame.bounding_box() == original, 'hover changed the video frame')
+        page.mouse.move(bounds['x'] + 30, bounds['y'] + bounds['height'] / 2)
+        expect(heading).to_have_css('opacity', '0')
+        button.click()
+        expect(page.locator(active)).to_have_count(0)
+        expect(heading).to_have_css('opacity', '1')
+    print('PASS  Both fullscreen modes reveal the title on hover without moving the video', flush=True)
+
+
 def browse_filters(page):
     from playwright.sync_api import expect
 
@@ -331,6 +358,7 @@ def desktop(page, app, upstream):
     }''', arg=position, timeout=10_000)
     print('PASS  Desktop language/theme, structured site settings, progressive search, favorite and resume after restart', flush=True)
     keyboard(page)
+    fullscreen_title(page)
 
 
 def mobile(page, app, upstream):

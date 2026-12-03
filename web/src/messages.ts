@@ -29,6 +29,13 @@ const pairs: Message[] = [
   ["这个账号名已被使用", "This username is already in use"],
   ["这个昵称已被使用", "This display name is already in use"],
   ["儿童账号不存在", "Child account not found"],
+  ["每日观看时长需要在 0 到 1440 分钟之间", "Choose a daily limit between 0 and 1,440 minutes"],
+  ["每组最多设置 80 个关键词，每个不超过 80 个字符", "Use up to 80 terms in each list, with up to 80 characters per term"],
+  ["策略名称需要 1 到 40 个字符", "Use 1 to 40 characters for the policy name"],
+  ["时间策略不存在", "Time policy not found"],
+  ["这个策略名称已被使用", "This policy name is already in use"],
+  ["请选择已存在的时间策略", "Choose an existing time policy"],
+  ["请先为使用此策略的儿童更换时间策略", "Reassign any children using this policy before deleting it"],
   ["今天的观看时间用完了", "Today's viewing time is up"],
   [
     "用户名只能包含字母、数字和下划线，长度3-20位",

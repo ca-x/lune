@@ -35,6 +35,7 @@ use std::{collections::BTreeSet, io::Read};
 use subtle::ConstantTimeEq;
 
 const MAGIC: &[u8; 8] = b"LUNEDAT1";
+const SNAPSHOT_VERSION: u8 = 2;
 pub(super) const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -50,6 +51,21 @@ struct Snapshot {
     nas: crate::nas::index::Archive,
     #[serde(default, skip_serializing_if = "super::parental::Archive::is_empty")]
     children: super::parental::Archive,
+    #[serde(
+        default,
+        skip_serializing_if = "super::parental::ScheduleArchive::is_empty"
+    )]
+    child_time_policies: super::parental::ScheduleArchive,
+}
+
+impl Snapshot {
+    fn check_version(&self) -> Result<(), Error> {
+        if (1..=SNAPSHOT_VERSION).contains(&self.version) {
+            Ok(())
+        } else {
+            Err(Error::bad("备份版本不兼容"))
+        }
+    }
 }
 
 pub(super) fn routes() -> Router<AppState> {
@@ -91,7 +107,7 @@ async fn snapshot(db: &DatabaseConnection, owner: String) -> Result<Snapshot, Er
         }
     }
     let result = Snapshot {
-        version: 1,
+        version: SNAPSHOT_VERSION,
         owner,
         created: now(),
         config,
@@ -103,6 +119,7 @@ async fn snapshot(db: &DatabaseConnection, owner: String) -> Result<Snapshot, Er
         invites: invite::Entity::find().all(&tx).await?,
         nas: crate::nas::index::export(&tx).await?,
         children: super::parental::Archive::export(&tx).await?,
+        child_time_policies: super::parental::ScheduleArchive::export(&tx).await?,
     };
     tx.commit().await?;
     Ok(result)
@@ -235,6 +252,7 @@ async fn finish_import(
     headers: &HeaderMap,
     target: Option<(&str, &str)>,
 ) -> Reply {
+    data.check_version()?;
     let imported = data.users.len();
     let timestamp = data.created;
     let magnet = s.plugins.service::<crate::magnet::MagnetPlayer>()?;
@@ -291,6 +309,7 @@ fn remap_device_owner(config: &mut Value, from: &str, to: &str) {
 
 #[cfg(test)]
 async fn restore(db: &DatabaseConnection, owner: &str, data: Snapshot) -> Result<(), Error> {
+    data.check_version()?;
     restore_checked(db, owner, data, None).await
 }
 
@@ -301,14 +320,15 @@ async fn restore_checked(
     mut data: Snapshot,
     authority: Option<Authority<'_>>,
 ) -> Result<(), Error> {
-    if data.version != 1
-        || !data.users.iter().any(|u| u.username == data.owner)
+    if !data.users.iter().any(|u| u.username == data.owner)
         || (data.owner != owner && data.users.iter().any(|u| u.username == owner))
     {
-        return Err(Error::bad("备份版本或站长账号冲突"));
+        return Err(Error::bad("备份中的站长账号冲突"));
     }
     super::federation::validate_backup(&data.entries, &data.owner, owner)?;
-    let children = data.children.validate(&data.users, &data.owner, owner)?;
+    let children =
+        data.children
+            .validate(&data.child_time_policies, &data.users, &data.owner, owner)?;
     crate::config::validate(&data.config)?;
     crate::openlist::validate(&data.config)?;
     data = tokio::task::spawn_blocking(move || {
@@ -321,7 +341,7 @@ async fn restore_checked(
     use sea_orm::{ConnectionTrait, DbBackend};
     if tx.get_database_backend() == DbBackend::Postgres {
         tx.execute_unprepared(
-            "LOCK TABLE viewers, library_entries, sessions, invites, settings, nas_sources, nas_items, child_profiles, child_watch, child_heartbeats IN EXCLUSIVE MODE",
+            "LOCK TABLE viewers, library_entries, sessions, invites, settings, nas_sources, nas_items, child_profiles, child_watch, child_heartbeats, child_time_policies, child_viewing_settings IN EXCLUSIVE MODE",
         )
         .await?;
     }
@@ -368,6 +388,7 @@ async fn restore_checked(
         }
         u.into_active_model().reset_all().insert(&tx).await?;
     }
+    data.child_time_policies.restore(&tx).await?;
     data.children.restore(&tx).await?;
     for mut item in data.entries {
         if item.kind == crate::player_tools::ARCHIVE_KIND {
@@ -599,6 +620,7 @@ async fn legacy_snapshot(value: Value, owner: &str) -> Result<Snapshot, Error> {
         invites: Vec::new(),
         nas: Default::default(),
         children: Default::default(),
+        child_time_policies: Default::default(),
     })
 }
 

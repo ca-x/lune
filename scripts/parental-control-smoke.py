@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the parent and child workflows against an embedded LUNE build in Chromium."""
 
+import json
 import os
 import re
 import sqlite3
@@ -9,7 +10,7 @@ from importlib import import_module
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from smoke import CONFIG, TITLE, arguments, setup
+from smoke import CONFIG, TITLE, FixtureHandler, arguments, setup
 
 
 LOGIN = '/api/parental-control/login'
@@ -18,6 +19,19 @@ USERNAME = 'lunar_child'
 PASSCODE = 'orbit-123'
 NEW_PASSCODE = 'orbit-456'
 DISPLAY = 'Lunar Explorer'
+POLICIES = '/api/parental-control/time-policies'
+CHILDREN = '/api/parental-control/children'
+
+
+class FamilyFixture(FixtureHandler):
+    def do_GET(self):
+        if self.path.startswith('/douban-data?'):
+            rows = [{'id': '42', 'title': TITLE, 'type': 'movie'},
+                    {'id': '43', 'title': 'Zenith', 'type': 'movie'},
+                    {'id': '44', 'title': 'Adults only fixture', 'type': 'movie', 'adult': True},
+                    {'id': '45', 'title': 'Series fixture', 'type': 'tv'}]
+            return self.reply(json.dumps({'items': rows}).encode(), 'application/json')
+        return super().do_GET()
 
 
 def capture(page, name):
@@ -69,7 +83,9 @@ def run(browser, app, upstream):
     config = upstream.config()
     config['api_site'] = {key: config['api_site'][key] for key in ('fast', 'slow')}
     config['api_site']['slow']['is_adult'] = True
-    config['SiteConfig'].update(ShowAdultContent=True, DisableYellowFilter=True)
+    upstream.RequestHandlerClass = FamilyFixture
+    config['SiteConfig'].update(ShowAdultContent=True, DisableYellowFilter=True,
+                                DoubanProxyType='custom', DoubanProxy=upstream.origin + '/douban-data?url=')
     assert adult.request.put(origin + CONFIG, data=config).ok
     visit(parent, '/plugins')
     switch = parent.get_by_role('switch', name='Parental controls', exact=True)
@@ -78,16 +94,45 @@ def run(browser, app, upstream):
     expect(switch).to_be_checked()
     parent.get_by_role('link', name='Parental controls settings').click()
     expect(parent.get_by_role('heading', name='Parental controls')).to_be_visible()
-    parent.get_by_role('button', name='Add child account').click()
     dialog = parent.get_by_role('dialog')
+    parent.get_by_role('button', name='Add time policy').click()
+    dialog.get_by_label('Policy name').fill('School plan')
+    dialog.get_by_label('Mon–Fri (min per day)').fill('1')
+    dialog.get_by_label('Sat–Sun (min per day)').fill('1')
+    dialog.get_by_role('button', name='Save policy').click()
+    expect(parent.get_by_role('heading', name='School plan')).to_be_visible()
+    assert adult.request.post(origin + POLICIES, data={'name': 'Second plan', 'weekdayMinutes': 3, 'weekendMinutes': 5}).ok
+    parent.reload()
+    expect(parent.get_by_role('heading', name='Second plan')).to_be_visible()
+    parent.get_by_role('button', name='Add child account').click()
     dialog.get_by_label('Username').fill(USERNAME)
     dialog.get_by_label('Display name').fill(DISPLAY)
     dialog.get_by_label('Password', exact=True).fill(PASSCODE)
-    dialog.get_by_label('Daily viewing limit (minutes)').fill('1')
+    dialog.get_by_label('Time policy', exact=True).select_option(label='School plan')
+    expect(dialog.get_by_role('checkbox', name='Movies', exact=True)).to_be_checked()
+    for label in ('Short dramas', 'Series', 'Animation'):
+        expect(dialog.get_by_role('checkbox', name=label, exact=True)).not_to_be_checked()
+    dialog.get_by_label('Suggested searches').fill('Lunat\nZenith')
     dialog.get_by_label('Blocked keywords').fill('Zenith\nBad word')
+    capture(parent, 'parental-child-editor-desktop')
     dialog.get_by_role('button', name='Save', exact=True).click()
     expect(parent.get_by_role('heading', name=DISPLAY)).to_be_visible()
+    family = adult.request.get(origin + CHILDREN).json()
+    second = next(p for p in family['timePolicies'] if p['name'] == 'Second plan')
+    assert adult.request.post(origin + CHILDREN, data={'username': 'star_reader', 'displayName': 'Star Reader',
+                              'password': PASSCODE, 'blockedKeywords': [], 'viewing': {'timePolicyId': second['id'],
+                              'allowedTypes': ['series'], 'suggestedKeywords': ['Star map']}}).ok
+    parent.reload()
+    expect(parent.get_by_role('heading', name='Star Reader')).to_be_visible()
     capture(parent, 'parental-settings-desktop')
+    parent.set_viewport_size({'width': 320, 'height': 740})
+    parent.get_by_role('button', name='Edit policy Second plan').click()
+    expect(dialog.get_by_label('Mon–Fri (min per day)')).to_have_value('3')
+    expect(dialog.get_by_label('Sat–Sun (min per day)')).to_have_value('5')
+    assert dialog.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+    capture(parent, 'parental-policy-mobile')
+    dialog.get_by_role('button', name='Cancel', exact=True).click()
+    parent.set_viewport_size({'width': 1260, 'height': 900})
 
     visit(viewer, '/login')
     expect(viewer).to_have_url(re.compile(r'/kids$'))
@@ -100,18 +145,38 @@ def run(browser, app, upstream):
     viewer.get_by_label('Password', exact=True).fill(PASSCODE)
     viewer.get_by_role('button', name='Go to the library').click()
     expect(viewer.get_by_role('heading', name='What shall we watch?')).to_be_visible()
+    expect(viewer.get_by_role('heading', name='Movies from Douban')).to_be_visible()
     expect(viewer.get_by_role('link', name=TITLE, exact=True)).to_be_visible()
     expect(viewer.get_by_text(TITLE + ' Archive', exact=True)).to_have_count(0)
     expect(viewer.get_by_text('Zenith', exact=True)).to_have_count(0)
+    expect(viewer.get_by_text('Adults only fixture', exact=True)).to_have_count(0)
+    expect(viewer.get_by_text('Series fixture', exact=True)).to_have_count(0)
+    expect(viewer.get_by_text('Star map', exact=True)).to_have_count(0)
     expect(viewer.get_by_role('link', name='Plugins')).to_have_count(0)
     for path in ('/api/plugins', '/api/resource-search?q=Lunation', '/api/magnet/jobs'):
         assert child.request.get(origin + path).status == 403, path
     capture(viewer, 'kids-library-desktop')
 
+    star_id = next(kid['id'] for kid in mobile.request.get(origin + LOGIN).json()['children'] if kid['displayName'] == 'Star Reader')
+    assert mobile.request.post(origin + LOGIN, data={'profileId': star_id, 'password': PASSCODE}).ok
+    assert time(mobile) in (180, 300)
+    visit(phone, '/kids')
+    expect(phone.get_by_role('link', name='Star map', exact=True)).to_be_visible()
+    expect(phone.get_by_role('link', name='Lunat', exact=True)).to_have_count(0)
+    assert mobile.request.get(origin + '/api/parental-control/movies').status == 403
+    phone.get_by_role('button', name='退出', exact=True).click()
+    expect(phone.get_by_role('heading', name='儿童登录')).to_be_visible()
+
     viewer.get_by_role('searchbox').fill('ＺＥＮＩＴＨ')
     viewer.get_by_role('button', name='Search', exact=True).click()
     expect(viewer.get_by_role('alert').filter(has_text=re.compile('search|keyword', re.I))).to_be_visible()
     viewer.get_by_role('link', name='Library', exact=True).click()
+    viewer.get_by_role('link', name=TITLE, exact=True).click()
+    expect(viewer).to_have_url(re.compile(r'/kids/search\?.*mediaType=movie'))
+    expect(viewer.get_by_role('link', name=TITLE, exact=True)).to_be_visible()
+    viewer.get_by_role('link', name='Library', exact=True).click()
+    viewer.get_by_role('link', name='Lunat', exact=True).click()
+    expect(viewer.get_by_role('heading', name='Search results')).to_be_visible()
     viewer.get_by_role('link', name=TITLE, exact=True).click()
     expect(viewer).to_have_url(re.compile(r'/kids/play\?'))
     video = viewer.locator('video')
@@ -161,8 +226,16 @@ def run(browser, app, upstream):
     expect(phone.get_by_role('link', name=TITLE, exact=True)).to_be_visible()
 
     parent.get_by_role('button', name=f'Edit {DISPLAY}').click()
+    dialog.get_by_role('checkbox', name='Movies', exact=True).uncheck()
+    dialog.get_by_role('checkbox', name='Animation', exact=True).check()
+    dialog.get_by_role('button', name='Save', exact=True).click()
+    expect(phone.get_by_role('link', name=TITLE, exact=True)).to_have_count(0, timeout=9_000)
+    assert child.request.get(origin + '/api/parental-control/movies').status == 403
+
+    parent.get_by_role('button', name=f'Edit {DISPLAY}').click()
     dialog.get_by_label('New password (optional)').fill(NEW_PASSCODE)
-    dialog.get_by_label('Daily viewing limit (minutes)').fill('2')
+    dialog.get_by_role('checkbox', name='Movies', exact=True).check()
+    dialog.get_by_label('Time policy', exact=True).select_option(label='Second plan')
     dialog.get_by_role('button', name='Save', exact=True).click()
     expect(parent.get_by_role('status').filter(has_text='Child account saved.')).to_be_visible()
     assert child.request.get(origin + '/api/session').status == 401
@@ -172,7 +245,7 @@ def run(browser, app, upstream):
     viewer.get_by_label('Password', exact=True).fill(NEW_PASSCODE)
     viewer.get_by_role('button', name='Go to the library').click()
     expect(viewer.get_by_role('heading', name='What shall we watch?')).to_be_visible()
-    assert time(child) == 60
+    assert time(child) in (120, 240)
 
     visit(parent, '/plugins')
     switch.press('Space')
@@ -187,10 +260,12 @@ def run(browser, app, upstream):
     parent.get_by_role('link', name='Parental controls settings').click()
     parent.get_by_role('button', name=f'Delete {DISPLAY}').click()
     dialog.get_by_role('button', name='Delete account', exact=True).click()
+    parent.get_by_role('button', name='Delete Star Reader').click()
+    dialog.get_by_role('button', name='Delete account', exact=True).click()
     expect(parent.get_by_text('No child accounts yet', exact=True)).to_be_visible()
     assert child.request.get(origin + LOGIN).json() == {'enabled': True, 'children': []}
     assert not errors, errors
-    print('PASS parental controls: separate sign-in, child favorites, search and 18+ filtering, actual playback, pause, quota, revoke, desktop and mobile')
+    print('PASS parental controls: separate sign-in, per-child time policies and suggested searches, Douban defaults, media filters, playback, pause, quota, revoke, desktop and mobile')
 
 
 def main():

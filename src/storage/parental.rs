@@ -6,9 +6,21 @@ pub(crate) async fn migrate(tx: &DatabaseTransaction, schema: &Schema) -> Result
         schema.create_table_from_entity(profile::Entity),
         schema.create_table_from_entity(watch::Entity),
         schema.create_table_from_entity(heartbeat::Entity),
+        schema.create_table_from_entity(time_policy::Entity),
+        schema.create_table_from_entity(settings::Entity),
     ] {
         tx.execute_raw(backend.build(table.if_not_exists())).await?;
     }
+    tx.execute_raw(
+        backend.build(
+            sea_orm::sea_query::Index::create()
+                .name("child_viewing_settings_policy")
+                .table(settings::Entity)
+                .col(settings::Column::TimePolicyId)
+                .if_not_exists(),
+        ),
+    )
+    .await?;
     Ok(())
 }
 
@@ -38,6 +50,76 @@ pub(crate) mod profile {
             on_delete = "Cascade"
         )]
         Viewer,
+        #[sea_orm(has_one = "super::settings::Entity")]
+        Settings,
+    }
+    impl Related<super::settings::Entity> for Entity {
+        fn to() -> RelationDef {
+            Relation::Settings.def()
+        }
+    }
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod time_policy {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "child_time_policies")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        #[sea_orm(unique)]
+        pub name: String,
+        pub weekday_minutes: i32,
+        pub weekend_minutes: i32,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod settings {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "child_viewing_settings")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub username: String,
+        pub time_policy_id: Option<String>,
+        pub allowed_types: Json,
+        pub suggested_keywords: Json,
+        pub content_revision: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::profile::Entity",
+            from = "Column::Username",
+            to = "super::profile::Column::Username",
+            on_delete = "Cascade"
+        )]
+        Child,
+        #[sea_orm(
+            belongs_to = "super::time_policy::Entity",
+            from = "Column::TimePolicyId",
+            to = "super::time_policy::Column::Id",
+            on_delete = "Restrict"
+        )]
+        TimePolicy,
+    }
+    impl Related<super::profile::Entity> for Entity {
+        fn to() -> RelationDef {
+            Relation::Child.def()
+        }
+    }
+    impl Related<super::time_policy::Entity> for Entity {
+        fn to() -> RelationDef {
+            Relation::TimePolicy.def()
+        }
     }
     impl ActiveModelBehavior for ActiveModel {}
 }

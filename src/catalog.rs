@@ -186,9 +186,18 @@ pub(crate) fn adult_category(name: &str) -> bool {
     ];
     let label = name.to_ascii_lowercase();
     LABELS.iter().any(|keyword| label.contains(keyword))
-        || label
-            .split([',', '，', '/', '、', '|'])
-            .any(|part| matches!(part.trim(), "adult" | "xxx" | "nsfw" | "成人"))
+        || label.split([',', '，', '/', '、', '|']).any(|part| {
+            matches!(
+                part.trim(),
+                "adult" | "xxx" | "nsfw" | "成人" | "r18" | "r-18" | "nc-17" | "tv-ma"
+            )
+        })
+}
+
+pub(crate) fn explicit_non_movie_label(name: &str) -> bool {
+    name.split([',', '，', '、', '|', '/'])
+        .filter_map(cms::media_label)
+        .any(|kind| kind != parental::MediaType::Movie)
 }
 
 pub(crate) fn mixed_adult_categories(value: &Value) -> bool {
@@ -198,18 +207,6 @@ pub(crate) fn mixed_adult_categories(value: &Value) -> bool {
         .unwrap_or_else(|| {
             std::env::var("NEXT_PUBLIC_DISABLE_YELLOW_FILTER").is_ok_and(|value| value == "true")
         })
-}
-
-pub(crate) async fn child_source_keys(
-    state: &AppState,
-    user: &str,
-) -> std::result::Result<HashSet<String>, crate::Error> {
-    Ok(cms_for_user(state, &state.config().await?, user)
-        .await?
-        .into_iter()
-        .filter(Source::child_allowed)
-        .map(|source| source.key)
-        .collect())
 }
 
 /// Viewer-level permissions take precedence over user groups and then the site defaults.
@@ -374,14 +371,30 @@ impl Sources {
     }
     fn permits_item(&self, source: &Source, row: &Value) -> bool {
         (self.include_adult_categories(source) || !cms::adult_item(row))
-            && self.child.as_ref().is_none_or(|child| {
-                let title = row["title"].as_str().or_else(|| row["vod_name"].as_str());
-                title.is_none_or(|title| !child.rules.blocks(title))
-                    && row["class"]
-                        .as_str()
-                        .or_else(|| row["vod_class"].as_str())
-                        .is_none_or(|category| !adult_category(category))
-            })
+            && self
+                .child
+                .as_ref()
+                .is_none_or(|child| cms::child_permits(&child.rules, source, row))
+    }
+    fn restrict_child(&mut self, rules: parental::SearchRules, session: String) {
+        self.include_filtered = false;
+        self.lives.clear();
+        self.sites.retain(|source| {
+            rules.has_types()
+                && source.child_allowed()
+                && (!source.short_drama || rules.permits(parental::MediaType::ShortDrama))
+        });
+        self.child = Some(ChildCatalog { rules, session });
+    }
+    async fn recheck_child(&self, state: &AppState) -> Result<()> {
+        if let Some(child) = &self.child {
+            child
+                .rules
+                .verify_current(state, &self.username, &child.session)
+                .await
+                .map_err(|error| Failure(error.0, "儿童片库权限已更新，请刷新"))?;
+        }
+        Ok(())
     }
     fn check_search(&self, term: &str) -> Result<()> {
         if let Some(child) = &self.child
@@ -423,6 +436,12 @@ impl axum::extract::FromRequestParts<AppState> for Sources {
             .extensions
             .get::<crate::account::User>()
             .ok_or(Failure(StatusCode::UNAUTHORIZED, "Unauthorized"))?;
+        if let Some(query) = parts.uri.query()
+            && url::form_urlencoded::parse(query.as_bytes())
+                .any(|(key, name)| key == "expectedUser" && name != user.username)
+        {
+            return Err(Failure(StatusCode::CONFLICT, "Active account changed"));
+        }
         let mut sources = Self::for_user(
             state,
             &state
@@ -439,12 +458,84 @@ impl axum::extract::FromRequestParts<AppState> for Sources {
             let rules = parental::SearchRules::load(state, &user.username)
                 .await
                 .map_err(|error| Failure(error.0, "读取搜索规则失败"))?;
-            sources.child = Some(ChildCatalog { rules, session });
-            sources.include_filtered = false;
-            sources.lives.clear();
-            sources.sites.retain(Source::child_allowed);
+            sources.restrict_child(rules, session);
         }
         Ok(sources)
+    }
+}
+
+pub(crate) struct ChildLibrary(Sources);
+
+impl ChildLibrary {
+    pub(crate) async fn load(
+        state: &AppState,
+        user: &str,
+        headers: &axum::http::HeaderMap,
+    ) -> std::result::Result<Self, crate::Error> {
+        let mut scope = Sources::for_user(state, &state.config().await?, user).await?;
+        scope.restrict_child(
+            parental::SearchRules::load(state, user).await?,
+            crate::account::session_digest(headers)?,
+        );
+        Ok(Self(scope))
+    }
+
+    pub(crate) async fn recheck(&self, state: &AppState) -> std::result::Result<(), crate::Error> {
+        self.0.recheck_child(state).await.map_err(Into::into)
+    }
+
+    pub(crate) async fn recheck_in(
+        &self,
+        db: &sea_orm::DatabaseTransaction,
+        owner: &str,
+    ) -> std::result::Result<(), crate::Error> {
+        let child = self.0.child.as_ref().ok_or_else(crate::Error::forbidden)?;
+        child
+            .rules
+            .verify_in(db, owner, &self.0.username, &child.session)
+            .await
+    }
+
+    pub(crate) async fn permits(&self, state: &AppState, key: &str, value: &Value) -> bool {
+        let Some((source, id)) = key.split_once('+') else {
+            return false;
+        };
+        let Ok(site) = self.0.site(source) else {
+            return false;
+        };
+        let Some(child) = &self.0.child else {
+            return false;
+        };
+        if cms::validate_id(id).is_err()
+            || value["title"]
+                .as_str()
+                .is_none_or(|title| child.rules.blocks(title))
+        {
+            return false;
+        }
+        cms::api_detail(state, site, self.0.ttl, id)
+            .await
+            .is_ok_and(|video| self.0.permits_item(site, &video))
+    }
+
+    pub(crate) async fn filter(
+        &self,
+        state: &AppState,
+        rows: serde_json::Map<String, Value>,
+    ) -> serde_json::Map<String, Value> {
+        use futures_util::{StreamExt, stream};
+        let mut checks = stream::iter(rows.into_iter().map(|(key, value)| async move {
+            self.permits(state, &key, &value)
+                .await
+                .then_some((key, value))
+        }))
+        .buffer_unordered(8);
+        let mut allowed = serde_json::Map::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        while let Ok(Some(row)) = tokio::time::timeout_at(deadline, checks.next()).await {
+            allowed.extend(row);
+        }
+        allowed
     }
 }
 #[derive(Clone)]
@@ -528,7 +619,7 @@ pub(crate) async fn video_asset(
         .checked_sub(1)
         .ok_or_else(|| crate::Error::bad("Invalid episode"))?;
     cms::validate_id(id)?;
-    let video = cms::lookup_detail(state, site, cfg.ttl, id).await?;
+    let video = cms::lookup_detail(state, site, &cfg, id).await?;
     let adult = cms::adult_item(&video);
     if adult && !cfg.include_adult_categories(site) {
         return Err(crate::Error::forbidden());
@@ -642,7 +733,7 @@ pub(crate) async fn tracked_episode_count(
     cms::validate_id(id)?;
     let cfg = Sources::for_user(state, &state.config().await?, user).await?;
     let site = cfg.site(source)?;
-    let detail = cms::lookup_detail(state, site, cfg.ttl, id).await?;
+    let detail = cms::lookup_detail(state, site, &cfg, id).await?;
     if !cfg.include_adult_categories(site) && cms::adult_item(&detail) {
         return Err(crate::Error(StatusCode::NOT_FOUND, "暂无可播放剧集".into()));
     }
@@ -687,9 +778,8 @@ pub(crate) async fn smart_detail(
         }
         Ok::<_, crate::Error>(current)
     };
-    let lookup = cms::lookup_detail_checked(state, site, cfg.ttl, id, async {
-        recheck().await.map(|_| ())
-    });
+    let lookup =
+        cms::lookup_detail_checked(state, site, &cfg, id, async { recheck().await.map(|_| ()) });
     let detail = cache::PROBE_SLOT.scope(Arc::new(slot), lookup).await?;
     let current = recheck().await?;
     let allowed = current.site(source)?;

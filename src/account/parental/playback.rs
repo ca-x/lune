@@ -3,14 +3,14 @@ use axum::{
     extract::{Query, State},
     http::HeaderMap,
 };
-use chrono::{DateTime, Datelike, Local, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ConnectionTrait, DatabaseTransaction, EntityTrait,
     IntoActiveModel, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{lock_site, require_enabled};
+use super::{lock_site, require_enabled, schedule};
 use crate::{
     AppState, Error,
     account::{User, lock_live_session, now, read_snapshot, session_digest},
@@ -23,11 +23,15 @@ use crate::{
 
 const LEASE_MILLIS: i64 = 8_000;
 
-pub(super) fn day(timestamp: i64) -> i32 {
+pub(super) fn date(timestamp: i64) -> NaiveDate {
     DateTime::from_timestamp_millis(timestamp)
         .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
         .with_timezone(&Local)
-        .num_days_from_ce()
+        .date_naive()
+}
+
+pub(super) fn day(timestamp: i64) -> i32 {
+    date(timestamp).num_days_from_ce()
 }
 
 fn day_start(mut start: i64, mut end: i64, target: i32) -> i64 {
@@ -92,12 +96,15 @@ fn remaining_millis(watch: &watch::Model, daily_minutes: i32) -> i64 {
     (i64::from(daily_minutes) * 60_000 - watch.used_millis).max(0)
 }
 
-pub(super) fn remaining(watch: Option<watch::Model>, minutes: i32, now: i64) -> i64 {
+pub(super) fn usage(watch: Option<watch::Model>, minutes: i32, now: i64) -> (i64, i64) {
     let Some(mut watch) = watch else {
-        return i64::from(minutes) * 60;
+        return (0, i64::from(minutes) * 60);
     };
     settle(&mut watch, now);
-    (remaining_millis(&watch, minutes) + 999) / 1000
+    (
+        watch.used_millis / 1000,
+        (remaining_millis(&watch, minutes) + 999) / 1000,
+    )
 }
 
 async fn read(db: &impl ConnectionTrait, user: &str) -> Result<i64, Error> {
@@ -106,7 +113,9 @@ async fn read(db: &impl ConnectionTrait, user: &str) -> Result<i64, Error> {
         .await?
         .ok_or_else(Error::unauthorized)?;
     let watch = watch::Entity::find_by_id(user).one(db).await?;
-    Ok(remaining(watch, profile.daily_minutes, now()))
+    let now = now();
+    let minutes = schedule::assigned_minutes(db, user, profile.daily_minutes, now).await?;
+    Ok(usage(watch, minutes, now).1)
 }
 
 pub(crate) async fn remaining_for_media(
@@ -209,14 +218,16 @@ async fn tick(
         .is_none_or(|row| input.sequence > row.sequence);
     let held =
         watch.session.as_deref() == Some(&digest) && watch.player.as_deref() == Some(&player);
-    let remaining = remaining_millis(&watch, profile.daily_minutes);
+    let minutes =
+        schedule::assigned_minutes(tx, &profile.username, profile.daily_minutes, now).await?;
+    let remaining = remaining_millis(&watch, minutes);
     let permitted = if above {
         let available = remaining > 0 && (watch.session.is_none() || held);
         if input.playing && available {
             watch.session = Some(digest.clone());
             watch.player = Some(player.clone());
             watch.through = now.max(watch.through);
-            watch.expires = now + remaining.min(LEASE_MILLIS);
+            watch.expires = expires_at(now, remaining);
         } else if held {
             clear(&mut watch);
         }
@@ -246,6 +257,17 @@ async fn tick(
         remaining_seconds: (remaining + 999) / 1000,
         permitted,
     })
+}
+
+fn expires_at(now: i64, remaining: i64) -> i64 {
+    let expires = now + remaining.min(LEASE_MILLIS);
+    let expiry_day = day(expires);
+    // At local midnight a new day (possibly with a different allowance) starts.
+    if expiry_day == day(now) {
+        expires
+    } else {
+        day_start(now, expires, expiry_day)
+    }
 }
 
 async fn save(tx: &DatabaseTransaction, watch: watch::Model, existed: bool) -> Result<(), Error> {
@@ -305,5 +327,24 @@ mod tests {
         assert!(state.session.is_none());
         settle(&mut state, midnight + 20_000);
         assert_eq!(state.used_millis, 4_000);
+    }
+
+    #[test]
+    fn a_lease_never_grants_time_against_tomorrows_policy() {
+        for day in [2, 4] {
+            let midnight = Local
+                .with_ymd_and_hms(2027, 1, day, 0, 0, 0)
+                .earliest()
+                .unwrap()
+                .timestamp_millis();
+            let before = midnight - 2_000;
+            let mut state = empty("child".into(), before);
+            state.session = Some("session".into());
+            state.expires = expires_at(before, 60_000);
+            assert_eq!(state.expires, midnight);
+            settle(&mut state, midnight + 500);
+            assert_eq!(state.used_millis, 0);
+            assert!(state.session.is_none());
+        }
     }
 }

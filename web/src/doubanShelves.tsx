@@ -33,6 +33,7 @@ export function useDoubanShelf({ kind, category, type }: CatalogueFilter, enable
     queryFn: ({ signal }) => providerListing("douban", url, choice, routes.site.doubanData, signal),
     enabled: enabled && routes.doubanCatalog === true,
     staleTime: 120_000,
+    refetchOnWindowFocus: true,
     retry: false,
   });
 }

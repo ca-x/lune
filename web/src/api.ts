@@ -90,7 +90,7 @@ export function query(
   return params.size ? `${path}?${params}` : path;
 }
 function isProviderRequest(url: string) {
-  return /^\/api\/(?:(?:douban|bangumi)(?:[/?]|$)|nas\/items\/[^/]+\/metadata(?:[?]|$))/.test(url);
+  return /^\/api\/(?:(?:douban|bangumi)(?:[/?]|$)|(?:parental-control\/movies|nas\/items\/[^/]+\/metadata)(?:[?]|$))/.test(url);
 }
 export async function api<T>(
   url: string,

@@ -15,8 +15,10 @@ async fn personal_records_keep_original_episode_count_and_isolate_users() -> any
         "home+1",
         details.clone(),
         None,
+        None,
     )
-    .await?;
+    .await
+    .expect("original playback record");
     let mut newer = details;
     newer["total_episodes"] = json!(12);
     newer["save_time"] = json!(2);
@@ -27,8 +29,10 @@ async fn personal_records_keep_original_episode_count_and_isolate_users() -> any
         "home+1",
         newer,
         None,
+        None,
     )
-    .await?;
+    .await
+    .expect("updated playback record");
     let record = storage::item(&db, "first", "record", "home+1")
         .await?
         .expect("record saved");

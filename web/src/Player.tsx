@@ -29,6 +29,7 @@ import {
   type Source,
 } from "./api";
 import { remember, unsent } from "./progress";
+import { useChildContent } from "./childContent";
 import { usePlaybackPoster } from "./catalogPosters";
 import { Button, Empty, Problem, Waiting } from "./ui";
 import { useEnabledSourceKeys, usePluginEnabled, usePlugins } from "./plugins";
@@ -524,6 +525,7 @@ function SourcePlayer({
   startup,
   matches,
   childUsername,
+  childRevision,
 }: {
   source: string;
   id: string;
@@ -531,13 +533,14 @@ function SourcePlayer({
   startup?: AggregatePlayback;
   matches?: AggregateMatches;
   childUsername?: string;
+  childRevision?: string;
 }) {
   const [params] = useSearchParams();
   const t = useText();
   const user = childUsername ?? client.getQueryData<Session>(["/api/session"])!.username;
-  const detailUrl = query("/api/detail", { source, id });
+  const detailUrl = query("/api/detail", { source, id, expectedUser: childUsername });
   const detail = useQuery({
-    queryKey: childUsername ? [detailUrl, childUsername, "child"] : [detailUrl],
+    queryKey: childUsername ? [detailUrl, "child", childRevision] : [detailUrl],
     enabled: !verified,
     queryFn: ({ signal }) => api<Film>(detailUrl, { signal, cache: childUsername ? "no-store" : undefined }),
   });
@@ -607,10 +610,11 @@ function ChildPlayer({ username }: { username: string }) {
   const t = useText();
   const source = params.get("source");
   const id = params.get("id");
+  const content = useChildContent(username);
   const sources = useQuery({
-    queryKey: ["/api/sources", username, "child-player"],
+    queryKey: ["/api/sources", username, "child-player", content.data?.revision],
     enabled: !!source && !!id,
-    queryFn: ({ signal }) => api<Source[]>("/api/sources", { signal, cache: "no-store" }),
+    queryFn: ({ signal }) => api<Source[]>(query("/api/sources", { expectedUser: username }), { signal, cache: "no-store" }),
   });
   if (!source || !id) return <Problem>{t("播放链接不完整。", "This playback link is incomplete.")}</Problem>;
   if (sources.isError) return <Problem retry={() => sources.refetch()}>{message(sources.error)}</Problem>;
@@ -618,7 +622,7 @@ function ChildPlayer({ username }: { username: string }) {
   if (!sources.data.some((item) => item.key === source)) {
     return <Problem>{t("当前片源不可用。", "This source is unavailable.")}</Problem>;
   }
-  return <SourcePlayer childUsername={username} source={source} id={id} />;
+  return <SourcePlayer childUsername={username} childRevision={content.data?.revision} source={source} id={id} />;
 }
 
 export default function Player() {

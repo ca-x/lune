@@ -132,6 +132,17 @@
 .kids-page-heading { display: grid; gap: 1rem; margin-block: 0.65rem 1.5rem; }
 .kids-catalog { margin-block-start: clamp(1.45rem, 4vw, 2.65rem); }
 .kids-catalog h2 { margin-block-end: 1rem; font-size: clamp(1.25rem, 3vw, 1.65rem); font-weight: 900; }
+.kids-catalog-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.6rem 1rem; margin-block-end: 0.8rem; }
+.kids-catalog-head h2 { margin: 0; }
+.kids-suggestions { margin-block-start: 0.95rem; }
+.kids-suggestions h2 { margin-block: 0 0.45rem; font-size: 0.95rem; color: var(--muted); }
+.kids-suggestions ul, .kids-types { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.kids-suggestions ul { list-style: none; padding: 0; margin: 0; }
+.kids-suggestions li { max-inline-size: 100%; }
+.kids-suggestions .kids-quiet, .kids-types .kids-quiet { max-inline-size: 100%; padding-block: 0.35rem; line-height: 1.35; overflow-wrap: anywhere; }
+.kids-suggestions .kids-quiet { background: var(--animal-bg-color); border: 1px solid var(--animal-border-color); }
+.kids-types { margin-block-end: 1rem; }
+.kids-types .kids-quiet[aria-current="page"] { background: var(--animal-primary-color-bg); color: var(--animal-primary-color); box-shadow: inset 0 0 0 2px var(--animal-primary-color); }
 
 .kids-poster-grid {
   display: grid;

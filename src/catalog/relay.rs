@@ -3,6 +3,7 @@ use super::mirrors;
 use super::{
     AppState, Failure, Result, Source, Sources, StatusCode, UPSTREAM, Url, http_failure, url,
 };
+use crate::account::parental::{MediaType, SearchRules};
 use axum::{
     body::Body,
     extract::{Path, State},
@@ -58,6 +59,12 @@ struct Grant {
 struct ChildGrant {
     session: String,
     title: String,
+    media_type: Option<MediaType>,
+}
+impl ChildGrant {
+    fn permitted(&self, rules: &SearchRules) -> bool {
+        self.media_type.is_some_and(|kind| rules.permits(kind)) && !rules.blocks(&self.title)
+    }
 }
 pub(super) fn fingerprint(source: &Source) -> String {
     let mut digest = Sha256::new();
@@ -276,6 +283,7 @@ impl Relay {
         if let Some(child) = &cfg.child {
             let scope = ChildGrant {
                 session: child.session.clone(),
+                media_type: super::cms::media_type(site, &video),
                 title: video["title"]
                     .as_str()
                     .unwrap_or_default()
@@ -527,7 +535,7 @@ pub(super) async fn serve(
     }
     match (&cfg.child, &grant.child) {
         (Some(child), Some(lock))
-            if child.session == lock.session && !child.rules.blocks(&lock.title) =>
+            if child.session == lock.session && lock.permitted(&child.rules) =>
         {
             check_quota(&state, &cfg.username, &headers).await?;
         }
@@ -592,6 +600,7 @@ pub(super) async fn serve(
             }
             data.extend_from_slice(&chunk);
         }
+        cfg.recheck_child(&state).await?;
         let manifest = relay.manifest(
             std::str::from_utf8(&data).map_err(|_| UPSTREAM)?,
             &target,
@@ -604,6 +613,7 @@ pub(super) async fn serve(
             .body(Body::from(manifest))
             .map_err(|_| UPSTREAM)?
     } else {
+        cfg.recheck_child(&state).await?;
         let allowed = if content_type.starts_with("video/")
             || content_type.starts_with("audio/")
             || matches!(&*content_type, "text/vtt" | "application/mp4")
@@ -641,8 +651,8 @@ pub(super) async fn serve(
                         biased;
                         _ = check.tick() => {
                             let allowed = check_quota(&state, &cfg.username, &headers).await.is_ok()
-                                && crate::account::parental::SearchRules::load(&state, &cfg.username)
-                                    .await.is_ok_and(|rules| !rules.blocks(&lock.title));
+                                && SearchRules::load(&state, &cfg.username)
+                                    .await.is_ok_and(|rules| lock.permitted(&rules));
                             if !allowed {
                                 yield Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
                                 break;
