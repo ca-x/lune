@@ -4,6 +4,10 @@ import { api, ApiError, type Session } from "./api";
 
 export type PersonalProfile = {
   username: string;
+  loginName: string;
+  canRename: boolean;
+  providerNameConflict: boolean;
+  usernameSuggestions: string[];
   accountKey: string;
   nickname: string | null;
   /** Pixel-only PNG, encoded by the server. */
@@ -27,7 +31,8 @@ export function useProfile(user: Session) {
   });
 }
 export function ProfileName({ user }: { user: Session }) {
-  return <bdi>{useProfile(user).data?.nickname || user.username}</bdi>;
+  const profile = useProfile(user).data;
+  return <bdi>{profile?.nickname || profile?.loginName || user.username}</bdi>;
 }
 export function ProfileAvatar({
   user,

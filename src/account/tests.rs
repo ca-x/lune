@@ -5,7 +5,7 @@ use serde_json::json;
 #[tokio::test]
 async fn personal_records_keep_original_episode_count_and_isolate_users() -> anyhow::Result<()> {
     let db = storage::connect("sqlite::memory:").await?;
-    create(&db, "first", "unused".into()).await?;
+    create_fixture(&db, "first", "unused".into()).await?;
     let details =
         json!({"title":"春日", "source_name":"家", "index":1,"total_episodes":8,"save_time":1});
     library::save_media(
@@ -48,7 +48,7 @@ async fn personal_records_keep_original_episode_count_and_isolate_users() -> any
 #[tokio::test]
 async fn search_history_trims_deduplicates_and_keeps_twenty_recent_terms() -> anyhow::Result<()> {
     let db = storage::connect("sqlite::memory:").await?;
-    create(&db, "viewer", "unused".into()).await?;
+    create_fixture(&db, "viewer", "unused".into()).await?;
     for i in 0..24 {
         library::remember_search(&db, "viewer", &format!("键{i}")).await?;
     }
@@ -115,7 +115,7 @@ async fn ordinary_user_cannot_read_admin_and_banned_or_revoked_sessions_lose_acc
         rooms: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
-    create(&state.db, "viewer", "unused".into())
+    create_fixture(&state.db, "viewer", "unused".into())
         .await
         .expect("viewer");
     let token = issue(&state.db, "viewer").await.expect("issue session");

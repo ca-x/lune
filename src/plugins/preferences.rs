@@ -184,6 +184,7 @@ mod tests {
             admin: Set(false),
             banned: Set(username == "blocked"),
             created: Set(0),
+            ..Default::default()
         }
         .insert(db)
         .await

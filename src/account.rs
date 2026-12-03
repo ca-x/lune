@@ -11,6 +11,7 @@ mod home_layout;
 mod library;
 mod library_revision;
 mod live_favorites;
+mod login_name;
 pub(crate) mod parental;
 mod permissions;
 mod profile;
@@ -56,6 +57,7 @@ static HASH_QUEUE: Semaphore = Semaphore::const_new(16);
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct User {
+    /// Stable viewer key retained in the session API for existing callers.
     pub username: String,
     pub admin: bool,
     pub role: &'static str,
@@ -189,17 +191,37 @@ fn validate_secret(secret: &str) -> Result<(), Error> {
     }
     Ok(())
 }
-async fn create(db: &impl ConnectionTrait, name: &str, hash: String) -> Result<(), sea_orm::DbErr> {
+async fn create(
+    tx: &sea_orm::DatabaseTransaction,
+    name: &str,
+    hash: String,
+) -> Result<(), sea_orm::DbErr> {
+    login_name::lock_namespace(tx).await?;
+    if login_name::unavailable(tx, name, None).await? {
+        return Err(sea_orm::DbErr::RecordNotInserted);
+    }
     viewer::ActiveModel {
         username: Set(name.to_owned()),
         hash: Set(hash),
         admin: Set(false),
         banned: Set(false),
         created: Set(now()),
+        ..Default::default()
     }
-    .insert(db)
+    .insert(tx)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+async fn create_fixture(
+    db: &sea_orm::DatabaseConnection,
+    name: &str,
+    hash: String,
+) -> Result<(), sea_orm::DbErr> {
+    let tx = db.begin().await?;
+    create(&tx, name, hash).await?;
+    tx.commit().await
 }
 async fn revoke(db: &impl ConnectionTrait, name: &str) -> Result<(), sea_orm::DbErr> {
     session::Entity::delete_many()
@@ -379,8 +401,7 @@ async fn login(
     if !valid_login_fields(&c.username, &c.secret) {
         return Err(Error::bad("用户名或密码无效"));
     }
-    let user = viewer::Entity::find_by_id(&c.username)
-        .one(&state.db)
+    let user = login_name::lookup(&state.db, &c.username)
         .await?
         .filter(|u| !u.banned && u.hash != parental::CHILD_VIEWER)
         .ok_or_else(Error::unauthorized)?;
@@ -399,13 +420,14 @@ async fn login(
         None => None,
     };
     let tx = state.db.begin().await?;
-    crate::storage::lock_viewer(&tx, &c.username).await?;
-    // A reset or ban while Argon2 was running must invalidate this login as well.
-    let current = viewer::Entity::find_by_id(&c.username)
+    crate::storage::lock_viewer(&tx, &user.username).await?;
+    // Recheck the current credentials after Argon2, including a concurrent rename.
+    let current = viewer::Entity::find_by_id(&user.username)
         .filter(viewer::Column::Hash.eq(user.hash))
         .filter(viewer::Column::Banned.eq(false))
         .one(&tx)
         .await?
+        .filter(|v| v.accepts_login_name(&c.username))
         .ok_or_else(Error::unauthorized)?;
     if let Some(hash) = replacement {
         viewer::Entity::update_many()
@@ -458,10 +480,7 @@ async fn register(
         .await?;
     }
     if let Err(e) = create(&tx, &c.username, hash).await {
-        if matches!(
-            e.sql_err(),
-            Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
-        ) {
+        if login_name::is_conflict(&e) {
             return Err(Error::bad("用户名已被注册"));
         }
         return Err(e.into());

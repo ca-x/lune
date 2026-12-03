@@ -169,7 +169,7 @@ async fn contract(url: &str) {
     .unwrap();
     let adult_hash = hash_secret("adult-pass".into()).await.unwrap();
     for user in ["owner", "member"] {
-        crate::account::create(&state.db, user, adult_hash.clone())
+        crate::account::create_fixture(&state.db, user, adult_hash.clone())
             .await
             .unwrap();
     }

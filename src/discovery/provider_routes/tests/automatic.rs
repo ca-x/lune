@@ -83,6 +83,7 @@ impl Fixture {
             admin: Set(false),
             banned: Set(false),
             created: Set(0),
+            ..Default::default()
         }
         .insert(&db)
         .await

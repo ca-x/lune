@@ -12,7 +12,9 @@ use sea_orm::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Reply, User, create, hash_secret, now, revoke, validate_name, validate_secret};
+use super::{
+    Reply, User, create, hash_secret, login_name, now, revoke, validate_name, validate_secret,
+};
 use crate::{
     AppState, Error,
     storage::{
@@ -42,10 +44,12 @@ async fn users(State(s): State<AppState>, Extension(user): Extension<User>) -> R
     let permissions = config
         .pointer("/UserConfig/Users")
         .and_then(Value::as_array);
+    let tx = super::read_snapshot(&s.db).await?;
+    let nicknames: std::collections::HashMap<_, _> = super::profile::nicknames(&tx).await?;
     let users: Vec<_> = viewer::Entity::find()
         .filter(viewer::Column::Hash.ne(super::parental::CHILD_VIEWER))
         .order_by_asc(viewer::Column::Username)
-        .all(&s.db)
+        .all(&tx)
         .await?
         .into_iter()
         .map(|v| {
@@ -56,8 +60,8 @@ async fn users(State(s): State<AppState>, Extension(user): Extension<User>) -> R
             } else {
                 "user"
             };
-            let mut row =
-                json!({"username":v.username,"role":role,"banned":v.banned,"createdAt":v.created});
+            let mut row = json!({"username":v.username,"loginName":v.login_name(),
+                "nickname":nicknames.get(&v.username),"role":role,"banned":v.banned,"createdAt":v.created});
             let policy = permissions
                 .and_then(|list| list.iter().find(|p| p["username"] == v.username))
                 .unwrap_or(&Value::Null);
@@ -76,6 +80,7 @@ async fn users(State(s): State<AppState>, Extension(user): Extension<User>) -> R
             row
         })
         .collect();
+    tx.commit().await?;
     Ok(Json(
         json!({"users":users,"tags":config.pointer("/UserConfig/Tags").cloned().unwrap_or_else(||json!([]))}),
     ))
@@ -99,10 +104,12 @@ struct AccountSnapshot {
     created_at: i64,
     role: String,
     banned: bool,
+    login_name: Option<String>,
 }
 async fn manage(
     State(s): State<AppState>,
     Extension(operator): Extension<User>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<Action>,
 ) -> Reply {
     admin(&operator)?;
@@ -146,7 +153,23 @@ async fn manage(
         .then(|| s.plugins.service::<crate::magnet::MagnetPlayer>())
         .transpose()?;
     let tx = s.db.begin().await?;
-    storage::lock_viewer(&tx, &name).await?;
+    if action == "renameUser" {
+        let mut accounts = [operator.username.as_str(), name.as_str()];
+        accounts.sort_unstable();
+        for account in accounts {
+            storage::lock_viewer(&tx, account).await?;
+        }
+        super::lock_live_session(&tx, &operator.username, &headers).await?;
+        if !viewer::Entity::find_by_id(&operator.username)
+            .one(&tx)
+            .await?
+            .is_some_and(|v| !v.banned && (v.admin || owner))
+        {
+            return Err(Error::forbidden());
+        }
+    } else {
+        storage::lock_viewer(&tx, &name).await?;
+    }
     let target = viewer::Entity::find_by_id(&name).one(&tx).await?;
     if target
         .as_ref()
@@ -160,7 +183,13 @@ async fn manage(
     if let Some(expected) = body.expected_target
         && !target.as_ref().is_some_and(|v| {
             let role = if v.admin { "admin" } else { "user" };
-            v.created == expected.created_at && role == expected.role && v.banned == expected.banned
+            v.created == expected.created_at
+                && role == expected.role
+                && v.banned == expected.banned
+                && expected
+                    .login_name
+                    .as_deref()
+                    .is_none_or(|name| name == v.login_name())
         })
     {
         return Err(Error(StatusCode::CONFLICT, "Member account changed".into()));
@@ -170,7 +199,16 @@ async fn manage(
         if target.is_some() {
             return Err(Error::bad("用户名已存在"));
         }
-        create(&tx, &name, new_hash.ok_or_else(|| Error::bad("缺少密码"))?).await?;
+        storage::locked_config(&tx).await?;
+        create(&tx, &name, new_hash.ok_or_else(|| Error::bad("缺少密码"))?)
+            .await
+            .map_err(|err| {
+                if login_name::is_conflict(&err) {
+                    Error(StatusCode::CONFLICT, "该登录用户名已被使用".into())
+                } else {
+                    err.into()
+                }
+            })?;
         super::permissions::new_viewer(
             &tx,
             &name,
@@ -179,7 +217,15 @@ async fn manage(
         .await?;
     } else {
         let target = target.ok_or_else(|| Error::bad("用户不存在"))?;
-        if action == "deleteUser" {
+        if action == "renameUser" {
+            let new_name = body
+                .options
+                .get("newUsername")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::bad("请输入新的登录用户名"))?;
+            login_name::lock_namespace(&tx).await?;
+            login_name::rename(&tx, &target, new_name.trim(), login_name::RenameBy::Admin).await?;
+        } else if action == "deleteUser" {
             storage::remove_viewer(&tx, target).await?;
             super::permissions::delete_viewer(&tx, &name).await?;
         } else {

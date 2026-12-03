@@ -35,7 +35,7 @@ use std::{collections::BTreeSet, io::Read};
 use subtle::ConstantTimeEq;
 
 const MAGIC: &[u8; 8] = b"LUNEDAT1";
-const SNAPSHOT_VERSION: u8 = 3;
+const SNAPSHOT_VERSION: u8 = 4;
 pub(super) const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -326,6 +326,7 @@ async fn restore_checked(
         return Err(Error::bad("备份中的站长账号冲突"));
     }
     super::federation::validate_backup(&data.entries, &data.owner, owner)?;
+    super::login_name::validate_backup(&data.users, &data.owner, owner)?;
     let children =
         data.children
             .validate(&data.child_time_policies, &data.users, &data.owner, owner)?;
@@ -574,6 +575,8 @@ async fn legacy_snapshot(value: Value, owner: &str) -> Result<Snapshot, Error> {
             admin: info["role"] == "admin",
             banned: info["banned"].as_bool().unwrap_or(false),
             created: info["createdAt"].as_i64().unwrap_or_else(now),
+            login_name: None,
+            name_change: viewer::NameChange::Original,
         });
         for (key, kind) in [
             ("playRecords", "record"),
@@ -654,7 +657,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn encrypted_restore_changes_owner_name_revokes_sessions_and_rolls_back_errors() {
         let db = storage::connect("sqlite::memory:").await.expect("database");
-        super::super::create(&db, "owner", "environment-credential".into())
+        super::super::create_fixture(&db, "owner", "environment-credential".into())
             .await
             .expect("owner");
         let token = super::super::issue(&db, "owner").await.expect("session");
@@ -711,7 +714,7 @@ pub(super) mod tests {
                 .unwrap(),
             Some(json!(plugin))
         );
-        super::super::create(&db, "new-owner", "another-credential".into())
+        super::super::create_fixture(&db, "new-owner", "another-credential".into())
             .await
             .expect("new owner");
         let data = open("备份口令", &bytes).expect("decrypted snapshot");

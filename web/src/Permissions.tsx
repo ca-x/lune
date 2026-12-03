@@ -29,6 +29,7 @@ type Rules = {
 type Group = Rules & { name: string };
 type Member = Rules & {
   username: string;
+  loginName: string;
   role: string;
   banned: boolean;
   tags?: string[];
@@ -435,7 +436,7 @@ function AccountActions({
       )}
       {mode && (
         <IdentityDialog
-          title={`${mode === "reset" ? t("重置密码", "Reset password") : ban} · ${user.username}`}
+          title={`${mode === "reset" ? t("重置密码", "Reset password") : ban} · ${user.loginName}`}
           onDismiss={dismiss}
           busy={busy}
         >
@@ -1064,7 +1065,7 @@ function Panel({ me, sourcesOnly }: { me: Session; sourcesOnly: boolean }) {
               <option value="">{t("请选择", "Select…")}</option>
               {targets.map((u) => (
                 <option value={u.username} key={u.username}>
-                  {u.username}
+                  {u.loginName}
                   {u.role === "owner"
                     ? t("（站长）", " (Site owner)")
                     : u.role === "admin"

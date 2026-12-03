@@ -233,6 +233,7 @@ async fn directory_discloses_only_live_opt_in_rooms_and_public_fields() {
         admin: Set(false),
         banned: Set(false),
         created: Set(0),
+        ..Default::default()
     }
     .insert(&state.db)
     .await

@@ -13,13 +13,15 @@ use axum::{
 use openidconnect::{
     AccessTokenHash, AdditionalProviderMetadata, AuthType, AuthorizationCode, ClientId,
     ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpRequest,
-    HttpResponse, IssuerUrl, JsonWebKey, JwsSigningAlgorithm, Nonce, OAuth2TokenResponse,
-    PkceCodeChallenge, PkceCodeVerifier, ProviderMetadata, RedirectUrl, TokenResponse,
+    HttpResponse, IssuerUrl, JsonWebKey, JwsSigningAlgorithm, LocalizedClaim, Nonce,
+    OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, ProviderMetadata, RedirectUrl, Scope,
+    SubjectIdentifier, TokenResponse,
     core::{
         CoreAuthDisplay, CoreAuthenticationFlow, CoreClaimName, CoreClaimType, CoreClient,
-        CoreClientAuthMethod, CoreGrantType, CoreJsonWebKey, CoreJweContentEncryptionAlgorithm,
-        CoreJweKeyManagementAlgorithm, CoreJwsSigningAlgorithm, CoreResponseMode, CoreResponseType,
-        CoreSubjectIdentifierType, CoreTokenResponse,
+        CoreClientAuthMethod, CoreGrantType, CoreIdTokenClaims, CoreJsonWebKey,
+        CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm, CoreJwsSigningAlgorithm,
+        CoreResponseMode, CoreResponseType, CoreSubjectIdentifierType, CoreTokenResponse,
+        CoreUserInfoClaims,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -58,6 +60,10 @@ type Client = CoreClient<
     EndpointMaybeSet,
     EndpointMaybeSet,
 >;
+pub(super) struct ProviderClient {
+    client: Client,
+    profile_scope: bool,
+}
 pub(super) enum Purpose {
     Login,
     Bind(bindings::Target),
@@ -158,11 +164,11 @@ impl Discovery {
     }
 }
 
-pub(super) async fn discover(flows: &Flows, p: &Provider) -> Result<Client, Error> {
+pub(super) async fn discover(flows: &Flows, p: &Provider) -> Result<ProviderClient, Error> {
     discover_with_slot(flows, p, flows.discovery.slot(&p.issuer)?).await
 }
 
-pub(super) async fn probe_discovery(flows: &Flows, p: &Provider) -> Result<Client, Error> {
+pub(super) async fn probe_discovery(flows: &Flows, p: &Provider) -> Result<ProviderClient, Error> {
     // A deliberate diagnostic should observe the current IdP, even just after an outage.
     discover_with_slot(flows, p, Arc::default()).await
 }
@@ -171,7 +177,7 @@ async fn discover_with_slot(
     flows: &Flows,
     p: &Provider,
     slot: CachedMetadata,
-) -> Result<Client, Error> {
+) -> Result<ProviderClient, Error> {
     let site = flows.site()?;
     let metadata = slot
         .get_or_try_init(|| async {
@@ -241,7 +247,10 @@ async fn discover_with_slot(
     };
     let redirect =
         RedirectUrl::new(format!("{site}{}", p.callback_path())).map_err(|_| upstream())?;
-    Ok(CoreClient::from_provider_metadata(
+    let profile_scope = metadata
+        .scopes_supported()
+        .is_none_or(|scopes| scopes.iter().any(|scope| scope.as_str() == "profile"));
+    let client = CoreClient::from_provider_metadata(
         metadata
             .clone()
             .set_id_token_signing_alg_values_supported(signing_algs),
@@ -249,22 +258,27 @@ async fn discover_with_slot(
         secret,
     )
     .set_auth_type(auth)
-    .set_redirect_uri(redirect))
+    .set_redirect_uri(redirect);
+    Ok(ProviderClient {
+        client,
+        profile_scope,
+    })
 }
 
-fn authorize(client: &Client, p: &Provider, purpose: Purpose) -> (Url, CsrfToken, Grant) {
+fn authorize(provider: &ProviderClient, p: &Provider, purpose: Purpose) -> (Url, CsrfToken, Grant) {
     let (challenge, pkce) = PkceCodeChallenge::new_random_sha256();
-    let request = client
+    let request = provider
+        .client
         .authorize_url(
             CoreAuthenticationFlow::AuthorizationCode,
             CsrfToken::new_random,
             Nonce::new_random,
         )
         .set_pkce_challenge(challenge);
-    let request = if !matches!(purpose, Purpose::Login) {
-        request.add_prompt(openidconnect::core::CoreAuthPrompt::SelectAccount)
-    } else {
-        request
+    let request = match &purpose {
+        Purpose::Login if provider.profile_scope => request.add_scope(Scope::new("profile".into())),
+        Purpose::Login => request,
+        _ => request.add_prompt(openidconnect::core::CoreAuthPrompt::SelectAccount),
     };
     let (url, state, nonce) = request.url();
     (
@@ -331,7 +345,8 @@ async fn exchange(
     grant: Grant,
     p: &Provider,
     code: String,
-) -> Result<String, Error> {
+    purpose: &Purpose,
+) -> Result<(SubjectIdentifier, Option<identity::Profile>), Error> {
     let tokens = client
         .exchange_code(AuthorizationCode::new(code))
         .map_err(|_| upstream())?
@@ -339,14 +354,21 @@ async fn exchange(
         .request_async(http)
         .await
         .map_err(|_| Error::unauthorized())?;
-    subject(client, &tokens, &grant.nonce, p)
+    let claims = verified_claims(client, &tokens, &grant.nonce, p)?;
+    let profile = if matches!(purpose, Purpose::Login) {
+        Some(profile(http, client, &tokens, claims).await)
+    } else {
+        None
+    };
+    Ok((claims.subject().clone(), profile))
 }
-fn subject(
+
+fn verified_claims<'token>(
     client: &Client,
-    tokens: &CoreTokenResponse,
+    tokens: &'token CoreTokenResponse,
     nonce: &Nonce,
     p: &Provider,
-) -> Result<String, Error> {
+) -> Result<&'token CoreIdTokenClaims, Error> {
     let id_token = tokens.id_token().ok_or_else(Error::unauthorized)?;
     let verifier = client.id_token_verifier();
     let claims = id_token
@@ -380,7 +402,77 @@ fn subject(
     if sub.is_empty() || sub.len() > 255 || !sub.is_ascii() {
         return Err(Error::unauthorized());
     }
-    Ok(sub.to_owned())
+    Ok(claims)
+}
+
+fn localized<T>(values: &LocalizedClaim<T>) -> Option<&T> {
+    values
+        .get(None)
+        .or_else(|| values.iter().next().map(|(_, value)| value))
+}
+
+fn profile_names(
+    preferred_username: Option<&str>,
+    nickname: Option<&str>,
+    full_name: Option<&str>,
+) -> identity::Profile {
+    let login_name = preferred_username.filter(|name| crate::account::validate_name(name).is_ok());
+    let nickname = [nickname, full_name]
+        .into_iter()
+        .flatten()
+        .filter_map(|name| crate::account::profile::clean_name(name).ok())
+        .find(|name| !name.is_empty());
+    identity::Profile {
+        login_name: login_name.map(str::to_owned),
+        nickname: nickname.map(str::to_owned),
+    }
+}
+
+async fn profile(
+    http: &Transport,
+    client: &Client,
+    tokens: &CoreTokenResponse,
+    claims: &CoreIdTokenClaims,
+) -> identity::Profile {
+    let preferred_username = claims.preferred_username().map(|name| name.as_str());
+    let mut profile = profile_names(
+        preferred_username,
+        claims
+            .nickname()
+            .and_then(localized)
+            .map(|name| name.as_str()),
+        claims.name().and_then(localized).map(|name| name.as_str()),
+    );
+    let mut display_username = preferred_username.map(str::to_owned);
+    if (profile.login_name.is_none() || profile.nickname.is_none())
+        && client
+            .user_info_url()
+            .is_some_and(|url| https_url(url.as_str()).is_some())
+        && let Ok(request) = client.user_info(
+            tokens.access_token().clone(),
+            Some(claims.subject().clone()),
+        )
+    {
+        let result: Result<Result<CoreUserInfoClaims, _>, _> =
+            tokio::time::timeout(Duration::from_secs(3), request.request_async(http)).await;
+        if let Ok(Ok(info)) = result {
+            let preferred_username = info.preferred_username().map(|name| name.as_str());
+            let info = profile_names(
+                preferred_username,
+                info.nickname()
+                    .and_then(localized)
+                    .map(|name| name.as_str()),
+                info.name().and_then(localized).map(|name| name.as_str()),
+            );
+            display_username = display_username.or_else(|| preferred_username.map(str::to_owned));
+            profile.login_name = profile.login_name.or(info.login_name);
+            profile.nickname = profile.nickname.or(info.nickname);
+        }
+    }
+    if profile.login_name.is_none() && profile.nickname.is_none() {
+        profile.nickname = display_username;
+    }
+    profile
 }
 
 pub(super) async fn callback(
@@ -429,26 +521,32 @@ pub(super) async fn callback(
         } else {
             discover(&flows, &p).await?
         };
-        let sub = {
+        let (sub, profile) = {
             let _permit = flows.network.try_acquire().map_err(|_| upstream())?;
-            exchange(&flows.http, &client, grant, &p, code).await?
+            exchange(&flows.http, &client.client, grant, &p, code, &purpose).await?
         };
         if probing {
             return Ok(super::diagnostics::result(true));
         }
         if let Purpose::Bind(target) = purpose {
-            bindings::complete(&state, &headers, &p, &sub, target).await?;
+            bindings::complete(&state, &headers, &p, sub.as_str(), target).await?;
             return Ok(Redirect::to(&format!("{}&oidc=linked", bindings::SETTINGS)).into_response());
         }
-        let mut session = identity::sign_in(&state, ["oidc", &p.issuer, &sub], |cfg| {
-            if !providers(cfg).contains(&p) {
-                return Err(Error::forbidden());
-            }
-            Ok(registration(cfg, p.enable_registration))
-        })
-        .await?;
-        let mut response = Redirect::to("/").into_response();
-        if let Some(cookie) = session.headers_mut().remove(header::SET_COOKIE) {
+        let mut session =
+            identity::sign_in(&state, ["oidc", &p.issuer, sub.as_str()], profile, |cfg| {
+                if !providers(cfg).contains(&p) {
+                    return Err(Error::forbidden());
+                }
+                Ok(registration(cfg, p.enable_registration))
+            })
+            .await?;
+        let destination = if session.name_conflict {
+            "/play-stats?section=account&account=username"
+        } else {
+            "/"
+        };
+        let mut response = Redirect::to(destination).into_response();
+        if let Some(cookie) = session.response.headers_mut().remove(header::SET_COOKIE) {
             response.headers_mut().insert(header::SET_COOKIE, cookie);
         }
         Ok(response)

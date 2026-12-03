@@ -1,6 +1,8 @@
 /* Active panel shares the alignment and section hierarchy of the settings tab list. */
-.account-panel {
+.settings-tabs > .account-panel {
+  inline-size: 100%;
   max-inline-size: 40rem;
+  padding: 0;
 }
 .account-panel > .track-panel {
   margin: 0;
@@ -45,6 +47,26 @@
 }
 .account-fields p:empty {
   margin: 0;
+}
+.account-fields .username-notice {
+  background: var(--panel);
+  border-inline-start: 2px solid var(--accent);
+  color: var(--text);
+  padding: 0.7rem 0.9rem;
+  max-inline-size: 30rem;
+}
+.username-current strong {
+  color: var(--text);
+  margin-inline-start: 0.35rem;
+  overflow-wrap: anywhere;
+}
+.username-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.username-suggestions button {
+  min-block-size: 44px;
 }
 .oidc-account-row,
 .oidc-account-actions {

@@ -7,6 +7,7 @@ use axum::{
 use tower::ServiceExt;
 
 const PHRASE: &str = "snapshot fixture";
+const FIXTURE_PASSWORD: &str = "test-fixture";
 const EMBY_FIXTURE_KEY: &str = "emby-fixture-token";
 
 async fn call(
@@ -71,9 +72,9 @@ async fn contract(uri: &str) {
         rooms: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
-    let hash = hash_secret("test-fixture".into()).await.unwrap();
+    let hash = hash_secret(FIXTURE_PASSWORD.into()).await.unwrap();
     for name in ["owner", "staff", "alice", "bob"] {
-        create(&state.db, name, hash.clone()).await.unwrap();
+        create_fixture(&state.db, name, hash.clone()).await.unwrap();
     }
     viewer::Entity::update_many()
         .col_expr(viewer::Column::Admin, sea_orm::sea_query::Expr::value(true))
@@ -302,6 +303,153 @@ async fn contract(uri: &str) {
         get(&app, "/api/emby/sources", &fresh_cookie).await,
         allowed_emby
     );
+    name_changes(
+        &app,
+        [
+            &cookie("owner").await,
+            &cookie("staff").await,
+            &fresh_cookie,
+            &cookie("bob").await,
+        ],
+    )
+    .await;
+}
+
+async fn name_changes(app: &Router, [owner, staff, alice, bob]: [&str; 4]) {
+    use axum::http::StatusCode as S;
+    const PROFILE: &str = "/api/user/profile";
+    const RENAME: &str = "/api/user/profile/username";
+    const MEMBERS: &str = "/api/admin/user";
+    const LOGIN: &str = "/api/login";
+    let rename = |cookie: &str, name: &str| {
+        app.clone().oneshot(
+            Request::put(RENAME)
+                .header("Cookie", cookie)
+                .header("Content-Type", "application/json")
+                .body(Body::from(json!({"username":name}).to_string()))
+                .unwrap(),
+        )
+    };
+    assert_eq!(rename(alice, "alice").await.unwrap().status(), S::OK);
+    assert_eq!(rename(alice, "owner").await.unwrap().status(), S::CONFLICT);
+    assert_eq!(
+        rename(owner, "other_owner").await.unwrap().status(),
+        S::FORBIDDEN
+    );
+    assert_eq!(get(app, PROFILE, alice).await["canRename"], true);
+
+    let (a, b) = tokio::join!(rename(alice, "teal_pear"), rename(bob, "teal_pear"));
+    let (winner, loser, winning_key) = match (a.unwrap().status(), b.unwrap().status()) {
+        (S::OK, S::CONFLICT) => (alice, bob, "alice"),
+        (S::CONFLICT, S::OK) => (bob, alice, "bob"),
+        pair => panic!("one name assignment must commit: {pair:?}"),
+    };
+    assert_eq!(get(app, PROFILE, winner).await["canRename"], false);
+    assert_eq!(get(app, PROFILE, loser).await["canRename"], true);
+    assert_eq!(rename(winner, "teal_pear").await.unwrap().status(), S::OK);
+    assert_eq!(
+        rename(winner, "berry_azure").await.unwrap().status(),
+        S::CONFLICT
+    );
+
+    let (a, b) = tokio::join!(rename(loser, "blue_plum"), rename(loser, "jade_mango"));
+    assert!(matches!(
+        (a.unwrap().status(), b.unwrap().status()),
+        (S::OK, S::CONFLICT) | (S::CONFLICT, S::OK)
+    ));
+    assert_eq!(get(app, PROFILE, loser).await["canRename"], false);
+    let login = |name: &str| json!({"username":name,"password":FIXTURE_PASSWORD});
+    call(
+        app,
+        Method::POST,
+        LOGIN,
+        "",
+        login(winning_key),
+        S::UNAUTHORIZED,
+    )
+    .await;
+    call(app, Method::POST, LOGIN, "", login("teal_pear"), S::OK).await;
+    let members = get(app, MEMBERS, owner).await;
+    let original = members["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["username"] == winning_key)
+        .unwrap();
+    let edit = |key: &str, name: &str| json!({"action":"renameUser","targetUsername":key,"newUsername":name});
+    call(
+        app,
+        Method::POST,
+        MEMBERS,
+        loser,
+        edit(winning_key, "red_fig"),
+        S::FORBIDDEN,
+    )
+    .await;
+    call(
+        app,
+        Method::POST,
+        MEMBERS,
+        staff,
+        edit("owner", "red_fig"),
+        S::BAD_REQUEST,
+    )
+    .await;
+    call(
+        app,
+        Method::POST,
+        MEMBERS,
+        staff,
+        edit(winning_key, "red_fig"),
+        S::OK,
+    )
+    .await;
+    let mut stale = edit(winning_key, "amber_apple");
+    stale["expectedTarget"] = original.clone();
+    call(app, Method::POST, MEMBERS, owner, stale, S::CONFLICT).await;
+    call(
+        app,
+        Method::POST,
+        MEMBERS,
+        owner,
+        edit(winning_key, "amber_apple"),
+        S::OK,
+    )
+    .await;
+    call(
+        app,
+        Method::POST,
+        MEMBERS,
+        owner,
+        edit(winning_key, "ivory_lemon"),
+        S::OK,
+    )
+    .await;
+    call(
+        app,
+        Method::POST,
+        LOGIN,
+        "",
+        login("teal_pear"),
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let session = call(app, Method::POST, LOGIN, "", login("ivory_lemon"), S::OK).await;
+    let cookie = session.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let profile = get(app, PROFILE, cookie).await;
+    assert_eq!(profile["username"], winning_key);
+    assert_eq!(profile["canRename"], false);
+    assert_eq!(get(app, PROFILE, winner).await["loginName"], "ivory_lemon");
+    assert_eq!(
+        get(app, "/api/favorites", alice).await["home+1"]["save_time"],
+        202
+    );
+    call(app, Method::POST, "/api/register", "", json!({"username":"ivory_lemon","password":"{{SECRET_f5l9jbnl}}","confirmPassword":"{{SECRET_f5l9jbnl}}"}), S::BAD_REQUEST).await;
 }
 
 async fn playback_rules(app: &Router, owner: &str, staff: &str, alice: &str, bob: &str) -> Value {

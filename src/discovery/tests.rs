@@ -263,6 +263,7 @@ async fn configured_services_call_only_the_configured_operations() {
         admin: Set(false),
         banned: Set(false),
         created: Set(0),
+        ..Default::default()
     }
     .insert(&state.db)
     .await

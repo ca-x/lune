@@ -64,11 +64,23 @@ pub(super) async fn bind(
     }
 }
 
+#[derive(Default)]
+pub(super) struct Profile {
+    pub login_name: Option<String>,
+    pub nickname: Option<String>,
+}
+
+pub(super) struct SignIn {
+    pub response: Response,
+    pub name_conflict: bool,
+}
+
 pub(super) async fn sign_in(
     state: &AppState,
     identity: [&str; 3],
+    profile: Option<Profile>,
     registration: impl Fn(&Value) -> Result<bool, Error>,
-) -> Result<Response, Error> {
+) -> Result<SignIn, Error> {
     let binding = json!(identity);
     let key = identifier(&binding);
     // Hash a generated secret outside the write transaction. Re-resolve after locking, as a
@@ -112,22 +124,48 @@ pub(super) async fn sign_in(
         }
         let admin = identity[0] == "oidc"
             && super::bootstrap::claim(&tx, &state.owner, identity[1]).await?;
+        account::login_name::lock_namespace(&tx).await?;
+        if account::login_name::unavailable(&tx, name, None).await? {
+            return Err(Error::forbidden());
+        }
         viewer::ActiveModel {
             username: Set(name.into()),
             hash: Set(hash.ok_or_else(Error::forbidden)?),
             admin: Set(admin),
             banned: Set(false),
             created: Set(account::now()),
+            ..Default::default()
         }
         .insert(&tx)
         .await?;
         storage::put(&tx, name, KIND, "subject", binding).await?;
         account::permissions::new_viewer(&tx, name, None).await?;
     }
+    let mut name_conflict = false;
+    // A linked identity authenticates an existing local account. Import initial profile fields
+    // only for an account originally created by this identity.
+    if let Some(profile) = profile
+        && name == key
+        && storage::item(&tx, name, KIND, "subject").await?.is_some()
+    {
+        if let Some(login_name) = profile.login_name {
+            let row = viewer::Entity::find_by_id(name)
+                .one(&tx)
+                .await?
+                .ok_or_else(Error::forbidden)?;
+            name_conflict = account::login_name::seed_from_provider(&tx, &row, &login_name).await?;
+        }
+        if let Some(nickname) = profile.nickname {
+            account::profile::seed_provider_nickname(&tx, name, &nickname).await?;
+        }
+    }
     let token = account::issue_session(&tx, name, "f.").await?;
     account::stats::note_login(&tx, name, account::now()).await?;
     tx.commit().await?;
-    account::with_cookie(json!({"ok":true}), &token, account::SESSION_SECONDS)
+    Ok(SignIn {
+        response: account::with_cookie(json!({"ok":true}), &token, account::SESSION_SECONDS)?,
+        name_conflict,
+    })
 }
 
 pub(in crate::account) fn validate_backup(

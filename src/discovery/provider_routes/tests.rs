@@ -86,6 +86,7 @@ async fn account_switches_keep_official_data_and_restore_each_configured_route()
             admin: Set(false),
             banned: Set(false),
             created: Set(0),
+            ..Default::default()
         }
         .insert(&db)
         .await
@@ -489,6 +490,7 @@ async fn douban_listing_revalidates_with_the_upstream_and_checks_live_access() {
         admin: Set(false),
         banned: Set(false),
         created: Set(0),
+        ..Default::default()
     }
     .insert(&db)
     .await

@@ -158,6 +158,7 @@ pub(super) async fn verify(
     identity::sign_in(
         &state,
         ["telegram", tg.bot_id(), &grant.user_id.to_string()],
+        None,
         |cfg| {
             let current = Telegram::parse(cfg)
                 .filter(|t| t.config_hash() == grant.config_hash)
@@ -166,4 +167,5 @@ pub(super) async fn verify(
         },
     )
     .await
+    .map(|auth| auth.response)
 }

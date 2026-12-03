@@ -362,6 +362,7 @@ async fn sign_in(state: &AppState, username: &str) -> String {
         admin: Set(false),
         banned: Set(false),
         created: Set(0),
+        ..Default::default()
     }
     .insert(&state.db)
     .await

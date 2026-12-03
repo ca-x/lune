@@ -1,8 +1,11 @@
 //! Private profile fields use separate library keys so concurrent edits to different fields compose.
-use super::{Reply, User, credentials};
+use super::{Reply, User, credentials, login_name};
 use crate::{
     AppState, Error,
-    storage::{self, entities::entry},
+    storage::{
+        self,
+        entities::{entry, viewer},
+    },
 };
 use axum::{
     Extension, Json, Router,
@@ -13,13 +16,16 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits};
-use sea_orm::TransactionTrait;
+use sea_orm::{
+    ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect, TransactionTrait,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::io::Cursor;
+use std::{collections::HashMap, io::Cursor};
 use tokio::sync::Semaphore;
 
 const KIND: &str = "profile";
+const PROVIDER_NAME_CONFLICT: &str = "provider_name_conflict";
 const FILE_LIMIT: usize = 1024 * 1024;
 const INPUT_SIDE: u32 = 1024;
 const OUTPUT_SIDE: u32 = 160;
@@ -30,6 +36,7 @@ static IMAGE_WORKERS: Semaphore = Semaphore::const_new(2);
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/user/profile", get(read).patch(nickname))
+        .route("/api/user/profile/username", put(login_name::change))
         .route(
             "/api/user/profile/avatar",
             put(upload)
@@ -53,16 +60,91 @@ async fn read(
     headers: HeaderMap,
 ) -> Reply {
     let tx = super::read_snapshot(&s.db).await?;
+    let viewer = viewer::Entity::find_by_id(&user.username)
+        .one(&tx)
+        .await?
+        .ok_or_else(Error::unauthorized)?;
     let profile = storage::items(&tx, &user.username, KIND).await?;
     let setup = credentials::can_initialize(&tx, &user, &headers).await?;
     let reconnect = !setup
         && user.role != "owner"
         && user.username.starts_with("ext-")
         && credentials::unconfirmed_provider(&tx, &user.username).await?;
+    let can_rename = !matches!(user.role, "owner" | "child")
+        && viewer.name_change != viewer::NameChange::SelfService;
+    let provider_name_conflict = can_rename
+        && viewer.login_name.is_none()
+        && profile.get(PROVIDER_NAME_CONFLICT) == Some(&Value::Bool(true));
+    let suggestions = if provider_name_conflict {
+        login_name::suggestions(&tx).await?
+    } else {
+        Vec::new()
+    };
     tx.commit().await?;
-    Ok(Json(
-        json!({"username": user.username, "accountKey": super::digest(&user.username), "nickname":profile.get("nickname"), "avatar":profile.get("avatar"), "canSetPassword":setup, "reconnectProvider":reconnect}),
-    ))
+    Ok(Json(json!({
+        "username": user.username,
+        "loginName": viewer.login_name(),
+            "canRename": can_rename,
+        "providerNameConflict": provider_name_conflict,
+        "usernameSuggestions": suggestions,
+        "accountKey": super::digest(&user.username),
+        "nickname": profile.get("nickname").and_then(Value::as_str).filter(|name| !name.is_empty()),
+        "avatar": profile.get("avatar"),
+        "canSetPassword": setup,
+        "reconnectProvider": reconnect,
+    })))
+}
+
+pub(super) async fn flag_provider_name_conflict(
+    tx: &DatabaseTransaction,
+    account: &str,
+) -> Result<bool, sea_orm::DbErr> {
+    if storage::item(tx, account, KIND, PROVIDER_NAME_CONFLICT)
+        .await?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    storage::put(tx, account, KIND, PROVIDER_NAME_CONFLICT, json!(true)).await?;
+    Ok(true)
+}
+
+pub(super) async fn seed_provider_nickname(
+    tx: &DatabaseTransaction,
+    account: &str,
+    candidate: &str,
+) -> Result<(), sea_orm::DbErr> {
+    if let Ok(name) = clean_name(candidate)
+        && !name.is_empty()
+        && storage::item(tx, account, KIND, "nickname")
+            .await?
+            .is_none()
+    {
+        storage::put(tx, account, KIND, "nickname", json!(name)).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn nicknames(
+    tx: &DatabaseTransaction,
+) -> Result<HashMap<String, String>, sea_orm::DbErr> {
+    Ok(entry::Entity::find()
+        .select_only()
+        .column(entry::Column::Username)
+        .column(entry::Column::Value)
+        .filter(entry::Column::Kind.eq(KIND))
+        .filter(entry::Column::Key.eq("nickname"))
+        .into_tuple::<(String, Value)>()
+        .all(tx)
+        .await?
+        .into_iter()
+        .filter_map(|(user, value)| {
+            value
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .map(|name| (user, name.to_owned()))
+        })
+        .collect())
 }
 
 async fn save(
@@ -90,7 +172,7 @@ async fn save(
 struct Edit {
     nickname: String,
 }
-fn clean_name(name: &str) -> Result<&str, Error> {
+pub(super) fn clean_name(name: &str) -> Result<&str, Error> {
     let name = name.trim();
     if name.chars().count() > 40
         || name.chars().any(|c| {
@@ -108,14 +190,8 @@ async fn nickname(
     Json(edit): Json<Edit>,
 ) -> Reply {
     let name = clean_name(&edit.nickname)?;
-    save(
-        s,
-        user,
-        headers,
-        "nickname",
-        (!name.is_empty()).then(|| json!(name)),
-    )
-    .await
+    // An empty value records the user's choice to display their login name.
+    save(s, user, headers, "nickname", Some(json!(name))).await
 }
 async fn remove_avatar(
     State(s): State<AppState>,
@@ -183,6 +259,9 @@ async fn upload(
 /// Restores run this before acquiring database locks. Apply the same pixel-only storage contract.
 pub(super) fn normalize_backup(entries: &mut [entry::Model]) -> Result<(), Error> {
     for item in entries.iter_mut().filter(|item| item.kind == KIND) {
+        if item.key == PROVIDER_NAME_CONFLICT && item.value == true {
+            continue;
+        }
         let input = item
             .value
             .as_str()

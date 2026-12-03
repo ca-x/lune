@@ -119,7 +119,7 @@ fn settings_fail_closed_without_falling_back_to_another_provider() {
 async fn binding_survives_login_and_refuses_collisions_bans_and_owner() {
     let mut state = state(&json!({"SiteConfig":{"DefaultUserTags":["members"]}})).await;
     let id = ["oidc", ISSUER, "owner"];
-    account::create(&state.db, "owner", "existing hash".into())
+    account::create_fixture(&state.db, "owner", "existing hash".into())
         .await
         .unwrap();
     storage::put(
@@ -131,13 +131,20 @@ async fn binding_survives_login_and_refuses_collisions_bans_and_owner() {
     )
     .await
     .unwrap();
-    assert!(identity::sign_in(&state, id, |_| Ok(false)).await.is_err());
+    assert!(
+        identity::sign_in(&state, id, None, |_| Ok(false))
+            .await
+            .is_err()
+    );
     let (first, second) = tokio::join!(
-        identity::sign_in(&state, id, |_| Ok(true)),
-        identity::sign_in(&state, id, |_| Ok(true))
+        identity::sign_in(&state, id, None, |_| Ok(true)),
+        identity::sign_in(&state, id, None, |_| Ok(true))
     );
     assert!(first.is_ok() && second.is_ok());
-    let response = identity::sign_in(&state, id, |_| Ok(false)).await.unwrap();
+    let response = identity::sign_in(&state, id, None, |_| Ok(false))
+        .await
+        .unwrap()
+        .response;
     let mut headers = HeaderMap::new();
     headers.insert(header::COOKIE, cookie(&response).parse().unwrap());
     let user = account::authenticate(&state, &headers).await.unwrap();
@@ -162,12 +169,20 @@ async fn binding_survives_login_and_refuses_collisions_bans_and_owner() {
     let mut banned: viewer::ActiveModel = view.into();
     banned.banned = Set(true);
     banned.update(&state.db).await.unwrap();
-    assert!(identity::sign_in(&state, id, |_| Ok(true)).await.is_err());
-    let other = identity::sign_in(&state, ["oidc", "https://second.example", "owner"], |_| {
-        Ok(true)
-    })
+    assert!(
+        identity::sign_in(&state, id, None, |_| Ok(true))
+            .await
+            .is_err()
+    );
+    let other = identity::sign_in(
+        &state,
+        ["oidc", "https://second.example", "owner"],
+        None,
+        |_| Ok(true),
+    )
     .await
-    .unwrap();
+    .unwrap()
+    .response;
     headers.insert(header::COOKIE, cookie(&other).parse().unwrap());
     assert_ne!(
         account::authenticate(&state, &headers)
@@ -177,7 +192,11 @@ async fn binding_survives_login_and_refuses_collisions_bans_and_owner() {
         user.username
     );
     state.owner = user.username.clone();
-    assert!(identity::sign_in(&state, id, |_| Ok(true)).await.is_err());
+    assert!(
+        identity::sign_in(&state, id, None, |_| Ok(true))
+            .await
+            .is_err()
+    );
     state.owner = "owner".into();
     let existing = viewer::Entity::find_by_id(&user.username)
         .one(&state.db)
@@ -185,10 +204,14 @@ async fn binding_survives_login_and_refuses_collisions_bans_and_owner() {
         .unwrap()
         .unwrap();
     storage::remove_viewer(&state.db, existing).await.unwrap();
-    account::create(&state.db, &user.username, "local hash".into())
+    account::create_fixture(&state.db, &user.username, "local hash".into())
         .await
         .unwrap();
-    assert!(identity::sign_in(&state, id, |_| Ok(true)).await.is_err());
+    assert!(
+        identity::sign_in(&state, id, None, |_| Ok(true))
+            .await
+            .is_err()
+    );
     assert_eq!(
         viewer::Entity::find_by_id(&user.username)
             .one(&state.db)
@@ -228,11 +251,22 @@ fn signing_key() -> CoreEdDsaPrivateSigningKey {
 // The browser and fixture provider communicate only through public routes and normal HTTP messages.
 // Sign each response with the key whose public half was served from the discovered JWKS endpoint.
 fn provider_transport(authorization: Arc<Mutex<HashMap<String, String>>>) -> oidc::Transport {
+    provider_with_scopes(authorization, &["openid", "profile"])
+}
+
+fn provider_with_scopes(
+    authorization: Arc<Mutex<HashMap<String, String>>>,
+    scopes: &'static [&'static str],
+) -> oidc::Transport {
     let key = signing_key();
     oidc::Transport(Box::new(move |req| {
         let response = match req.uri().path() {
             "/tenant/.well-known/openid-configuration" => {
-                json!({"issuer":ISSUER,"authorization_endpoint":"https://id.example/authorize","jwks_uri":"https://id.example/keys","token_endpoint":"https://id.example/token","response_types_supported":["code"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["EdDSA"],"token_endpoint_auth_methods_supported":["client_secret_basic"]})
+                let mut metadata = json!({"issuer":ISSUER,"authorization_endpoint":"https://id.example/authorize","jwks_uri":"https://id.example/keys","token_endpoint":"https://id.example/token","response_types_supported":["code"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["EdDSA"],"token_endpoint_auth_methods_supported":["client_secret_basic"],"scopes_supported":scopes});
+                if scopes.contains(&"profile") {
+                    metadata["userinfo_endpoint"] = "https://id.example/userinfo".into();
+                }
+                metadata
             }
             "/keys" => json!({"keys":[key.as_verification_key()]}),
             "/token" => {
@@ -248,8 +282,12 @@ fn provider_transport(authorization: Arc<Mutex<HashMap<String, String>>>) -> oid
                     params["code_challenge"]
                 );
                 let now = chrono::Utc::now().timestamp();
-                let mut claims = json!({"iss":ISSUER,"sub":"owner","preferred_username":"owner","aud":"lune","exp":now+300,"iat":now,"nonce":params["nonce"]});
                 let code = form["code"].as_str();
+                let mut claims = json!({"iss":ISSUER,"sub":"owner","preferred_username":"owner","aud":"lune","exp":now+300,"iat":now,"nonce":params["nonce"]});
+                if code.starts_with("profile-") {
+                    claims["sub"] = code.into();
+                    claims.as_object_mut().unwrap().remove("preferred_username");
+                }
                 match code {
                     "wrong-nonce" => claims["nonce"] = "other".into(),
                     "wrong-aud" => claims["aud"] = "other".into(),
@@ -261,6 +299,9 @@ fn provider_transport(authorization: Arc<Mutex<HashMap<String, String>>>) -> oid
                         claims["at_hash"] = URL_SAFE_NO_PAD
                             .encode(&sha2::Sha512::digest(b"fixture-access")[..32])
                             .into()
+                    }
+                    "profile-mismatch" | "profile-offline" => {
+                        claims["nickname"] = "Signed profile".into();
                     }
                     _ => {}
                 }
@@ -275,13 +316,36 @@ fn provider_transport(authorization: Arc<Mutex<HashMap<String, String>>>) -> oid
                 if code == "wrong-signature" {
                     signature[0] ^= 1;
                 }
-                let mut tokens = json!({"access_token":"fixture-access","token_type":"Bearer"});
+                let token = if code.starts_with("profile-") {
+                    code
+                } else {
+                    "fixture-access"
+                };
+                let mut tokens = json!({"access_token":token,"token_type":"Bearer"});
                 if code != "missing-id-token" {
                     tokens["id_token"] =
                         format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature)).into();
                 }
                 tokens
             }
+            "/userinfo" => match req.headers()[header::AUTHORIZATION].to_str().unwrap() {
+                "Bearer profile-match" => {
+                    json!({"sub":"profile-match","preferred_username":"stellar","nickname":"Stella"})
+                }
+                "Bearer profile-conflict" => {
+                    json!({"sub":"profile-conflict","preferred_username":"czyt","name":"Separate viewer"})
+                }
+                "Bearer profile-mismatch" => {
+                    json!({"sub":"different-subject","preferred_username":"mismatch","nickname":"Wrong viewer"})
+                }
+                "Bearer profile-offline" | "Bearer fixture-access" => {
+                    return Box::pin(std::future::ready(Ok(axum::http::Response::builder()
+                        .status(StatusCode::SERVICE_UNAVAILABLE)
+                        .body(Vec::new())
+                        .unwrap())));
+                }
+                token => panic!("unexpected UserInfo fixture token {token}"),
+            },
             path => panic!("unexpected endpoint {path}"),
         };
         Box::pin(std::future::ready(Ok(axum::http::Response::builder()
@@ -330,7 +394,7 @@ async fn oidc_routes_use_discovery_pkce_browser_binding_and_verified_id_tokens()
             params["redirect_uri"],
             format!("{SITE}/api/auth/oidc/callback/work")
         );
-        assert_eq!(params["scope"], "openid");
+        assert_eq!(params["scope"], "openid profile");
         assert_eq!(params["response_type"], "code");
         assert_eq!(params["code_challenge_method"], "S256");
         let callback = format!(
@@ -367,6 +431,124 @@ async fn oidc_routes_use_discovery_pkce_browser_binding_and_verified_id_tokens()
         );
     }
     assert_eq!(session::Entity::find().count(&state.db).await.unwrap(), 1);
+}
+
+async fn complete_profile_login(
+    app: &Router,
+    auth: &Mutex<HashMap<String, String>>,
+    code: &str,
+    scope: &str,
+) -> Response {
+    let start = call(app, "/api/auth/oidc/login?provider=work", &[], None).await;
+    let params: HashMap<_, _> = Url::parse(location(&start))
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
+    assert_eq!(params["scope"], scope);
+    let path = format!(
+        "/api/auth/oidc/callback/work?code={code}&state={}",
+        params["state"]
+    );
+    *auth.lock().unwrap() = params;
+    call(app, &path, &[("cookie", cookie(&start))], None).await
+}
+
+#[tokio::test]
+async fn oidc_profile_claims_supplement_login_and_owner_name_conflicts_remain_separate() {
+    let mut state = state(
+        &json!({"OIDCProviders":[{"id":"work","issuer":ISSUER,"clientId":"lune",
+        "clientSecret":"fixture-only","enabled":true,"enableRegistration":true}]}),
+    )
+    .await;
+    state.owner = "czyt".into();
+    let owner_secret = random();
+    let hash = account::hash_secret(owner_secret.clone()).await.unwrap();
+    account::create_fixture(&state.db, "czyt", hash)
+        .await
+        .unwrap();
+    let auth = Arc::new(Mutex::new(HashMap::new()));
+    let oidc =
+        router(Some(SITE.into()), provider_transport(auth.clone())).with_state(state.clone());
+    let app = crate::app(state.clone());
+    for (code, alias, nickname, conflict) in [
+        ("profile-match", Some("stellar"), "Stella", false),
+        ("profile-conflict", None, "Separate viewer", true),
+        ("profile-mismatch", None, "Signed profile", false),
+        ("profile-offline", None, "Signed profile", false),
+    ] {
+        let response = complete_profile_login(&oidc, &auth, code, "openid profile").await;
+        assert_eq!(
+            location(&response),
+            if conflict {
+                "/play-stats?section=account&account=username"
+            } else {
+                "/"
+            }
+        );
+        let user_cookie = cookie(&response);
+        let session =
+            json_body(call(&app, "/api/session", &[("cookie", user_cookie)], None).await).await;
+        let id = identity::identifier(&json!(["oidc", ISSUER, code]));
+        assert_eq!(session["username"], id);
+        assert_eq!(session["role"], "user");
+        let profile =
+            json_body(call(&app, "/api/user/profile", &[("cookie", user_cookie)], None).await)
+                .await;
+        assert_eq!(profile["loginName"], alias.unwrap_or(&id));
+        assert_eq!(profile["nickname"], nickname);
+        assert_eq!(profile["providerNameConflict"], conflict);
+        assert_eq!(profile["canRename"], true);
+        let suggestions = profile["usernameSuggestions"].as_array().unwrap();
+        assert_eq!(suggestions.len(), if conflict { 3 } else { 0 });
+        for suggestion in suggestions {
+            let suggestion = suggestion.as_str().unwrap();
+            assert!(
+                suggestion
+                    .split('_')
+                    .all(|part| part.bytes().all(|b| b.is_ascii_lowercase()))
+            );
+            assert!(
+                account::login_name::lookup(&state.db, suggestion)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+    let owner = call(
+        &app,
+        "/api/login",
+        &[],
+        Some(json!({"username":"czyt","password":owner_secret})),
+    )
+    .await;
+    let session =
+        json_body(call(&app, "/api/session", &[("cookie", cookie(&owner))], None).await).await;
+    assert_eq!(
+        session,
+        json!({"username":"czyt","admin":true,"role":"owner"})
+    );
+    let repeat = complete_profile_login(&oidc, &auth, "profile-conflict", "openid profile").await;
+    assert_eq!(location(&repeat), "/");
+
+    let minimal = router(
+        Some(SITE.into()),
+        provider_with_scopes(auth.clone(), &["openid"]),
+    )
+    .with_state(state.clone());
+    let response = complete_profile_login(&minimal, &auth, "ok", "openid").await;
+    let minimal_profile = json_body(
+        call(
+            &app,
+            "/api/user/profile",
+            &[("cookie", cookie(&response))],
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(minimal_profile["loginName"], "owner");
 }
 
 #[tokio::test]
@@ -556,7 +738,10 @@ fn expired_state_cannot_be_consumed() {
 async fn provider_session_can_set_a_local_secret_once_and_keep_its_binding() {
     let state = state(&json!({})).await;
     let id = ["oidc", ISSUER, "profile-fixture"];
-    let first = identity::sign_in(&state, id, |_| Ok(true)).await.unwrap();
+    let first = identity::sign_in(&state, id, None, |_| Ok(true))
+        .await
+        .unwrap()
+        .response;
     let app = crate::app(state.clone());
     let auth = [("cookie", cookie(&first))];
     let path = "/api/user/profile";
@@ -603,7 +788,10 @@ async fn provider_session_can_set_a_local_secret_once_and_keep_its_binding() {
     )
     .await;
     assert_eq!(login.status(), StatusCode::OK);
-    let again = identity::sign_in(&state, id, |_| Ok(false)).await.unwrap();
+    let again = identity::sign_in(&state, id, None, |_| Ok(false))
+        .await
+        .unwrap()
+        .response;
     let fresh = [("cookie", cookie(&again))];
     let profile = json_body(call(&app, path, &fresh, None).await).await;
     assert_eq!(profile["canSetPassword"], false);
@@ -642,13 +830,13 @@ async fn fresh_default_owner_bootstrap_is_single_use_and_never_reopens_on_upgrad
     account::initialize(&fresh, &recovery).await.unwrap();
     account::initialize(&fresh, &recovery).await.unwrap();
     let (a, b) = tokio::join!(
-        identity::sign_in(&fresh, ["oidc", ISSUER, "alpha"], |_| Ok(true)),
-        identity::sign_in(&fresh, ["oidc", ISSUER, "beta"], |_| Ok(true))
+        identity::sign_in(&fresh, ["oidc", ISSUER, "alpha"], None, |_| Ok(true)),
+        identity::sign_in(&fresh, ["oidc", ISSUER, "beta"], None, |_| Ok(true))
     );
     let mut roles = Vec::new();
     for response in [a.unwrap(), b.unwrap()] {
         let mut h = HeaderMap::new();
-        h.insert(header::COOKIE, cookie(&response).parse().unwrap());
+        h.insert(header::COOKIE, cookie(&response.response).parse().unwrap());
         let u = account::authenticate(&fresh, &h).await.unwrap();
         assert_ne!(u.username, "admin");
         roles.push(u.role);
@@ -657,7 +845,7 @@ async fn fresh_default_owner_bootstrap_is_single_use_and_never_reopens_on_upgrad
     assert_eq!(roles, ["admin", "user"]);
     let mut upgraded = state(&cfg).await;
     upgraded.owner = "admin".into();
-    account::create(
+    account::create_fixture(
         &upgraded.db,
         "admin",
         account::hash_secret(recovery.clone()).await.unwrap(),
@@ -665,9 +853,10 @@ async fn fresh_default_owner_bootstrap_is_single_use_and_never_reopens_on_upgrad
     .await
     .unwrap();
     account::initialize(&upgraded, &recovery).await.unwrap();
-    let r = identity::sign_in(&upgraded, ["oidc", ISSUER, "admin"], |_| Ok(true))
+    let r = identity::sign_in(&upgraded, ["oidc", ISSUER, "admin"], None, |_| Ok(true))
         .await
-        .unwrap();
+        .unwrap()
+        .response;
     let mut h = HeaderMap::new();
     h.insert(header::COOKIE, cookie(&r).parse().unwrap());
     assert_eq!(
@@ -734,7 +923,7 @@ async fn binding_requires_original_local_session_and_survives_a_closed_registrat
     let app = router(Some(SITE.into()), provider_transport(auth.clone())).with_state(state.clone());
     let mut sessions = Vec::new();
     for name in ["alice", "bob", "owner"] {
-        account::create(&state.db, name, "local fixture".into())
+        account::create_fixture(&state.db, name, "local fixture".into())
             .await
             .unwrap();
         sessions.push(format!(
@@ -804,9 +993,10 @@ async fn binding_requires_original_local_session_and_survives_a_closed_registrat
         let replay = call(&app, &path, &[("cookie", &cookies)], None).await;
         assert!(location(&replay).contains("failed"));
     }
-    let resp = identity::sign_in(&state, ["oidc", ISSUER, "owner"], |_| Ok(false))
+    let resp = identity::sign_in(&state, ["oidc", ISSUER, "owner"], None, |_| Ok(false))
         .await
-        .unwrap();
+        .unwrap()
+        .response;
     let mut h = HeaderMap::new();
     h.insert(header::COOKIE, cookie(&resp).parse().unwrap());
     let user = account::authenticate(&state, &h).await.unwrap();
@@ -835,7 +1025,7 @@ async fn binding_requires_original_local_session_and_survives_a_closed_registrat
     );
     assert!(account::authenticate(&state, &h).await.is_err());
     assert!(
-        identity::sign_in(&state, ["oidc", ISSUER, "owner"], |_| Ok(false))
+        identity::sign_in(&state, ["oidc", ISSUER, "owner"], None, |_| Ok(false))
             .await
             .is_err()
     );

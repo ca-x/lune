@@ -634,10 +634,7 @@ async fn create(
     let tx = owner_write(&state, &user, &headers).await?;
     check_assignment(&tx, &viewing).await?;
     if let Err(err) = super::create(&tx, name, CHILD_VIEWER.into()).await {
-        if matches!(
-            err.sql_err(),
-            Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
-        ) {
+        if super::login_name::is_conflict(&err) {
             return Err(Error(StatusCode::CONFLICT, "这个账号名已被使用".into()));
         }
         return Err(err.into());

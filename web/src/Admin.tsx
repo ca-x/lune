@@ -45,6 +45,8 @@ const SourceDiagnostics = lazy(() => import("./SourceDiagnostics"));
 type Config = Record<string, unknown>;
 type User = {
   username: string;
+  loginName: string;
+  nickname: string | null;
   role: string;
   banned: boolean;
   createdAt: number;
@@ -500,6 +502,11 @@ function Accounts() {
   const actions =
     dialog?.kind === "manage"
       ? [
+          {
+            id: "renameUser",
+            label: t("修改登录用户名", "Change username"),
+            detail: t("保存后，该成员可以用新的用户名登录。", "The new username takes effect immediately."),
+          },
           dialog.user.banned
             ? {
                 id: "unban",
@@ -582,9 +589,10 @@ function Accounts() {
             {users.data.users.map((u) => (
               <li key={u.username}>
                 <div>
-                  <strong>{u.username}</strong>
+                  <strong><bdi>{u.loginName}</bdi></strong>
                   <small>
                     {roleName(u)}
+                    {u.nickname && u.nickname !== u.loginName && <> · <bdi>{u.nickname}</bdi></>}
                     {u.banned && t(" · 已封禁", " · Suspended")}
                   </small>
                 </div>
@@ -596,8 +604,8 @@ function Accounts() {
                       className="secondary"
                       disabled={busy}
                       aria-label={t(
-                        `管理用户 ${u.username}`,
-                        `Manage account ${u.username}`,
+                        `管理用户 ${u.loginName}`,
+                        `Manage account ${u.loginName}`,
                       )}
                       onPress={() => open({ kind: "manage", user: u })}
                     >
@@ -685,8 +693,8 @@ function Accounts() {
                     `Delete invitation ${dialog.code}?`,
                   )
                 : t(
-                    `管理用户 ${dialog.user.username}`,
-                    `Manage account ${dialog.user.username}`,
+                    `管理用户 ${dialog.user.loginName}`,
+                    `Manage account ${dialog.user.loginName}`,
                   )
           }
         >
@@ -786,6 +794,25 @@ function Accounts() {
                   </select>
                 </label>
                 {selectedAction && <p>{selectedAction.detail}</p>}
+                {accountAction === "renameUser" && (
+                  <label>
+                    {t("新用户名", "New username")}
+                    <TextInput
+                      name="newUsername"
+                      required
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      pattern="[A-Za-z0-9_]{3,20}"
+                      minLength={3}
+                      maxLength={20}
+                      title={t(
+                        "3 至 20 个字母、数字或下划线",
+                        "3–20 letters, numbers or underscores",
+                      )}
+                    />
+                  </label>
+                )}
                 {accountAction === "changePassword" && (
                   <label>
                     {t("新密码", "New password")}

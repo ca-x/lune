@@ -26,7 +26,7 @@ pub(crate) async fn initialize(state: &AppState, secret: &str) -> anyhow::Result
             .await?;
     }
     storage::lock_viewer(&tx, name).await?;
-    let current = viewer::Entity::find_by_id(name).one(&tx).await?;
+    let mut current = viewer::Entity::find_by_id(name).one(&tx).await?;
     anyhow::ensure!(
         current
             .as_ref()
@@ -34,6 +34,16 @@ pub(crate) async fn initialize(state: &AppState, secret: &str) -> anyhow::Result
         "USERNAME is already assigned to a managed child account"
     );
     let previous = storage::setting_value(&tx, "owner_deployment").await?;
+    if let Some(viewer) = &mut current
+        && viewer.login_name.is_some()
+    {
+        // If a deployment explicitly promotes an existing viewer key, use that key for login.
+        super::login_name::lock_namespace(&tx).await?;
+        let mut account: viewer::ActiveModel = viewer.clone().into();
+        account.login_name = Set(None);
+        account.name_change = Set(viewer::NameChange::Original);
+        *viewer = account.update(&tx).await?;
+    }
     if current.is_none() && previous.is_none() {
         super::federation::bootstrap::initialize(&tx).await?;
     }

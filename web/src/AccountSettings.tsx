@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, clearAuthenticatedSession, client, message, type Session } from "./api";
 import {
   ProfileAvatar,
@@ -13,7 +13,7 @@ import "./account-settings.css";
 import OidcBindings from "./OidcBindings";
 import SettingsTabs from "./SettingsTabs";
 import { TabPanel } from "react-aria-components";
-import { KeyRound, Link2, UserRound } from "lucide-react";
+import { AtSign, KeyRound, Link2, UserRound } from "lucide-react";
 
 // Draw the bundled choices locally. Presets and uploaded files use the same authenticated PNG/JPEG path.
 function drawPreset(index: number) {
@@ -221,6 +221,129 @@ function IdentityFields({
     </section>
   );
 }
+function UsernameFields({
+  user,
+  profile,
+  refresh,
+}: {
+  user: Session;
+  profile: PersonalProfile;
+  refresh: () => Promise<PersonalProfile | undefined>;
+}) {
+  const t = useText();
+  const input = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState("");
+  const [suggestions, setSuggestions] = useState(profile.usernameSuggestions);
+  const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      await api(`${profilePath}/username`, {
+        method: "PUT",
+        headers: { "X-Lune-Account": profile.accountKey },
+        body: JSON.stringify({ username: draft }),
+      });
+      setSaved(true);
+      await client.invalidateQueries({ queryKey: profileKey(user.username) });
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function refreshSuggestions() {
+    setRefreshing(true);
+    try {
+      const updated = await refresh();
+      if (updated) setSuggestions(updated.usernameSuggestions);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setRefreshing(false);
+    }
+  }
+  return (
+    <section className="track-panel account-fields" aria-labelledby="username-heading">
+      <h2 id="username-heading">{t("登录用户名", "Sign-in username")}</h2>
+      {profile.providerNameConflict ? (
+        <p className="username-notice" role="status">
+          {t(
+            "登录提供方的用户名已被占用。你仍可通过原登录方式进入，也可以在这里选一个新的用户名。",
+            "Your provider’s username is already taken. You can keep signing in with your provider and choose a new username here.",
+          )}
+        </p>
+      ) : (
+        <p className="username-current">
+          {t("当前用户名", "Current username")} <strong><bdi>{profile.loginName}</bdi></strong>
+        </p>
+      )}
+      {profile.canRename ? (
+        <form onSubmit={save}>
+          <label>
+            {t("新用户名", "New username")}
+            <TextInput
+              ref={input}
+              name="newUsername"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              required
+              pattern="[A-Za-z0-9_]{3,20}"
+              minLength={3}
+              maxLength={20}
+              value={draft}
+              disabled={saving}
+              onChange={(e) => { setDraft(e.target.value); setError(""); }}
+              aria-describedby={error ? "username-rules username-error" : "username-rules"}
+            />
+          </label>
+          <small id="username-rules">
+            {t("3 至 20 位字母、数字或下划线。你可以自行修改一次。", "Use 3–20 letters, numbers or underscores. You can change it once yourself.")}
+          </small>
+          {profile.providerNameConflict && (
+            <div className="username-suggestions" aria-label={t("可用用户名建议", "Available username suggestions")} role="group" aria-busy={refreshing}>
+              {suggestions.map((name) => (
+                <Button
+                  key={name}
+                  type="button"
+                  className="secondary"
+                  disabled={saving || refreshing}
+                  onPress={() => {
+                    setDraft(name);
+                    setError("");
+                    input.current?.focus();
+                  }}
+                >
+                  <bdi>{name}</bdi>
+                </Button>
+              ))}
+              <Button type="button" className="text-action" disabled={saving || refreshing} onPress={() => void refreshSuggestions()}>
+                {refreshing ? t("正在查找…", "Checking…") : t("换一组", "Refresh suggestions")}
+              </Button>
+            </div>
+          )}
+          {error && <div id="username-error"><Problem>{error}</Problem></div>}
+          <Button type="submit" className="secondary" disabled={saving || !draft || draft === profile.loginName}>
+            {saving ? t("正在保存…", "Saving…") : t("保存用户名", "Save username")}
+          </Button>
+        </form>
+      ) : (
+        <p>
+          {user.role === "owner"
+            ? t("站长的登录用户名由部署配置管理。", "The deployment config manages the owner’s sign-in username.")
+            : t("已使用自助改名。如需再次修改，请联系管理员。", "An administrator can change your username again.")}
+        </p>
+      )}
+      {saved && <p role="status">{t("用户名已保存。", "Username saved.")}</p>}
+    </section>
+  );
+}
+
 function PasswordFields({
   user,
   profile,
@@ -299,7 +422,7 @@ function PasswordFields({
           <TextInput
             name="username"
             readOnly
-            value={user.username}
+            value={profile.loginName}
             autoComplete="username"
           />
         </label>
@@ -355,6 +478,7 @@ export default function AccountSettings({ user }: { user: Session }) {
     const params = new URLSearchParams(location.search);
     if (params.has("oidc") || params.get("account") === "sign-in") return "sign-in";
     if (params.get("account") === "password") return "password";
+    if (params.get("account") === "username") return "username";
     return "profile";
   });
   const [focusPassword, setFocusPassword] = useState(false);
@@ -376,6 +500,7 @@ export default function AccountSettings({ user }: { user: Session }) {
       label={t("账号设置分区", "Account settings sections")}
       items={[
         { id: "profile", label: t("资料与头像", "Profile & avatar"), icon: UserRound },
+        { id: "username", label: t("登录用户名", "Sign-in username"), icon: AtSign },
         { id: "password", label: t("登录密码", "Password"), icon: KeyRound },
         { id: "sign-in", label: t("外部登录", "Linked sign-ins"), icon: Link2 },
       ]}
@@ -384,6 +509,11 @@ export default function AccountSettings({ user }: { user: Session }) {
     >
       <TabPanel id="profile" className="account-panel" shouldForceMount>
         <IdentityFields user={user} profile={profile.data} />
+      </TabPanel>
+      <TabPanel id="username" className="account-panel">
+        <UsernameFields user={user} profile={profile.data} refresh={async () => (
+          await profile.refetch({ throwOnError: true })
+        ).data} />
       </TabPanel>
       <TabPanel id="password" className="account-panel">
         <PasswordFields user={user} profile={profile.data} />

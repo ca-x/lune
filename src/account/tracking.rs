@@ -492,6 +492,7 @@ mod tests {
                 admin: Set(false),
                 banned: Set(false),
                 created: Set(0),
+                ..Default::default()
             }
             .insert(&s.db)
             .await

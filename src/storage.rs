@@ -12,7 +12,7 @@ use sea_orm::{
 };
 use serde_json::{Map, Value};
 
-const SCHEMA_VERSION: u64 = 4;
+const SCHEMA_VERSION: u64 = 5;
 
 pub(crate) async fn connect(url: &str) -> anyhow::Result<DatabaseConnection> {
     let mut options = ConnectOptions::new(url);
@@ -58,13 +58,47 @@ async fn migrate(tx: &DatabaseTransaction) -> Result<(), DbErr> {
         .await?;
     match current.as_ref().map(|row| row.value.as_u64()) {
         Some(Some(SCHEMA_VERSION)) => return Ok(()),
-        Some(Some(2 | 3)) => {}
+        Some(Some(2..=4)) => {}
         None | Some(Some(1)) => migrate_base(tx, &schema).await?,
         _ => return Err(DbErr::Custom("数据库版本不兼容".into())),
     }
     parental::migrate(tx, &schema).await?;
-    // Older releases do not enforce blackout windows.
+    migrate_login_names(tx).await?;
     save_setting(tx, "schema_version", &SCHEMA_VERSION.into()).await
+}
+
+async fn migrate_login_names(tx: &DatabaseTransaction) -> Result<(), DbErr> {
+    use sea_orm::Statement;
+    match tx.get_database_backend() {
+        DbBackend::Postgres => {
+            tx.execute_unprepared(
+                "ALTER TABLE viewers ADD COLUMN IF NOT EXISTS login_name TEXT, ADD COLUMN IF NOT EXISTS name_change INTEGER NOT NULL DEFAULT 0",
+            )
+            .await?;
+        }
+        _ => {
+            if tx
+                .query_one_raw(Statement::from_string(
+                    DbBackend::Sqlite,
+                    "SELECT name FROM pragma_table_info('viewers') WHERE name = 'login_name'",
+                ))
+                .await?
+                .is_none()
+            {
+                tx.execute_unprepared("ALTER TABLE viewers ADD COLUMN login_name TEXT")
+                    .await?;
+                tx.execute_unprepared(
+                    "ALTER TABLE viewers ADD COLUMN name_change INTEGER NOT NULL DEFAULT 0",
+                )
+                .await?;
+            }
+        }
+    }
+    tx.execute_unprepared(
+        "CREATE UNIQUE INDEX IF NOT EXISTS viewers_effective_login_name ON viewers ((COALESCE(login_name, username)))",
+    )
+    .await?;
+    Ok(())
 }
 
 async fn migrate_base(tx: &DatabaseTransaction, schema: &Schema) -> Result<(), DbErr> {

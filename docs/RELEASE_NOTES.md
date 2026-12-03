@@ -1,4 +1,14 @@
-# 月白 0.3.12 · LUNE 0.3.12
+# 月白 0.3.13 · LUNE 0.3.13
+
+- OIDC 登录读取标准用户名和昵称。用户名已被占用时，登录完成后可挑选一个经过可用性检查的建议，也可自行输入。
+- 账号设置支持自助修改一次登录用户名。管理员可多次修改其有权管理的账号。改名保留原会话、收藏和观看记录。
+- 数据库升级和加密备份包含新的用户名及改名状态，并支持恢复旧版备份。
+
+- OIDC sign-in reads standard username and nickname claims. If the username is taken, choose an available suggestion or enter your own after signing in.
+- Members can change their sign-in username once. Administrators can rename the accounts they manage as needed. Sessions, favorites, and watch history stay with the account.
+- The database upgrade and encrypted backups preserve sign-in names and rename history. Older backups remain supported.
+
+## 月白 0.3.12 · LUNE 0.3.12
 
 - 家长控制将儿童账号、观看时间和内容设置分为独立页签，分别保存。时间表支持为每个儿童分配策略，分别设置周内、周末额度和每周可观看或禁播时段。规则可单独启停，重叠时禁播优先。
 - 「智能选源」插件设置可控制并行准备与分段镜像。符合条件的 HLS 视频可在播放器的下载面板选择通过已验证的镜像并行下载分段。
