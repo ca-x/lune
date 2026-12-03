@@ -144,6 +144,95 @@ pub(super) fn adult_item(item: &Value) -> bool {
         .any(super::adult_category)
 }
 
+fn spotlight_item(site: &Source, item: &Value) -> bool {
+    if !site.child_allowed() || adult_item(item) {
+        return false;
+    }
+    // Some subscriptions omit the adult flag. Require a conventional category label
+    // before displaying the row in the default Spotlight.
+    const CATEGORIES: &[&str] = &[
+        "电影",
+        "动作片",
+        "喜剧片",
+        "爱情片",
+        "剧情片",
+        "科幻片",
+        "恐怖片",
+        "战争片",
+        "悬疑片",
+        "惊悚片",
+        "犯罪片",
+        "武侠片",
+        "灾难片",
+        "冒险片",
+        "奇幻片",
+        "动画片",
+        "歌舞片",
+        "家庭片",
+        "历史片",
+        "传记片",
+        "纪录片",
+        "纪录",
+        "电视剧",
+        "剧集",
+        "连续剧",
+        "国产剧",
+        "大陆剧",
+        "港台剧",
+        "香港剧",
+        "台湾剧",
+        "港剧",
+        "台剧",
+        "韩剧",
+        "日剧",
+        "日韩剧",
+        "韩国剧",
+        "日本剧",
+        "欧美剧",
+        "美剧",
+        "英剧",
+        "泰剧",
+        "泰国剧",
+        "海外剧",
+        "新马剧",
+        "动漫",
+        "动画",
+        "卡通",
+        "动画电影",
+        "国产动漫",
+        "日本动漫",
+        "日韩动漫",
+        "欧美动漫",
+        "海外动漫",
+        "综艺",
+        "大陆综艺",
+        "国产综艺",
+        "港台综艺",
+        "日韩综艺",
+        "欧美综艺",
+        "短剧",
+        "微短剧",
+        "爽文短剧",
+        "movie",
+        "movies",
+        "film",
+        "films",
+        "series",
+        "tv",
+        "tv series",
+        "anime",
+        "animation",
+        "documentary",
+        "documentaries",
+        "variety",
+        "variety shows",
+        "short drama",
+        "short dramas",
+    ];
+    let category = fast2s::convert(&text(item, &["type_name"])).to_ascii_lowercase();
+    CATEGORIES.contains(&category.as_str())
+}
+
 pub(super) fn media_label(label: &str) -> Option<MediaType> {
     let name = fast2s::convert(label.trim()).to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
@@ -449,6 +538,9 @@ async fn browse(
         })
         .enumerate()
         .map(|(i, (mut row, item))| {
+            if spotlight_item(site, item) {
+                row["spotlight"] = json!(true);
+            }
             if i < 5
                 && let Some(description) = item["vod_content"].as_str()
             {
@@ -673,26 +765,32 @@ pub(super) async fn lookup_detail_checked<E: From<Failure>>(
     id: &str,
     before_fallback: impl Future<Output = std::result::Result<(), E>>,
 ) -> std::result::Result<Value, E> {
+    let detail = api_detail(state, site, cfg.ttl, id).await;
     if site.detail.is_empty() || cfg.child.is_some() {
-        return Ok(api_detail(state, site, cfg.ttl, id).await?);
+        return detail.map_err(Into::into);
     }
-    if cfg.include_adult_categories(site) {
-        if let Ok(result) = html_detail(state, site, cfg.ttl, id).await {
-            return Ok(result);
+    match detail {
+        Ok(mut row) => {
+            if cfg.permits_item(site, &row) && row["episodes"].as_array().is_some_and(Vec::is_empty)
+            {
+                before_fallback.await?;
+                if let Ok(mut html) = html_detail(state, site, cfg.ttl, id).await {
+                    // HTML lacks classification. Keep the CMS metadata when supplying missing links.
+                    row["episodes"] = html["episodes"].take();
+                    row["episodes_titles"] = html["episodes_titles"].take();
+                }
+            }
+            Ok(row)
         }
-        before_fallback.await?;
-        return Ok(api_detail(state, site, cfg.ttl, id).await?);
-    }
-    // The HTML adapter has playback links but omits the source's classification.
-    let mut row = api_detail(state, site, cfg.ttl, id).await?;
-    if cfg.permits_item(site, &row) && row["episodes"].as_array().is_some_and(Vec::is_empty) {
-        before_fallback.await?;
-        if let Ok(mut html) = html_detail(state, site, cfg.ttl, id).await {
-            row["episodes"] = html["episodes"].take();
-            row["episodes_titles"] = html["episodes_titles"].take();
+        Err(error) if cfg.include_adult_categories(site) => {
+            before_fallback.await?;
+            html_detail(state, site, cfg.ttl, id)
+                .await
+                .or(Err(error))
+                .map_err(Into::into)
         }
+        Err(error) => Err(error.into()),
     }
-    Ok(row)
 }
 
 pub(super) async fn api_detail(

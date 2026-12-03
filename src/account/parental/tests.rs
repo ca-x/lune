@@ -672,6 +672,69 @@ async fn contract(url: &str) {
     };
     let family = query(&app, CHILDREN, &owner, S::OK).await;
     assert_eq!(family["children"][0]["viewing"]["timePolicyId"], policy_id);
+    let (profile, time, content) = tokio::join!(
+        request(
+            &app,
+            Method::PATCH,
+            &path,
+            &owner,
+            json!({"section":"account","displayName":"Night Owl"})
+        ),
+        request(
+            &app,
+            Method::PATCH,
+            &path,
+            &owner,
+            json!({"section":"time","timePolicyId":null})
+        ),
+        request(
+            &app,
+            Method::PATCH,
+            &path,
+            &owner,
+            json!({"section":"content","blockedKeywords":["space"],"allowedTypes":["animation"],"suggestedKeywords":["Forest","Creek"]})
+        ),
+    );
+    assert_eq!([profile.0, time.0, content.0], [S::NO_CONTENT; 3]);
+    let profile = &query(&app, CHILDREN, &owner, S::OK).await["children"][0];
+    assert_eq!(profile["displayName"], "Night Owl");
+    assert_eq!(profile["viewing"]["timePolicyId"], Value::Null);
+    assert_eq!(
+        profile["viewing"]["suggestedKeywords"],
+        json!(["Forest", "Creek"])
+    );
+    for invalid in [
+        json!({"section":"time"}),
+        json!({"section":"time","timePolicyId":policy_id,"displayName":"Unexpected"}),
+    ] {
+        call(
+            &app,
+            Method::PATCH,
+            &path,
+            &owner,
+            invalid,
+            S::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    call(
+        &app,
+        Method::PATCH,
+        &path,
+        &child,
+        json!({"section":"account","displayName":"Unexpected"}),
+        S::FORBIDDEN,
+    )
+    .await;
+    call(
+        &app,
+        Method::PATCH,
+        &path,
+        &owner,
+        json!({"section":"time","timePolicyId":policy_id}),
+        S::NO_CONTENT,
+    )
+    .await;
     let allowance = family["children"][0]["dailyMinutes"].as_i64().unwrap() * 60;
     assert!([180, 300].contains(&allowance));
     assert_eq!(family["children"][0]["usedSeconds"], 60);
@@ -723,6 +786,50 @@ async fn contract(url: &str) {
         query(&app, TIME, &child, S::OK).await["remainingSeconds"],
         180
     );
+    let windows = json!([
+        {"access":"allow","enabled":true,"days":[1,2,3,4,5,6,7],"mode":"all-day"},
+        {"access":"block","enabled":true,"days":[1,2,3,4,5,6,7],"mode":"all-day"}
+    ]);
+    let invalid = json!({"name":"School week","weekdayMinutes":4,"weekendMinutes":4,
+        "windows":[{"access":"block","enabled":true,"days":[5],"mode":"hours","startMinute":720,"endMinute":720}]});
+    call(
+        &app,
+        Method::PUT,
+        &policy_path,
+        &owner,
+        invalid,
+        S::BAD_REQUEST,
+    )
+    .await;
+    call(
+        &app,
+        Method::PUT,
+        &policy_path,
+        &owner,
+        json!({"name":"School week","weekdayMinutes":4,"weekendMinutes":4,"windows":windows}),
+        S::NO_CONTENT,
+    )
+    .await;
+    let blocked = query(&app, TIME, &child, S::OK).await;
+    assert_eq!(
+        blocked,
+        json!({"remainingSeconds": 180, "blockedBySchedule":true})
+    );
+    assert_eq!(tick(&child, A, 7, true).await.0["permitted"], false);
+    // An old limits-only update retains the schedule.
+    call(
+        &app,
+        Method::PUT,
+        &policy_path,
+        &owner,
+        json!({"name":"School week","weekdayMinutes":4,"weekendMinutes":4}),
+        S::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        query(&app, CHILDREN, &owner, S::OK).await["timePolicies"][0]["windows"],
+        windows
+    );
     let (_, backup) = super::super::backup::export_encrypted(&state, "test-encryption".into())
         .await
         .unwrap();
@@ -751,12 +858,16 @@ async fn contract(url: &str) {
         180
     );
     assert_eq!(
+        query(&app, TIME, &child, S::OK).await["blockedBySchedule"],
+        true
+    );
+    assert_eq!(
         query(&app, CONTENT, &child, S::OK).await["allowedTypes"],
         json!(["animation"])
     );
     assert_eq!(
         query(&app, CONTENT, &child, S::OK).await["suggestedKeywords"],
-        json!(["Forest"])
+        json!(["Forest", "Creek"])
     );
     let owner = format!(
         "user_auth={}",

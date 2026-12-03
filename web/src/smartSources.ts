@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { prepareCandidates } from "./player-tools/prepareCandidates";
 import { api, type Film } from "./api";
 import {
@@ -189,17 +190,27 @@ async function observe(
 function connection() {
   return (
     navigator as Navigator & {
-      connection?: { saveData?: boolean; effectiveType?: string };
+      connection?: EventTarget & { saveData?: boolean; effectiveType?: string };
     }
   ).connection;
 }
-export function canReadMirrors() {
+function watchConnection(change: () => void) {
   const net = connection();
-  return (
-    !!window.MediaSource?.isTypeSupported('video/mp4; codecs="avc1.42E01E"') &&
-    !net?.saveData &&
-    !["slow-2g", "2g"].includes(net?.effectiveType || "")
-  );
+  net?.addEventListener?.("change", change);
+  return () => net?.removeEventListener?.("change", change);
+}
+export function needsConservativeMedia() {
+  const { saveData, effectiveType } = connection() ?? {};
+  return !!saveData || effectiveType === "2g" || effectiveType === "slow-2g";
+}
+function mirrorSupport() {
+  if (needsConservativeMedia()) return "low-data";
+  return window.MediaSource?.isTypeSupported('video/mp4; codecs="avc1.42E01E"')
+    ? "available"
+    : "unsupported";
+}
+export function useMirrorSupport() {
+  return useSyncExternalStore(watchConnection, mirrorSupport);
 }
 export function probeMode(): "weight" | "mobile" | "desktop" {
   const net = connection();
@@ -211,6 +222,9 @@ export function probeMode(): "weight" | "mobile" | "desktop" {
     ["slow-2g", "2g", "3g"].includes(net?.effectiveType || "")
     ? "mobile"
     : "desktop";
+}
+export function useProbeMode() {
+  return useSyncExternalStore(watchConnection, probeMode);
 }
 
 export function probeBudget() {

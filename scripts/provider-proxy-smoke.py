@@ -196,7 +196,7 @@ def deployment_defaults(app):
     print('PASS defaults: clean installation and all four environment defaults', flush=True)
 
 ROUTES = {
-    'doubanData': ['direct', 'cors-proxy-zwei', 'cmliussss-cdn-tencent', 'cmliussss-cdn-ali', 'cmliussss-unified', 'custom'],
+    'doubanData': ['auto', 'direct', 'cors-proxy-zwei', 'cmliussss-cdn-tencent', 'cmliussss-cdn-ali', 'cmliussss-unified', 'custom'],
     'doubanImage': ['direct', 'server', 'img3', 'cmliussss-cdn-tencent', 'cmliussss-cdn-ali', 'baidu', 'custom'],
     'bangumiData': ['server', 'cmliussss', 'corsapi', 'sakura', 'custom'],
     'bangumiImage': ['server', 'cmliussss', 'corsapi', 'sakura', 'direct', 'custom'],
@@ -214,6 +214,46 @@ def settings(page, origin):
 
 def field(page, group):
     return page.locator('.local-route-field').filter(has=page.locator(f'select[name="{group}"]'))
+
+
+def douban_auto_preference(page, origin, zh):
+    select = page.locator('select[name="doubanData"]')
+    select.select_option(label='自动（失败时换线）' if zh else 'Automatic (switch on failure)')
+    page.reload()
+    expect(select).to_have_value('auto')
+    expect(select).to_have_accessible_description(re.compile('豆瓣官方' if zh else 'Connect to Douban first'))
+
+    calls = []
+    pattern = re.compile(r'/api/douban/(?:categories|details)\?')
+
+    def douban(route):
+        url = urlsplit(route.request.url)
+        calls.append((url.path, parse_qs(url.query).get('route', ['site'])[0]))
+        sample = {'id': '817', 'title': 'Douban Auto browser fixture'}
+        route.fulfill(json=sample if url.path.endswith('/details') else {'items': [sample]})
+
+    page.route(pattern, douban)
+    try:
+        page.goto(origin + '/discover?provider=douban')
+        card = page.locator('.discovery-results li').filter(has_text='Douban Auto browser fixture')
+        expect(card).to_be_visible()
+        card.get_by_role('button', name=re.compile('查看详情' if zh else 'View details', re.I)).click()
+        expect(page.get_by_role('dialog')).to_contain_text('Douban Auto browser fixture')
+        assert calls == [('/api/douban/categories', 'auto'), ('/api/douban/details', 'auto')], calls
+        page.keyboard.press('Escape')
+
+        settings(page, origin)
+        select.select_option('direct')
+        page.goto(origin + '/discover?provider=douban')
+        expect(card).to_be_visible()
+        assert calls[-1] == ('/api/douban/categories', 'direct'), calls
+    finally:
+        page.unroute(pattern, douban)
+
+    settings(page, origin)
+    field(page, 'doubanData').get_by_role('button', name='跟随站点' if zh else 'Use site default').click()
+    expect(select).to_have_value('custom')
+    print('PASS Douban Auto preference: accessible label, reload, server listing/detail selection, manual Direct and site reset', flush=True)
 
 
 def custom_route(page, proxy, group, zh, lane):
@@ -286,7 +326,9 @@ def exercise(browser, app, proxy, config, zh):
         context.add_cookies([{'name':c.name,'value':c.value,'url':origin} for c in app.client.cookies])
         page = context.new_page()
         page.set_default_timeout(8000)
-        settings(page, origin)
+        page.goto(origin + '/plugins')
+        page.get_by_role('link', name='豆瓣资料加速设置' if zh else 'Douban data acceleration settings').click()
+        expect(page).to_have_url(origin + '/play-stats?section=settings')
         data = page.evaluate("async user => (await fetch('/api/plugins?expectedUser=' + encodeURIComponent(user))).json()", app.owner)
         enabled = {p['id'] for p in data['plugins'] if p['kind'] == 'metadata' and p['enabled']}
         assert set(METADATA_PLUGINS) <= enabled, enabled
@@ -295,6 +337,7 @@ def exercise(browser, app, proxy, config, zh):
             select = page.locator(f'select[name="{group}"]')
             assert select.locator('option').evaluate_all('options=>options.map(o=>o.value)') == options
             expect(field(page, group).get_by_text('站点默认' if zh else 'Site default', exact=True)).to_be_visible()
+        douban_auto_preference(page, origin, zh)
         for provider in PROVIDERS:
             inspect_subject(page, origin, provider, 'Site', 'Site', zh)
         for provider in PROVIDERS:

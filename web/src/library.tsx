@@ -383,7 +383,9 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
       ].map((name) => ({ type_name: name, type_id: name }));
   const douban = usePluginEnabled("douban-catalog") === true;
   const visible = sections.filter((id) => id !== "douban" || douban);
-  const featured = landing ? catalog.slice(0, 5) : [];
+  const featured = landing
+    ? (source ? items : groupTitles(items.filter((film) => film.spotlight))).slice(0, 5)
+    : [];
   const spotlight = featured.length > 0 ? (
     <Spotlight key={source?.key} films={featured} />
   ) : landing && (sources.isPending || list.initialPending) ? (

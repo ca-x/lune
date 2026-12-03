@@ -29,6 +29,7 @@ from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_ope
 
 HOST = '127.0.0.1'
 TITLE = 'Lunation'
+MOVIE_CATEGORY = 'Movies'
 FILM_ID = '71'
 KEY = 'fast+' + FILM_ID
 CONFIG = '/api/admin/config_file'
@@ -110,10 +111,10 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 return
         title = TITLE if source == 'fast' else TITLE + ' Archive'
         video = {'vod_id': int(FILM_ID), 'vod_name': title, 'vod_year': '2026',
-                 'type_name': 'Fixture films', 'vod_content': '<p>Generated test film</p>',
+                 'type_name': MOVIE_CATEGORY, 'vod_content': '<p>Generated test film</p>',
                  'vod_play_url': 'Feature$' + self.server.origin + '/media/film.mp4'}
         if query.get('ac') == ['list']:
-            payload = {'class': [{'type_id': 7, 'type_name': 'Fixture films'}]}
+            payload = {'class': [{'type_id': 7, 'type_name': MOVIE_CATEGORY}]}
         elif query.get('ac') == ['videolist']:
             rows = [video]
             if source == 'fast':
@@ -316,7 +317,7 @@ def catalog(client, upstream):
     sites = client.json('/api/sources')
     check({s['key'] for s in sites} == {'fast', 'slow', 'broken'}, 'configured CMS sources')
     categories = client.json('/api/source-browser/categories?source=fast')['categories']
-    check(categories == [{'type_id': 7, 'type_name': 'Fixture films'}], 'CMS category mapping')
+    check(categories == [{'type_id': 7, 'type_name': MOVIE_CATEGORY}], 'CMS category mapping')
     listing = client.json('/api/source-browser/list?source=fast&type_id=7&page=1')
     check(listing['source']['key'] == 'fast' and [(v['id'], v['title']) for v in listing['items']]
           == [(FILM_ID, TITLE), ('72', 'Zenith'), ('73', 'Apparition')], 'catalog list identity and source order')

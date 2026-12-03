@@ -27,6 +27,7 @@ export type Film = {
   type_name?: string;
   remarks?: string;
   desc?: string;
+  spotlight?: boolean;
   episodes?: string[];
   episodes_titles?: string[];
   playback_urls?: string[];

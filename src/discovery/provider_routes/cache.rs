@@ -1,13 +1,14 @@
 use std::time::{Duration, Instant};
 
-use axum::{body::Bytes, http::StatusCode};
+use axum::body::Bytes;
 use moka::{future::Cache, ops::compute::Op};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+use super::douban_data::{AttemptError, DoubanFailure, FetchResult, Selection, Stale};
+use super::invalid_response;
 use super::{
     DoubanList, Error, ListRefresh, ListRepresentation, Result, Route, UpstreamValidators,
-    invalid_response,
 };
 
 const LIST_FRESH: Duration = Duration::from_secs(30 * 60);
@@ -48,6 +49,16 @@ impl ListKey {
             projection,
         }
     }
+
+    fn tag_partition(&self, salt: &[u8; 32]) -> [u8; 32] {
+        let mut tag = Sha256::new();
+        // Keep deployment-specific routes and credential hashes opaque to clients.
+        tag.update(salt);
+        tag.update([self.source.route as u8, self.projection as u8]);
+        tag.update(self.source.credential);
+        tag.update(self.source.destination.as_str());
+        tag.finalize().into()
+    }
 }
 
 #[derive(Clone)]
@@ -56,7 +67,10 @@ struct ListPage {
     validators: UpstreamValidators,
     expires_at: Instant,
     refresh_at: Instant,
+    failure: Option<DoubanFailure>,
 }
+
+type ListAttempt = std::result::Result<ListRepresentation, AttemptError<ListRepresentation>>;
 
 impl ListPage {
     fn validated(
@@ -69,6 +83,28 @@ impl ListPage {
             validators,
             expires_at: now + REUSE_LIMIT,
             refresh_at: now + LIST_FRESH,
+            failure: None,
+        }
+    }
+
+    fn reusable(&self, now: Instant, selection: Selection) -> bool {
+        now < self.refresh_at
+            && self
+                .failure
+                .as_ref()
+                .is_none_or(|error| error.permits_stale(selection))
+    }
+
+    fn into_attempt(self) -> ListAttempt {
+        match self.failure {
+            None => Ok(self.representation),
+            Some(failure) => Err(AttemptError {
+                failure,
+                stale: Some(Stale {
+                    value: self.representation,
+                    expires_at: self.expires_at,
+                }),
+            }),
         }
     }
 }
@@ -84,6 +120,7 @@ pub(super) struct Poster {
 pub(in crate::discovery) struct DoubanCache {
     lists: Cache<ListKey, ListPage>,
     posters: Cache<CacheKey, Poster>,
+    tag_salt: [u8; 32],
 }
 
 impl Default for DoubanCache {
@@ -103,35 +140,45 @@ impl Default for DoubanCache {
                 .weigher(|key: &CacheKey, value: &Poster| key.weight() + value.bytes.len() as u32)
                 .time_to_live(REUSE_LIMIT)
                 .build(),
+            tag_salt: rand::random(),
         }
     }
 }
 
-fn temporary(status: StatusCode) -> bool {
-    matches!(
-        status,
-        StatusCode::REQUEST_TIMEOUT
-            | StatusCode::TOO_MANY_REQUESTS
-            | StatusCode::INTERNAL_SERVER_ERROR
-            | StatusCode::BAD_GATEWAY
-            | StatusCode::SERVICE_UNAVAILABLE
-            | StatusCode::GATEWAY_TIMEOUT
-    )
-}
-
 impl DoubanCache {
-    pub(super) async fn list<F: Future<Output = Result<ListRefresh>>>(
+    pub(super) async fn list<F: Future<Output = FetchResult<ListRefresh>>>(
         &self,
         key: ListKey,
+        selection: Selection,
         load: impl FnOnce(UpstreamValidators) -> F,
-    ) -> Result<ListRepresentation> {
+    ) -> ListAttempt {
         if let Some(page) = self.lists.get(&key).await
-            && Instant::now() < page.refresh_at
+            && page.reusable(Instant::now(), selection)
         {
-            return Ok(page.representation);
+            return page.into_attempt();
         }
+        let refresh = self.refresh(key.clone(), selection, load);
+        match selection.bound(refresh).await {
+            Ok(result) => result,
+            Err(failure) => {
+                // A fixed-route caller could still be refreshing this entry.
+                let stale = self.lists.get(&key).await.map(|page| Stale {
+                    value: page.representation,
+                    expires_at: page.expires_at,
+                });
+                Err(AttemptError { failure, stale })
+            }
+        }
+    }
 
+    async fn refresh<F: Future<Output = FetchResult<ListRefresh>>>(
+        &self,
+        key: ListKey,
+        selection: Selection,
+        load: impl FnOnce(UpstreamValidators) -> F,
+    ) -> ListAttempt {
         // Recheck under Moka's per-key computation lock before refreshing hot entries.
+        let partition = key.tag_partition(&self.tag_salt);
         let mut failure = None;
         let result = self
             .lists
@@ -143,7 +190,10 @@ impl DoubanCache {
                     let previous = entry
                         .map(|entry| entry.into_value())
                         .filter(|page| now < page.expires_at);
-                    if previous.as_ref().is_some_and(|page| now < page.refresh_at) {
+                    if previous
+                        .as_ref()
+                        .is_some_and(|page| page.reusable(now, selection))
+                    {
                         return Op::Nop;
                     }
                     let validators = previous
@@ -158,14 +208,14 @@ impl DoubanCache {
                                 Some(page) if page.representation.bytes == bytes => {
                                     page.representation
                                 }
-                                _ => ListRepresentation::new(bytes),
+                                _ => ListRepresentation::new(bytes, partition),
                             };
                             Op::Put(ListPage::validated(representation, validators, now))
                         }
                         Ok(ListRefresh::NotModified(validators)) => {
                             let Some(page) = previous.filter(|page| !page.validators.is_empty())
                             else {
-                                *failure = Some(invalid_response());
+                                *failure = Some(DoubanFailure::unavailable(invalid_response()));
                                 return Op::Remove;
                             };
                             Op::Put(ListPage::validated(
@@ -175,11 +225,12 @@ impl DoubanCache {
                             ))
                         }
                         Err(error) => {
-                            if temporary(error.0)
+                            if error.permits_stale(selection)
                                 && let Some(mut page) = previous
                                 && now < page.expires_at
                             {
                                 page.refresh_at = (now + STALE_RETRY).min(page.expires_at);
+                                page.failure = Some(error);
                                 return Op::Put(page);
                             }
                             *failure = Some(error);
@@ -190,12 +241,12 @@ impl DoubanCache {
             })
             .await;
         match failure {
-            Some(error) => Err(error),
-            None => Ok(result
+            Some(error) => Err(error.into()),
+            None => result
                 .into_entry()
                 .expect("a successful lookup retains a listing")
                 .into_value()
-                .representation),
+                .into_attempt(),
         }
     }
 
@@ -223,6 +274,18 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use axum::http::StatusCode;
+
+    async fn fixed<F: Future<Output = FetchResult<ListRefresh>>>(
+        cache: &DoubanCache,
+        key: ListKey,
+        load: impl FnOnce(UpstreamValidators) -> F,
+    ) -> Result<ListRepresentation> {
+        cache
+            .list(key, Selection::Fixed, load)
+            .await
+            .or_else(AttemptError::fixed_result)
+    }
 
     fn key(cookie: &str) -> ListKey {
         ListKey::new(
@@ -247,7 +310,7 @@ mod tests {
                 validators: UpstreamValidators::default(),
             })
         };
-        let (a, b) = tokio::join!(cache.list(key("a"), load), cache.list(key("a"), load));
+        let (a, b) = tokio::join!(fixed(&cache, key("a"), load), fixed(&cache, key("a"), load));
         assert_eq!(a.unwrap().bytes, b.unwrap().bytes);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         let mut route = key("a");
@@ -257,7 +320,7 @@ mod tests {
         let mut child = key("a");
         child.projection = DoubanList::ChildMovies;
         for partition in [key("b"), route, url, child] {
-            cache.list(partition, load).await.unwrap();
+            fixed(&cache, partition, load).await.unwrap();
         }
         assert_eq!(calls.load(Ordering::Relaxed), 5);
     }
@@ -266,7 +329,7 @@ mod tests {
     async fn stale_lists_cover_transient_errors_only_within_the_original_deadline() {
         let cache = DoubanCache::default();
         let bytes = Bytes::from_static(b"last good");
-        let representation = ListRepresentation::new(bytes.clone());
+        let representation = ListRepresentation::new(bytes.clone(), [0; 32]);
         let insert = |expires_at| {
             cache.lists.insert(
                 key(""),
@@ -275,15 +338,22 @@ mod tests {
                     validators: UpstreamValidators::default(),
                     expires_at,
                     refresh_at: Instant::now(),
+                    failure: None,
                 },
             )
         };
-        let failed = |status| move |_| async move { Err(Error(status, "fixture".into())) };
+        let failed = |status| {
+            move |_| async move {
+                Err(DoubanFailure::UpstreamStatus {
+                    route: Route::Direct,
+                    status,
+                })
+            }
+        };
         let still_valid = Instant::now() + Duration::from_secs(10);
         insert(still_valid).await;
         assert_eq!(
-            cache
-                .list(key(""), failed(StatusCode::TOO_MANY_REQUESTS))
+            fixed(&cache, key(""), failed(StatusCode::TOO_MANY_REQUESTS))
                 .await
                 .unwrap()
                 .bytes,
@@ -294,20 +364,18 @@ mod tests {
             still_valid
         );
         assert_eq!(
-            cache
-                .list(key(""), |_| async {
-                    panic!("refresh cooldown was ignored")
-                })
-                .await
-                .unwrap()
-                .bytes,
+            fixed(&cache, key(""), |_| async {
+                panic!("refresh cooldown was ignored")
+            })
+            .await
+            .unwrap()
+            .bytes,
             bytes
         );
 
         insert(still_valid).await;
         assert_eq!(
-            cache
-                .list(key(""), failed(StatusCode::FORBIDDEN))
+            fixed(&cache, key(""), failed(StatusCode::FORBIDDEN))
                 .await
                 .unwrap_err()
                 .0,
@@ -316,8 +384,7 @@ mod tests {
         assert!(cache.lists.get(&key("")).await.is_none());
         insert(Instant::now()).await;
         assert_eq!(
-            cache
-                .list(key(""), failed(StatusCode::SERVICE_UNAVAILABLE))
+            fixed(&cache, key(""), failed(StatusCode::SERVICE_UNAVAILABLE))
                 .await
                 .unwrap_err()
                 .0,
@@ -334,22 +401,25 @@ mod tests {
             .insert(
                 key(""),
                 ListPage {
-                    representation: ListRepresentation::new(Bytes::from_static(b"expired")),
+                    representation: ListRepresentation::new(
+                        Bytes::from_static(b"expired"),
+                        [0; 32],
+                    ),
                     validators: UpstreamValidators {
                         etag: Some("\"old\"".parse().unwrap()),
                         last_modified: None,
                     },
                     expires_at: now,
                     refresh_at: now,
+                    failure: None,
                 },
             )
             .await;
-        let result = cache
-            .list(key(""), |validators| async move {
-                assert!(validators.is_empty());
-                Ok(ListRefresh::NotModified(UpstreamValidators::default()))
-            })
-            .await;
+        let result = fixed(&cache, key(""), |validators| async move {
+            assert!(validators.is_empty());
+            Ok(ListRefresh::NotModified(UpstreamValidators::default()))
+        })
+        .await;
         assert_eq!(result.unwrap_err().0, StatusCode::BAD_GATEWAY);
         assert!(cache.lists.get(&key("")).await.is_none());
     }

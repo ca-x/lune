@@ -8,11 +8,13 @@ export default function IdentityDialog({
   title,
   onDismiss,
   busy = false,
+  className,
   children,
 }: {
   title: string;
   onDismiss: () => void;
   busy?: boolean;
+  className?: string;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null),
@@ -26,7 +28,7 @@ export default function IdentityDialog({
   return createPortal(
     <dialog
       ref={ref}
-      className="identity-dialog"
+      className={className ? `identity-dialog ${className}` : "identity-dialog"}
       aria-labelledby={heading}
       aria-busy={busy}
       onCancel={(e) => {

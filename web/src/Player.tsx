@@ -37,8 +37,9 @@ import { useText } from "./preferences";
 import Media from "./media";
 import ArtMedia from "./player-tools/ArtMedia";
 import PlayerTools from "./PlayerTools";
-import { canReadMirrors, signedRelayUrl } from "./smartSources";
-import { savedValue, storeValue } from "./player-tools/playback";
+import { signedRelayUrl, useMirrorSupport } from "./smartSources";
+import { useEpisodeMirror } from "./player-tools/parallel";
+import { storeValue } from "./player-tools/playback";
 import { localVideoKey } from "./player-tools/localVideo";
 import AggregatePlayer, {
   type AggregateMatches,
@@ -236,17 +237,11 @@ function Watch({
   const mirrorUrl =
     !child && canonical && signedRelayUrl(film.verified_mirror_urls?.[episode - 1]);
   const episodeUrl = child ? canonical : episodes[episode - 1];
-  const canMirror = !!mirrorUrl && canReadMirrors();
-  const mirrorKey = `lune.segmentMirrors:${JSON.stringify([user, film.source, film.id, episode])}`;
-  const [choice, setChoice] = useState<{ key: string; enabled: boolean }>();
-  const mirrorEnabled =
-    choice?.key === mirrorKey
-      ? choice.enabled
-      : savedValue(mirrorKey) === "true";
-  function setMirrorEnabled(enabled: boolean) {
-    setChoice({ key: mirrorKey, enabled });
-    storeValue(mirrorKey, String(enabled));
-  }
+  const mirrorSupport = useMirrorSupport();
+  const mirrorChoice = useEpisodeMirror(user, film.source, film.id, episode);
+  const mirror = mirrorUrl && mirrorUrl !== canonical && mirrorSupport !== "low-data"
+    ? { url: mirrorUrl, playbackAvailable: mirrorSupport === "available", ...mirrorChoice }
+    : undefined;
   const [autoplayEpisode, setAutoplayEpisode] = useState(
     (startup?.autoplay ?? loc.state?.autoplay) ? episode : 0,
   );
@@ -405,7 +400,8 @@ function Watch({
                       account={user}
                       controls={controls}
                       video={controls.art.video}
-                      mirror={canMirror ? { enabled: mirrorEnabled, setEnabled: setMirrorEnabled } : undefined}
+                      togglePlayback={element.togglePlayback}
+                      mirror={mirror}
                       source={film.source}
                       id={film.id}
                       title={film.title}
@@ -442,9 +438,9 @@ function Watch({
                 }
               }}
               url={
-                (mirrorUrl && (canMirror && mirrorEnabled ? mirrorUrl : canonical)) || episodeUrl || ""
+                (mirrorUrl && (mirror?.playbackAvailable && mirror.enabled ? mirror.url : canonical)) || episodeUrl || ""
               }
-              preferMse={canMirror}
+              preferMse={mirror?.playbackAvailable}
               relay={child ? undefined : canonical}
               localKey={child ? undefined : localVideoKey(user, film.source, film.id, episode)}
               poster={artwork?.url}

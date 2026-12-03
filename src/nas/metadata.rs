@@ -3,7 +3,7 @@ use super::{access, index};
 use crate::{
     AppState, Error,
     account::User,
-    discovery::{self, DataRoute, DoubanCatalog},
+    discovery::{self, DataRoute, DoubanCatalog, DoubanFailure},
 };
 use axum::{
     Extension, Json, Router,
@@ -143,6 +143,16 @@ fn suggestions(raw: &Value) -> Result<Vec<Candidate>, Error> {
             "Too many Douban suggestions".into(),
         ));
     }
+    if rows.iter().any(|row| {
+        row["type"]
+            .as_str()
+            .is_none_or(|kind| kind.trim().is_empty())
+    }) {
+        return Err(Error(
+            StatusCode::BAD_GATEWAY,
+            "Invalid Douban suggestions".into(),
+        ));
+    }
     for row in rows {
         let id = short(&row["id"], 17);
         let title = short(&row["title"], 160);
@@ -190,7 +200,7 @@ struct Entry {
 }
 struct SearchResult {
     finished: Instant,
-    value: Result<Vec<Candidate>, (StatusCode, String)>,
+    value: Result<Vec<Candidate>, DoubanFailure>,
 }
 static SEARCHES: LazyLock<Mutex<HashMap<[u8; 32], Entry>>> = LazyLock::new(Mutex::default);
 fn slot(key: [u8; 32]) -> Result<Arc<OnceCell<SearchResult>>, Error> {
@@ -229,8 +239,9 @@ fn slot(key: [u8; 32]) -> Result<Arc<OnceCell<SearchResult>>, Error> {
     );
     Ok(hits)
 }
-fn lookup_key(user: &str, request: &reqwest::Request) -> [u8; 32] {
+fn lookup_key(user: &str, route: DataRoute, request: &reqwest::Request) -> [u8; 32] {
     let mut hash = Sha256::new();
+    hash.update([route as u8]);
     for value in [user.as_bytes(), request.url().as_str().as_bytes()]
         .into_iter()
         .chain(
@@ -245,21 +256,25 @@ fn lookup_key(user: &str, request: &reqwest::Request) -> [u8; 32] {
     }
     hash.finalize().into()
 }
-async fn cached(key: [u8; 32], request: reqwest::Request) -> Result<Vec<Candidate>, Error> {
+async fn cached(
+    user: &str,
+    route: DataRoute,
+    request: reqwest::Request,
+) -> Result<Vec<Candidate>, DoubanFailure> {
+    let key = lookup_key(user, route, &request);
     let cell = slot(key)?;
     cell.get_or_init(|| async {
-        let value = discovery::read_suggestions(request)
+        let value = discovery::read_suggestions(route, request)
             .await
-            .and_then(|raw| suggestions(&raw));
+            .and_then(|raw| suggestions(&raw).map_err(DoubanFailure::unavailable));
         SearchResult {
             finished: Instant::now(),
-            value: value.map_err(|e| (e.0, e.1)),
+            value,
         }
     })
     .await
     .value
     .clone()
-    .map_err(|(status, reason)| Error(status, reason))
 }
 async fn lookup(
     State(s): State<AppState>,
@@ -281,24 +296,25 @@ async fn lookup(
             return Err(Error::forbidden());
         }
     } else if should_search || q.route.is_some_and(|r| r != DataRoute::Site) {
-        let request =
+        let routes =
             discovery::douban_suggestions(&s, &u.username, &cfg, q.route, &search.title).await?;
         if should_search {
-            let key = lookup_key(&u.username, &request);
-            let result = cached(key, request).await;
+            let result = routes
+                .load(&cfg, |route, request| cached(&u.username, route, request))
+                .await;
             let live = crate::account::session_user(&s, &crate::account::session_digest(&headers)?)
                 .await?;
             if live.username != u.username {
                 return Err(Error::unauthorized());
             }
             let (current, config) = video(&s, &live, &id, &q, false).await?;
-            let route =
+            let current_routes =
                 discovery::douban_suggestions(&s, &live.username, &config, q.route, &search.title)
                     .await?;
             if current.name != item.name
                 || current.douban_id != item.douban_id
                 || current.match_overridden != item.match_overridden
-                || lookup_key(&live.username, &route) != key
+                || current_routes != routes
             {
                 return Err(Error(
                     StatusCode::CONFLICT,
@@ -388,5 +404,11 @@ mod tests {
         assert_eq!(exact(&search_name("Moon.mp4"), &all), None);
         assert_eq!(exact(&search_name("Moon.2024.mp4"), &all), None);
         assert!(suggestions(&json!(vec![raw; 33])).is_err());
+        assert!(suggestions(&json!([{}])).is_err());
+        assert!(
+            suggestions(&json!([{"type":"celebrity"}]))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

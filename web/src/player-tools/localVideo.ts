@@ -64,7 +64,7 @@ export async function saveToFolder(
           }, (response) => {
             if (/^(text\/html|application\/(json|xhtml\+xml))/.test(response.headers.get("content-type") || "")) throw new Error("access");
             return true;
-          }, () => report(true));
+          }, () => report(true), plan.verified);
           await disk.close();
         } catch (error) {
           await disk.abort().catch(() => {});

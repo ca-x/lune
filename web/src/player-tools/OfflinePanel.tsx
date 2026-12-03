@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { availableFormats, canStreamToDisk, prepare, saveEpisode, type ExportFormat, type Plan } from "./offline";
 import { savedValue, storeValue } from "./playback";
@@ -76,17 +76,22 @@ export function TaskFeedback({ task, t }: { task: VideoTask; t: Text }) {
   );
 }
 
-export function OfflinePanel({ account, source, id, title, episode, url, t, open, serverDownload }:
+export function OfflinePanel({ account, source, id, title, episode, url, mirror, t, open, serverDownload }:
   PlayerToolsProps & { account: string; t: Text; open: boolean; serverDownload: boolean }) {
   const key = JSON.stringify([source, id, episode]);
   const task = useVideoTasks(account).find((item) => item.id === key);
-  const [plan, setPlan] = useState<Plan>();
+  const [plans, setPlans] = useState<{ ordinary: Plan; mirrored?: Plan }>();
+  const [preferMirror, setPreferMirror] = useState<boolean>();
+  const mirrorHint = useId();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const formatKey = `lune.videoDownloadFormat:${JSON.stringify(account)}`;
   const [preferred, setPreferred] = useState(() => savedValue(formatKey));
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
+  const mirrorInput = (canStreamToDisk() || canSaveFolder()) ? mirror?.url : undefined;
+  const useMirror = !!plans?.mirrored && (preferMirror ?? mirror?.enabled ?? false);
+  const plan = useMirror ? plans?.mirrored : plans?.ordinary;
   const formats = plan ? availableFormats(plan) : [];
   const format = formats.find((value) => value === preferred) ?? formats[0] ?? "original";
   const filename = `${title.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 96).replace(/[. ]+$/, "") || t("视频", "Video")} - ${episode}.${format === "original" ? plan?.ext || "mp4" : format}`;
@@ -98,11 +103,17 @@ export function OfflinePanel({ account, source, id, title, episode, url, t, open
     setStatus("checking");
     setError("");
     try {
-      const result = await prepare(url, signal);
-      if (!signal.aborted) { setPlan(result); setStatus(""); }
+      const alternate = mirrorInput
+        ? prepare(mirrorInput, AbortSignal.any([signal, AbortSignal.timeout(8000)]), "verified-mirrors").catch(() => undefined)
+        : undefined;
+      const [ordinary, mirrored] = await Promise.all([prepare(url, signal), alternate]);
+      signal.throwIfAborted();
+      setPlans({ ordinary, mirrored: ordinary.playlist ? mirrored : undefined });
+      setStatus("");
     } catch (reason) {
       setStatus(signal.aborted ? "cancelled" : "failed");
       setError(!signal.aborted && reason instanceof Error && Object.hasOwn(errors, reason.message) ? reason.message : "network");
+      controller.abort();
     } finally {
       request.current = null;
     }
@@ -113,6 +124,20 @@ export function OfflinePanel({ account, source, id, title, episode, url, t, open
   return (
     <div className="pt-body">
       <Link to="/downloads#video-downloads">{t("下载任务", "Download tasks")}</Link>
+      {plans?.mirrored ? (
+        <label className="pt-option">
+          <span>
+            <input type="checkbox" checked={useMirror} disabled={busy}
+              aria-labelledby={`${mirrorHint}-label`} aria-describedby={mirrorHint}
+              onChange={(event) => setPreferMirror(event.target.checked)} />
+            <span id={`${mirrorHint}-label`}>{t("通过已验证分段镜像下载", "Download via verified segment mirrors")}</span>
+          </span>
+          <small id={mirrorHint}>{t("保存当前版本。服务器校验每段 SHA-256，并按条件使用多条线路。",
+            "Save this version. The server checks each segment’s SHA-256 and uses multiple routes when available.")}</small>
+        </label>
+      ) : mirrorInput && plans?.ordinary.playlist ? (
+        <p>{t("当前清单无法使用已验证分段镜像，可从原线路保存。", "Verified mirrors are unavailable for this playlist. You can save from the original source.")}</p>
+      ) : null}
       {formats.length > 1 && (
         <label>{t("下载格式", "Download format")}
           <select disabled={busy} value={format} onChange={(event) => {

@@ -7,6 +7,7 @@ pub(crate) async fn migrate(tx: &DatabaseTransaction, schema: &Schema) -> Result
         schema.create_table_from_entity(watch::Entity),
         schema.create_table_from_entity(heartbeat::Entity),
         schema.create_table_from_entity(time_policy::Entity),
+        schema.create_table_from_entity(time_schedule::Entity),
         schema.create_table_from_entity(settings::Entity),
     ] {
         tx.execute_raw(backend.build(table.if_not_exists())).await?;
@@ -76,7 +77,44 @@ pub(crate) mod time_policy {
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub enum Relation {}
+    pub enum Relation {
+        #[sea_orm(has_one = "super::time_schedule::Entity")]
+        Schedule,
+    }
+    impl Related<super::time_schedule::Entity> for Entity {
+        fn to() -> RelationDef {
+            Relation::Schedule.def()
+        }
+    }
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod time_schedule {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "child_time_policy_schedules")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub policy_id: String,
+        pub windows: Json,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::time_policy::Entity",
+            from = "Column::PolicyId",
+            to = "super::time_policy::Column::Id",
+            on_delete = "Cascade"
+        )]
+        Policy,
+    }
+    impl Related<super::time_policy::Entity> for Entity {
+        fn to() -> RelationDef {
+            Relation::Policy.def()
+        }
+    }
     impl ActiveModelBehavior for ActiveModel {}
 }
 

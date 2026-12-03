@@ -686,10 +686,16 @@ pub(super) async fn serve(
 }
 
 async fn check_quota(state: &AppState, user: &str, headers: &HeaderMap) -> Result<()> {
-    let seconds = crate::account::parental::remaining_for_media(state, user, headers)
+    let time = crate::account::parental::viewing_time(state, user, headers)
         .await
         .map_err(|error| Failure(error.0, "无法验证观看时长"))?;
-    if seconds == 0 {
+    if time.blocked_by_schedule {
+        return Err(Failure(
+            StatusCode::FORBIDDEN,
+            crate::account::parental::VIEWING_BLACKOUT,
+        ));
+    }
+    if time.remaining_seconds == 0 {
         return Err(Failure(
             StatusCode::FORBIDDEN,
             crate::account::parental::QUOTA_EXHAUSTED,

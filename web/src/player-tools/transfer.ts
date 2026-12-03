@@ -4,6 +4,7 @@ export type Transfer = {
   write: (bytes: Uint8Array<ArrayBuffer>) => Promise<void>;
   reset: () => Promise<void>;
 };
+export type VerifiedRelay = { saveData: () => boolean };
 class Temporary extends Error {}
 function delay(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -25,6 +26,7 @@ export async function transfer(
   target: Transfer,
   inspect?: (response: Response) => boolean,
   onRetry?: () => void,
+  verified?: VerifiedRelay,
 ) {
   let offset = 0,
     validator = "",
@@ -40,10 +42,11 @@ export async function transfer(
       timer = setTimeout(() => idle.abort(), 25000);
     };
     try {
-      const resume = offset > 0 && !!validator;
-      const headers = resume
-        ? { Range: `bytes=${offset}-`, "If-Range": validator }
-        : undefined;
+      // Verified segments use the relay's full GET path, also after a dropped response.
+      const resume = !verified && offset > 0 && !!validator;
+      let headers: HeadersInit | undefined;
+      if (resume) headers = { Range: `bytes=${offset}-`, "If-Range": validator };
+      else if (verified?.saveData()) headers = { "Save-Data": "on" };
       arm();
       const response = await fetch(url, {
         signal: idle.signal,
@@ -51,6 +54,7 @@ export async function transfer(
         credentials: "same-origin",
         cache: "no-store",
         referrerPolicy: "no-referrer",
+        redirect: verified ? "error" : "follow",
       }).catch(() => {
         throw new Temporary();
       });

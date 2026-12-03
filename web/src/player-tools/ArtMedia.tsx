@@ -16,7 +16,7 @@ export type ArtControls = {
 Artplayer.REMOVE_SRC_WHEN_DESTROY = false;
 Artplayer.CONTEXTMENU = false;
 
-function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>) {
+function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>, togglePlayback: MediaPlayerProps["togglePlayback"]) {
   const { video, controls } = art;
   const play = controls.playAndPause;
   const volume = controls.volume;
@@ -30,7 +30,7 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>) {
       if (!(event instanceof KeyboardEvent)) return;
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
-      if (control === play) void art.toggle();
+      if (control === play) togglePlayback(video);
       else if (control === volume) video.muted = !video.muted;
       else control.click();
     });
@@ -70,7 +70,7 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>) {
   update();
 }
 
-export default function ArtMedia({ onVideo, title, cover, preload, childStatus, children }: MediaPlayerProps & {
+export default function ArtMedia({ onVideo, togglePlayback, title, cover, preload, childStatus, children }: MediaPlayerProps & {
   children: (controls: ArtControls) => ReactNode;
 }) {
   const container = useRef<HTMLDivElement>(null);
@@ -108,14 +108,23 @@ export default function ArtMedia({ onVideo, title, cover, preload, childStatus, 
     art.off("video:error");
     art.on("video:error", () => { art.loading.show = false; });
     art.template.$player.append(panel);
-    keyboardControls(art, (zh, en) => lang === "zh-cn" ? zh : en);
+    keyboardControls(art, (zh, en) => lang === "zh-cn" ? zh : en, togglePlayback);
+    const { video, template, controls: artControls } = art;
+    art.proxy(template.$player, "click", (event) => {
+      if (video.currentSrc && !video.error) return;
+      const target = event.target;
+      if (!(target instanceof Node) ||
+          (target !== video && !template.$state.contains(target) && !artControls.playAndPause?.contains(target))) return;
+      event.stopPropagation();
+      togglePlayback(video);
+    }, { capture: true });
     setControls({ art, buttons, panel, loading });
     onVideo(art.video);
     return () => {
       onVideo(null);
       art.destroy();
     };
-  }, [child, lang, onVideo]);
+  }, [child, lang, onVideo, togglePlayback]);
   useEffect(() => {
     if (!controls || controls.art.isDestroy) return;
     const { video } = controls.art;

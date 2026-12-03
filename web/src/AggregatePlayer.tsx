@@ -13,11 +13,11 @@ import { api, client, query, safeMedia, type Session, type Film } from "./api";
 import { usePluginEnabled, useEnabledSourceKeys } from "./plugins";
 import {
   preferredSources,
-  probeMode,
   probeBudget,
   rememberSource,
   sampleLabel,
   selectSmart,
+  useProbeMode,
   type Probe,
 } from "./smartSources";
 import {
@@ -101,7 +101,8 @@ export default function AggregatePlayer({
   const t = useText();
   const loc = useLocation();
   const [params, setParams] = useSearchParams();
-  const parallel = useParallelSources();
+  const mode = useProbeMode();
+  const parallel = useParallelSources() && mode === "desktop";
   const smart = usePluginEnabled("smart-source") === true;
   const permitted = useEnabledSourceKeys("playback");
   const [manualSearch, setManualSearch] = useState(false);
@@ -284,12 +285,13 @@ export default function AggregatePlayer({
   }, [current, !!allowed, ready, original, knownCurrent, title, term, year]);
   useEffect(() => {
     if (!current || !film || ready) return;
+    // Give the catalogue origin time to load through the signed relay after a direct attempt.
     const timer = window.setTimeout(
       () => dispatch({ type: "failed", candidate: current }),
-      12_000,
+      original ? 30_000 : 12_000,
     );
     return () => window.clearTimeout(timer);
-  }, [current, film, ready]);
+  }, [current, film, ready, original]);
 
   useEffect(() => {
     if (
@@ -350,7 +352,7 @@ export default function AggregatePlayer({
     dispatch({ type: "retry" });
     search.retry();
   }
-  const showParallel = smart && !manual && probeMode() === "desktop";
+  const showParallel = smart && !manual && mode === "desktop";
   return (
     <>
       {!ready && (

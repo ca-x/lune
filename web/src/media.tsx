@@ -1,5 +1,5 @@
 import { useProviderPoster } from "./useProviderPoster";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type Hls from "hls.js";
 import { safeMedia } from "./api";
 import { useText } from "./preferences";
@@ -30,6 +30,7 @@ type Props = {
 };
 export type MediaPlayerProps = {
   onVideo: (element: HTMLVideoElement | null) => void;
+  togglePlayback: (video: HTMLVideoElement) => void;
   title: string;
   cover: string;
   preload: "none" | "auto" | "metadata";
@@ -79,6 +80,21 @@ export default function Media({
   resumeRef.current = resume;
   seekRef.current = seek;
   applied.current = onSeekApplied;
+  const togglePlayback = useCallback((video: HTMLVideoElement) => {
+    if (!video.currentSrc || video.error) {
+      // The local lookup or a relay switch may still be preparing the next source.
+      playIntent.current = !playIntent.current;
+      relayPlay.current = video.autoplay = playIntent.current;
+      return;
+    }
+    if (video.paused) {
+      playIntent.current = true;
+      void video.play().catch(() => {});
+    } else {
+      playIntent.current = relayPlay.current = video.autoplay = false;
+      video.pause();
+    }
+  }, []);
   useEffect(() => {
     if (!localKey) return;
     let active = true;
@@ -376,7 +392,7 @@ export default function Media({
   const childStatus = childUsername ? <ChildPlaybackStatus {...childTime} /> : undefined;
   return (
     <div className="media-block" data-local-video={usingLocal || undefined} data-child-playback={!!childUsername || undefined}>
-      {renderPlayer ? renderPlayer({ onVideo: setElement, title, cover, preload, childStatus }) : (
+      {renderPlayer ? renderPlayer({ onVideo: setElement, togglePlayback, title, cover, preload, childStatus }) : (
         <>
           <video ref={setElement} aria-label={title} controls playsInline preload={preload} poster={cover || undefined}
             controlsList={childUsername ? "nodownload noremoteplayback" : undefined}

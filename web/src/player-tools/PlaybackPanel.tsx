@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { RotateCcw, RotateCw } from "lucide-react";
 import { client, query, type Film } from "../api";
@@ -13,7 +13,7 @@ import {
   storeValue,
 } from "./playback";
 import { usePluginEnabled } from "../plugins";
-import { probeMode } from "../smartSources";
+import { useProbeMode } from "../smartSources";
 import { setParallelSources, useParallelSources } from "./parallel";
 import { audioChoices, selectAudio, watchAudio } from "./audio";
 
@@ -29,12 +29,16 @@ export function PlaybackPanel({
   episode,
   t,
   open,
-}: PlayerToolsProps & { t: Text; open: boolean }) {
+  togglePlayback,
+}: PlayerToolsProps & { t: Text; open: boolean; togglePlayback: (video: HTMLVideoElement) => void }) {
   const [step, setStep] = useState(() =>
     seekStep(savedValue("lune.seekStep") ?? savedValue("seek_time")),
   );
   const parallel = useParallelSources();
   const smart = usePluginEnabled("smart-source");
+  const mode = useProbeMode();
+  const hints = useId();
+  const mirrorToggle = useRef<HTMLInputElement>(null);
   const [fit, setFit] = useState(initialFit);
   const [tracks, setTracks] = useState<{ labels: string[]; selected: number }>({
     labels: [],
@@ -64,8 +68,8 @@ export function PlaybackPanel({
     [episode, source, id, params, setParams, loc.state],
   );
   useEffect(() => {
-    if (video) return playerKeys(video, step, adjacent);
-  }, [video, step, adjacent]);
+    if (video) return playerKeys(video, step, adjacent, togglePlayback);
+  }, [video, step, adjacent, togglePlayback]);
   useEffect(() => {
     if (video) return keepSpeed(video);
   }, [video]);
@@ -156,17 +160,19 @@ export function PlaybackPanel({
           </select>
         </label>
       )}
-      {smart === true && probeMode() === "desktop" && (
+      {smart === true && mode === "desktop" && (
         <label className="pt-option">
           <span>
             <input
               type="checkbox"
               checked={parallel}
+              aria-describedby={`${hints}-parallel`}
+              aria-labelledby={`${hints}-parallel-label`}
               onChange={(e) => setParallelSources(e.target.checked)}
             />{" "}
-            {t("并行选源", "Prepare sources in parallel")}
+            <span id={`${hints}-parallel-label`}>{t("并行选源", "Prepare sources in parallel")}</span>
           </span>
-          <small>
+          <small id={`${hints}-parallel`}>
             {t(
               "前一片源较慢时，提前检测后续候选，可能多用流量。关闭后逐个检测。",
               "Check other candidates when a source is slow. This can use more data. Turn off to check one at a time.",
@@ -174,23 +180,34 @@ export function PlaybackPanel({
           </small>
         </label>
       )}
-      {mirror && (
-        <label className="pt-option">
-          <span>
-            <input
-              type="checkbox"
-              checked={mirror.enabled}
-              onChange={(e) => mirror.setEnabled(e.target.checked)}
-            />{" "}
-            {t("已验证分段镜像", "Verified segment mirrors")}
-          </span>
-          <small>
-            {t(
-              "本集的分段读取较慢时，可从已校验的镜像读取相同内容。",
-              "If a segment is slow, this episode can use a verified copy of the same segment.",
-            )}
-          </small>
-        </label>
+      {mirror?.playbackAvailable && (
+        <div>
+          <label className="pt-option">
+            <span>
+              <input
+                ref={mirrorToggle}
+                type="checkbox"
+                checked={mirror.enabled}
+                aria-describedby={`${hints}-mirror`}
+                aria-labelledby={`${hints}-mirror-label`}
+                onChange={(e) => mirror.setEnabled(e.target.checked)}
+              />
+              <span id={`${hints}-mirror-label`}>{t("已验证分段镜像", "Verified segment mirrors")}</span>
+            </span>
+            <small id={`${hints}-mirror`}>
+              {t("从本站配置的线路读取同一版本的分段，每段经 SHA-256 校验。",
+                "Read segments of this version from configured mirrors. Each mirrored segment is checked with SHA-256.")}
+            </small>
+          </label>
+          {mirror.reset && (
+            <button type="button" onClick={() => {
+              mirror.reset?.();
+              mirrorToggle.current?.focus();
+            }}>
+              {t("恢复此设备的默认设置", "Restore device default")}
+            </button>
+          )}
+        </div>
       )}
       <details className="pt-presets">
         <summary>{t("键盘快捷键", "Keyboard shortcuts")}</summary>

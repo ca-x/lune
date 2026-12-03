@@ -175,6 +175,38 @@
   .plugin-action.icon-btn:hover { background: var(--soft); color: var(--text); }
 }
 .plugin-action.icon-btn:active { background: var(--soft); color: var(--accent); }
+.plugin-settings-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-block-size: 44px;
+  padding-inline: 0.5rem;
+  border: 0;
+  border-radius: 0.55rem;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.plugin-settings-toggle:hover,
+.plugin-settings-toggle[aria-expanded="true"] {
+  color: var(--text);
+  background: var(--soft);
+}
+.smart-source-settings {
+  padding-block: 0.7rem 0.35rem;
+  border-block-start: 1px solid var(--line);
+}
+.smart-source-settings > p {
+  margin: 0;
+  padding-inline: 1rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.smart-source-settings .plugin-label small {
+  margin-block-start: 0.2rem;
+  line-height: 1.45;
+}
 .plugin-tip {
   max-inline-size: min(21rem, calc(100vw - 2rem));
   padding: 0.7rem 0.85rem;

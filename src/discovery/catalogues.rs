@@ -1,8 +1,4 @@
-use super::provider_routes::{
-    self,
-    Channel::{BangumiData, DoubanData},
-    Route,
-};
+use super::provider_routes::{self, Channel::BangumiData, Route};
 use crate::account::{
     User,
     parental::{MediaType, SearchRules},
@@ -328,7 +324,7 @@ pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<L
     if values.iter().any(|row| !row.is_object()) {
         return Err(invalid_response());
     }
-    let items = values
+    let items: Vec<_> = values
         .iter()
         .filter_map(|v| {
             if list == DoubanList::ChildMovies && !child_movie(v) {
@@ -362,10 +358,13 @@ pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<L
                     ..Item::default()
                 });
             }
+            let title = v["title"]
+                .as_str()
+                .filter(|title| !title.trim().is_empty())?;
             Some(Item {
                 url: format!("https://movie.douban.com/subject/{id}/"),
                 id,
-                title: v["title"].as_str()?.into(),
+                title: title.into(),
                 image,
                 subtitle: text(&v["card_subtitle"]),
                 date: text(&v["year"]),
@@ -378,6 +377,18 @@ pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<L
             })
         })
         .collect();
+    if list != DoubanList::ChildMovies
+        && !values.is_empty()
+        && items.is_empty()
+        && !(list == DoubanList::Recommendations
+            && values.iter().all(|row| {
+                row["type"]
+                    .as_str()
+                    .is_some_and(|kind| !kind.is_empty() && !matches!(kind, "movie" | "tv"))
+            }))
+    {
+        return Err(invalid_response());
+    }
     let more = data["total"]
         .as_u64()
         .map_or(values.len() == PAGE_SIZE as usize, |total| {
@@ -449,17 +460,34 @@ pub(super) async fn douban_detail(
     Extension(user): Extension<User>,
 ) -> Result<Json<Detail>> {
     let config = Provider::Douban.config(&state).await?;
+    if q.id == 0 {
+        return Err(Error::bad("Invalid Douban ID"));
+    }
     let url = Url::parse(&format!(
         "https://m.douban.com/rexxar/api/v2/{}/{}",
         q.kind.as_str(),
         q.id
     ))
     .expect("official subject URL");
-    let value =
-        provider_routes::data(&state, &user.username, DoubanData, &config, q.route, url).await?;
-    let title = text(&value["title"]);
-    if title.is_empty() {
-        return Err(super::invalid_response());
+    let detail =
+        provider_routes::douban_subject(&state, &user.username, &config, q.route, url, |value| {
+            douban_detail_data(value, q.id)
+        })
+        .await?;
+    Ok(Json(detail))
+}
+
+fn douban_detail_data(value: &Value, id: u64) -> Result<Detail> {
+    let title = value["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .ok_or_else(invalid_response)?;
+    if value
+        .get("id")
+        .is_some_and(|actual| text(actual).parse::<u64>() != Ok(id))
+    {
+        return Err(invalid_response());
     }
     let image = [
         &value["pic"]["large"],
@@ -475,19 +503,19 @@ pub(super) async fn douban_detail(
         .map(|k| text(&value[k]))
         .find(|s| !s.is_empty())
         .unwrap_or_default();
-    Ok(Json(Detail {
+    Ok(Detail {
         item: Item {
-            id: q.id.to_string(),
-            title,
+            id: id.to_string(),
+            title: title.into(),
             image,
             subtitle: text(&value["original_title"]),
-            url: format!("https://movie.douban.com/subject/{}/", q.id),
+            url: format!("https://movie.douban.com/subject/{id}/"),
             date: text(&value["year"]),
             rating: text(&value["rating"]["value"]),
             ..Default::default()
         },
         summary,
-    }))
+    })
 }
 pub(super) async fn bangumi_detail(
     State(state): State<AppState>,

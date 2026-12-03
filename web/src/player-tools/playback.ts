@@ -54,6 +54,7 @@ export function playerKeys(
   video: HTMLVideoElement,
   step: number,
   adjacent: (delta: number) => boolean,
+  togglePlayback: (video: HTMLVideoElement) => void,
 ) {
   const oldTab = video.getAttribute("tabindex");
   if (oldTab === null) video.tabIndex = 0;
@@ -120,10 +121,7 @@ export function playerKeys(
         ),
       );
     else if (key === " " || key === "k") {
-      if (!event.repeat) {
-        if (video.paused) void video.play().catch(() => {});
-        else video.pause();
-      }
+      if (!event.repeat) togglePlayback(video);
     } else if (key === "m") {
       if (!event.repeat) video.muted = !video.muted;
     } else if (key === "f" && doc.fullscreenEnabled) {

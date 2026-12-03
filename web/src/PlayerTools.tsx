@@ -19,13 +19,20 @@ export type PlayerToolsProps = {
   title: string;
   episode: number;
   url: string;
-  mirror?: { enabled: boolean; setEnabled: (value: boolean) => void };
+  mirror?: {
+    url: string;
+    playbackAvailable: boolean;
+    enabled: boolean;
+    setEnabled: (value: boolean) => void;
+    reset?: () => void;
+  };
 };
 export type Text = (zh: string, en: string) => string;
 type SettingsPage = "playback" | "skip" | "offline" | "danmu";
 type Props = PlayerToolsProps & {
   account: string;
   controls: ArtControls;
+  togglePlayback: (video: HTMLVideoElement) => void;
   webToggle: Ref<HTMLButtonElement>;
   webFullscreen: boolean;
   nativeFullscreen: boolean;
@@ -37,7 +44,7 @@ type Props = PlayerToolsProps & {
 
 export default function PlayerTools({
   account, controls, webToggle, webFullscreen, nativeFullscreen, changeWebFullscreen,
-  changeNativeFullscreen, speed, changeSpeed, ...props
+  changeNativeFullscreen, speed, changeSpeed, togglePlayback, ...props
 }: Props) {
   const t = useText();
   const id = useId();
@@ -153,10 +160,11 @@ export default function PlayerTools({
               </label>
             </div>
           )}
-          <PlaybackPanel {...props} t={t} open={open === "playback"} />
+          <PlaybackPanel {...props} t={t} open={open === "playback"} togglePlayback={togglePlayback} />
           <SkipPanel {...props} t={t} open={open === "skip"} />
           {danmuEnabled && <DanmuPanel key={account} {...props} account={account} t={t} art={controls.art} open={open === "danmu"} />}
-          {capabilities.data?.download && <OfflinePanel {...props} account={account} t={t} open={open === "offline"} serverDownload={serverDownload} />}
+          {capabilities.data?.download && <OfflinePanel key={JSON.stringify([props.url, props.mirror?.url])}
+            {...props} account={account} t={t} open={open === "offline"} serverDownload={serverDownload} />}
         </section>, controls.panel,
       )}
     </>

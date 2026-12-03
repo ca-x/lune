@@ -14,11 +14,11 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 sys.dont_write_bytecode = True
-from smoke import CONFIG, Client, FixtureHandler, check, setup
+from smoke import CONFIG, MOVIE_CATEGORY, Client, FixtureHandler, check, setup
 
 
 ADULT_CATEGORY = '18+ Fixture'
-ORDINARY_CATEGORY = 'Fixture films'
+ORDINARY_CATEGORY = MOVIE_CATEGORY
 ROWS = {
     'fast': [(71, 'Fixture A', ADULT_CATEGORY), (72, 'Fixture B', ORDINARY_CATEGORY),
              (73, 'Fixture C', ADULT_CATEGORY), (74, 'Fixture D', ADULT_CATEGORY)],
@@ -30,7 +30,9 @@ ROWS = {
 class CatalogFixture(FixtureHandler):
     def do_GET(self):
         html = '/site/fast/index.php/vod/detail/id/'
-        if self.path in (html + '72.html', html + '75.html'):
+        if self.path == html + '71.html':
+            self.reply(f'<p>{self.server.origin}/media/missing.m3u8</p>'.encode(), 'text/html')
+        elif self.path in (html + '72.html', html + '75.html'):
             if self.path.endswith('/72.html') and self.server.delay_detail:
                 time.sleep(7)
             self.reply(f'<p>{self.server.origin}/media/live.m3u8</p>'.encode(), 'text/html')
@@ -164,6 +166,11 @@ def decoded(page, start=False):
 
 def playback(context, app, upstream):
     page = context.new_page()
+    page.goto('/')
+    spotlight = page.get_by_role('region', name='In focus')
+    expect(spotlight.get_by_role('heading')).to_have_text('Fixture B')
+    expect(spotlight.get_by_role('button', name='Next featured title')).to_have_count(0)
+    print('PASS  the default Spotlight shows the regular film in an authorized mixed catalogue', flush=True)
     requests = source_requests(page)
     for ident, title, category in [(71, 'Fixture A', ADULT_CATEGORY), (72, 'Fixture B', ORDINARY_CATEGORY)]:
         page.goto('/source-browser?source=fast')

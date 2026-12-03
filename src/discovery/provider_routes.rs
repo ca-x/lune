@@ -22,6 +22,10 @@ use super::{
 mod cache;
 pub(super) use cache::DoubanCache;
 use cache::{CacheKey, ListKey, Poster};
+mod douban_data;
+pub(super) use douban_data::douban_subject;
+pub(crate) use douban_data::{DoubanFailure, douban_suggestions, read_suggestions};
+use douban_data::{FetchResult, Selection};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Channel {
@@ -49,6 +53,7 @@ pub(crate) enum Route {
     Sakura,
     Custom,
     Site,
+    Auto,
 }
 use Route::*;
 
@@ -255,7 +260,7 @@ fn destination(channel: Channel, route: Route, config: &Value, mut official: Url
                 with_prefix(&base, &official, true)
             };
         }
-        Site => return Err(invalid_config()),
+        Site | Auto => return Err(invalid_config()),
     };
     official
         .set_host(Some(host))
@@ -284,6 +289,22 @@ impl<const N: u8> Acceleration<N> {
         Ok((route, destination(channel, route, config, official)?))
     }
 }
+async fn acceleration_enabled(
+    state: &AppState,
+    username: &str,
+    channel: Channel,
+    config: &Value,
+) -> Result<bool> {
+    if matches!(channel, DoubanData | DoubanImage) {
+        state
+            .plugins
+            .service::<super::DoubanCatalog>()?
+            .require(state, username, config)
+            .await?;
+    }
+    crate::plugins::enabled(state, username, channel.plugin_id()).await
+}
+
 async fn plan(
     state: &AppState,
     username: &str,
@@ -292,14 +313,7 @@ async fn plan(
     requested: Option<Route>,
     official: Url,
 ) -> Result<(Route, Url)> {
-    if matches!(channel, DoubanData | DoubanImage) {
-        state
-            .plugins
-            .service::<super::DoubanCatalog>()?
-            .require(state, username, config)
-            .await?;
-    }
-    if !crate::plugins::enabled(state, username, channel.plugin_id()).await? {
+    if !acceleration_enabled(state, username, channel, config).await? {
         return channel.official_only(requested, official);
     }
     // Resolve the native service only after checking this account's preference, before network or cache access.
@@ -323,28 +337,40 @@ async fn plan(
     }
 }
 
+const PROVIDER_TIMEOUT: Duration = Duration::from_secs(18);
 static HTTP: LazyLock<std::result::Result<Client, reqwest::Error>> = LazyLock::new(|| {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(18))
+        .timeout(PROVIDER_TIMEOUT)
         .user_agent(concat!("Lune/", env!("CARGO_PKG_VERSION")))
         .build()
 });
-fn request(channel: Channel, config: &Value, (route, url): (Route, Url)) -> Result<RequestBuilder> {
-    let referer = match url.host_str() {
+
+fn douban_referer((route, url): &(Route, Url)) -> Option<&'static str> {
+    if *route != Direct || url.scheme() != "https" || url.port().is_some() {
+        return None;
+    }
+    match url.host_str() {
         Some("movie.douban.com") => Some("https://movie.douban.com/"),
         Some("m.douban.com") => Some("https://m.douban.com/"),
         _ => None,
-    };
+    }
+}
+
+fn request(channel: Channel, config: &Value, resolved: (Route, Url)) -> Result<RequestBuilder> {
+    // Check the credential boundary against the resolved target, before opening a connection.
+    let referer = douban_referer(&resolved);
+    let cookie = douban_cookie(config, &resolved);
+    let (route, url) = resolved;
+    #[cfg(test)]
+    let url = tests::fixture_destination(url);
     let mut request = HTTP.as_ref().map_err(Error::internal)?.get(url);
     // Only the fixed official Douban data requests receive the site owner's cookie.
     if channel == DoubanData
-        && route == Direct
         && let Some(referer) = referer
     {
         request = request.header(header::REFERER, referer);
-        let cookie = douban_cookie(config, route);
         if !cookie.is_empty() {
             request = request.header(header::COOKIE, cookie);
         }
@@ -354,16 +380,20 @@ fn request(channel: Channel, config: &Value, (route, url): (Route, Url)) -> Resu
     }
     Ok(request)
 }
-fn douban_cookie(config: &Value, route: Route) -> &str {
-    if route == Direct {
+fn douban_cookie<'a>(config: &'a Value, resolved: &(Route, Url)) -> &'a str {
+    if douban_referer(resolved).is_some() {
         super::settings::string(&config["DoubanConfig"], "cookies")
     } else {
         ""
     }
 }
+fn timeout_error() -> Error {
+    Error(StatusCode::GATEWAY_TIMEOUT, "Provider timed out".into())
+}
+
 fn transport(err: reqwest::Error) -> Error {
     if err.is_timeout() {
-        Error(StatusCode::GATEWAY_TIMEOUT, "Provider timed out".into())
+        timeout_error()
     } else {
         upstream_error("Provider unavailable")
     }
@@ -495,9 +525,12 @@ pub(super) struct ListRepresentation {
 }
 
 impl ListRepresentation {
-    fn new(bytes: Bytes) -> Self {
+    fn new(bytes: Bytes, partition: [u8; 32]) -> Self {
         // Compression can change the wire bytes while the normalized JSON stays the same.
-        let etag = format!("W/\"{:x}\"", Sha256::digest(&bytes))
+        let mut hash = Sha256::new();
+        hash.update(partition);
+        hash.update(&bytes);
+        let etag = format!("W/\"{:x}\"", hash.finalize())
             .parse()
             .expect("a SHA-256 entity tag is a valid header value");
         Self { bytes, etag }
@@ -554,12 +587,18 @@ pub(super) async fn douban_listing(
     page: u32,
     list: DoubanList,
 ) -> Result<ListRepresentation> {
-    let resolved = plan(state, username, DoubanData, config, requested, official).await?;
-    let key = ListKey::new(&resolved, douban_cookie(config, resolved.0), list);
+    let routes = douban_data::plan(state, username, config, requested, official).await?;
     let cache = &state.plugins.service::<super::DoubanCatalog>()?.cache;
-    cache
-        .list(key, |validators| {
-            refresh_douban_listing(config, resolved, page, list, validators)
+    routes
+        .load(|resolved, selection| {
+            let key = ListKey::new(&resolved, douban_cookie(config, &resolved), list);
+            async move {
+                cache
+                    .list(key, selection, |validators| {
+                        refresh_douban_listing(config, resolved, page, list, validators, selection)
+                    })
+                    .await
+            }
         })
         .await
 }
@@ -570,19 +609,25 @@ async fn refresh_douban_listing(
     page: u32,
     list: DoubanList,
     validators: UpstreamValidators,
-) -> Result<ListRefresh> {
-    let request = request(DoubanData, config, resolved)?.header(header::ACCEPT, "application/json");
-    let response = validators.apply(request).send().await.map_err(transport)?;
+    selection: Selection,
+) -> FetchResult<ListRefresh> {
+    let route = resolved.0;
+    let request = douban_data::json_request(config, resolved, selection.timeout(PROVIDER_TIMEOUT))?;
+    let response = validators
+        .apply(request)
+        .send()
+        .await
+        .map_err(DoubanFailure::send)?;
     let validators = UpstreamValidators::from_headers(response.headers());
     if response.status() == StatusCode::NOT_MODIFIED {
         return Ok(ListRefresh::NotModified(validators));
     }
-    let response = successful(response)?;
+    let response = douban_data::successful(response, route)?;
     if response.status() != StatusCode::OK {
-        return Err(invalid_response());
+        return Err(DoubanFailure::unavailable(invalid_response()));
     }
-    let data = json_body(response).await?;
-    let listing = catalogues::douban_page(&data, page, list)?;
+    let data = douban_data::json_body(response, douban_data::JSON_LIMIT).await?;
+    let listing = catalogues::douban_page(&data, page, list).map_err(DoubanFailure::unavailable)?;
     let bytes = serde_json::to_vec(&listing).map_err(Error::internal)?;
     Ok(ListRefresh::Updated {
         bytes: Bytes::from(bytes),
@@ -592,32 +637,6 @@ async fn refresh_douban_listing(
 
 pub(super) fn child_movie_image(input: &str) -> String {
     original_image(DoubanImage, input).map_or_else(|_| String::new(), Url::into)
-}
-
-/// Prepare the fixed search endpoint after applying the same account and transport policy as details.
-pub(crate) async fn douban_suggestions(
-    state: &AppState,
-    username: &str,
-    config: &Value,
-    route: Option<Route>,
-    title: &str,
-) -> Result<reqwest::Request> {
-    let mut url =
-        Url::parse("https://movie.douban.com/j/subject_suggest").expect("fixed Douban URL");
-    url.query_pairs_mut().append_pair("q", title);
-    let resolved = plan(state, username, DoubanData, config, route, url).await?;
-    request(DoubanData, config, resolved)?
-        .header(header::ACCEPT, "application/json")
-        .timeout(Duration::from_secs(8))
-        .build()
-        .map_err(Error::internal)
-}
-
-pub(crate) async fn read_suggestions(request: reqwest::Request) -> Result<Value> {
-    let client = HTTP.as_ref().map_err(Error::internal)?;
-    let builder = reqwest::RequestBuilder::from_parts(client.clone(), request);
-    serde_json::from_slice(&body(response(builder).await?, 256 * 1024).await?)
-        .map_err(|_| invalid_response())
 }
 
 #[derive(Deserialize)]

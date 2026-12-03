@@ -7,7 +7,7 @@ mod schedule;
 mod tests;
 
 pub(super) use backup::{Archive, ScheduleArchive};
-pub(crate) use playback::remaining_for_media;
+pub(crate) use playback::viewing_time;
 
 use std::collections::{HashMap, HashSet};
 
@@ -44,13 +44,14 @@ pub(super) const COOKIE_PREFIX: &str = "c.";
 pub(super) const CHILD_VIEWER: &str = "lune:managed-child";
 pub(crate) const SEARCH_DENIED: &str = "这个关键词暂时不能搜索";
 pub(crate) const QUOTA_EXHAUSTED: &str = "今天的观看时间用完了";
+pub(crate) const VIEWING_BLACKOUT: &str = "现在是休息时间，暂时不能播放";
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/parental-control/children", get(children).post(create))
         .route(
             "/api/parental-control/children/{username}",
-            put(edit).delete(remove),
+            put(edit).patch(edit_section).delete(remove),
         )
         .route("/api/parental-control/time", get(playback::time))
         .route("/api/parental-control/content", get(content))
@@ -231,13 +232,7 @@ struct Rules {
 
 impl Rules {
     fn validate(mut self) -> Result<Self, Error> {
-        self.display_name = self.display_name.trim().to_owned();
-        if self.display_name.is_empty()
-            || self.display_name.chars().count() > 40
-            || self.display_name.chars().any(char::is_control)
-        {
-            return Err(Error::bad("昵称需要 1 到 40 个字符"));
-        }
+        self.display_name = display_name(self.display_name)?;
         if let Some(minutes) = self.daily_minutes {
             schedule::validate_minutes(minutes)?;
         }
@@ -253,6 +248,17 @@ impl Rules {
         }
         model.blocked_keywords = Set(json!(self.blocked_keywords));
     }
+}
+
+fn display_name(mut name: String) -> Result<String, Error> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 40 || trimmed.chars().any(char::is_control) {
+        return Err(Error::bad("昵称需要 1 到 40 个字符"));
+    }
+    if trimmed.len() != name.len() {
+        name = trimmed.to_owned();
+    }
+    Ok(name)
 }
 
 fn keywords(words: Vec<String>) -> Result<Vec<String>, Error> {
@@ -308,8 +314,7 @@ impl Default for ViewingRules {
 
 impl ViewingRules {
     fn validate(mut self) -> Result<Self, Error> {
-        self.allowed_types.sort_unstable();
-        self.allowed_types.dedup();
+        deduplicate_types(&mut self.allowed_types);
         self.suggested_keywords = keywords(self.suggested_keywords)?;
         Ok(self)
     }
@@ -354,6 +359,11 @@ impl ViewingRules {
         .await?;
         Ok(())
     }
+}
+
+fn deduplicate_types(types: &mut Vec<MediaType>) {
+    types.sort_unstable();
+    types.dedup();
 }
 
 pub(crate) struct SearchRules {
@@ -471,6 +481,64 @@ struct EditChild {
     secret: Option<String>,
     #[serde(flatten)]
     rules: Rules,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "section",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum EditSection {
+    Account {
+        display_name: String,
+        #[serde(rename = "password")]
+        secret: Option<String>,
+    },
+    Time {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        time_policy_id: Option<String>,
+    },
+    Content {
+        blocked_keywords: Vec<String>,
+        allowed_types: Vec<MediaType>,
+        suggested_keywords: Vec<String>,
+    },
+}
+
+#[derive(Default)]
+struct Changes {
+    display_name: Option<String>,
+    secret: Option<String>,
+    daily_minutes: Option<i32>,
+    blocked_keywords: Option<Vec<String>>,
+    viewing: Option<ViewingChange>,
+}
+
+enum ViewingChange {
+    Full(ViewingRules),
+    Time(Option<String>),
+    Content {
+        allowed_types: Vec<MediaType>,
+        suggested_keywords: Vec<String>,
+    },
+}
+
+impl ViewingChange {
+    fn apply(self, next: &mut ViewingRules) {
+        match self {
+            Self::Full(viewing) => *next = viewing,
+            Self::Time(policy) => next.time_policy_id = policy,
+            Self::Content {
+                allowed_types,
+                suggested_keywords,
+            } => {
+                next.allowed_types = allowed_types;
+                next.suggested_keywords = suggested_keywords;
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -599,8 +667,66 @@ async fn edit(
     Json(input): Json<EditChild>,
 ) -> Result<StatusCode, Error> {
     owner(&user, &check)?;
-    let mut rules = input.rules.validate()?;
-    let hash = if let Some(secret) = input.secret {
+    let rules = input.rules.validate()?;
+    let changes = Changes {
+        display_name: Some(rules.display_name),
+        secret: input.secret,
+        daily_minutes: rules.daily_minutes,
+        blocked_keywords: Some(rules.blocked_keywords),
+        viewing: rules.viewing.map(ViewingChange::Full),
+    };
+    update_child(state, user, name, headers, changes).await
+}
+
+async fn edit_section(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(check): Query<ViewerCheck>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<EditSection>,
+) -> Result<StatusCode, Error> {
+    owner(&user, &check)?;
+    let changes = match input {
+        EditSection::Account {
+            display_name: name,
+            secret,
+        } => Changes {
+            display_name: Some(display_name(name)?),
+            secret,
+            ..Default::default()
+        },
+        EditSection::Time { time_policy_id } => Changes {
+            viewing: Some(ViewingChange::Time(time_policy_id)),
+            ..Default::default()
+        },
+        EditSection::Content {
+            blocked_keywords,
+            mut allowed_types,
+            suggested_keywords,
+        } => {
+            deduplicate_types(&mut allowed_types);
+            Changes {
+                blocked_keywords: Some(keywords(blocked_keywords)?),
+                viewing: Some(ViewingChange::Content {
+                    allowed_types,
+                    suggested_keywords: keywords(suggested_keywords)?,
+                }),
+                ..Default::default()
+            }
+        }
+    };
+    update_child(state, user, name, headers, changes).await
+}
+
+async fn update_child(
+    state: AppState,
+    user: User,
+    name: String,
+    headers: HeaderMap,
+    changes: Changes,
+) -> Result<StatusCode, Error> {
+    let hash = if let Some(secret) = changes.secret {
         validate_secret(&secret)?;
         Some(hash_secret(secret).await.map_err(kdf_error)?)
     } else {
@@ -614,15 +740,21 @@ async fn edit(
         .await?
         .ok_or_else(|| Error(StatusCode::NOT_FOUND, "儿童账号不存在".into()))?;
     let previous = ViewingRules::load(settings.as_ref())?;
-    let viewing = rules.viewing.take().unwrap_or_else(|| previous.clone());
+    let mut viewing = previous.clone();
+    if let Some(change) = changes.viewing {
+        change.apply(&mut viewing);
+    }
     check_assignment(&tx, &viewing).await?;
+    let blocked_keywords = changes.blocked_keywords.map(|words| json!(words));
     let changed = previous.allowed_types != viewing.allowed_types
-        || row.blocked_keywords != json!(rules.blocked_keywords);
+        || blocked_keywords
+            .as_ref()
+            .is_some_and(|words| *words != row.blocked_keywords);
     let stop = changed
         || hash.is_some()
         || previous.time_policy_id != viewing.time_policy_id
         || (viewing.time_policy_id.is_none()
-            && rules
+            && changes
                 .daily_minutes
                 .is_some_and(|minutes| minutes != row.daily_minutes));
     let revision = if changed {
@@ -638,9 +770,21 @@ async fn edit(
     if stop {
         playback::finish(&tx, &name, None).await?;
     }
-    rules.apply(&mut child);
-    child.update(&tx).await.map_err(nickname_error)?;
-    viewing.store(&tx, &name, revision).await?;
+    if let Some(name) = changes.display_name {
+        child.display_name = Set(name);
+    }
+    if let Some(minutes) = changes.daily_minutes {
+        child.daily_minutes = Set(minutes);
+    }
+    if let Some(words) = blocked_keywords {
+        child.blocked_keywords = Set(words);
+    }
+    if child.is_changed() {
+        child.update(&tx).await.map_err(nickname_error)?;
+    }
+    if changed || viewing != previous {
+        viewing.store(&tx, &name, revision).await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

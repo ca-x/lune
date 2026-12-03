@@ -1,6 +1,6 @@
 /** Keep every URL out of the offline manifest, including initialization sections and keys. */
 export type Asset = { url: string; name: string };
-export type Playlist = { manifest: string; assets: Asset[]; transportStream?: Asset[] };
+export type Playlist = { manifest: string; assets: Asset[]; segments: Asset[]; transportStream?: Asset[] };
 
 export function mediaUrl(value: string, base: string): string {
   if (!value.trim() || value.includes("{$")) throw new Error("format");
@@ -60,8 +60,7 @@ export function parsePlaylist(
     files.set(url, asset);
     return asset;
   }
-  let segments = 0;
-  const ordered: Asset[] = [];
+  const segments: Asset[] = [];
   const canJoin = !lines.some((line) => /^#EXT-X-(?:KEY|MAP|BYTERANGE|DISCONTINUITY)(?:[:\-]|$)/.test(line));
   const fragmented = lines.some((line) => line.startsWith("#EXT-X-MAP:"));
   const manifest =
@@ -69,9 +68,8 @@ export function parsePlaylist(
       .map((line) => {
         if (!line || line === "#EXTM3U") return line;
         if (!line.startsWith("#")) {
-          segments++;
           const asset = local(line, fragmented ? "m4s" : "ts");
-          if (canJoin) ordered.push(asset);
+          segments.push(asset);
           return asset.name;
         }
         if (line.startsWith("#EXT-X-KEY:") || line.startsWith("#EXT-X-MAP:")) {
@@ -106,11 +104,12 @@ export function parsePlaylist(
           : "";
       })
       .join("\n") + "\n";
-  if (!segments || !lines.some((l) => l.startsWith("#EXTINF:")))
+  if (!segments.length || !lines.some((l) => l.startsWith("#EXTINF:")))
     throw new Error("format");
   return {
     manifest,
     assets: [...files.values()],
-    transportStream: canJoin && ordered.every((asset) => asset.name.endsWith(".ts")) ? ordered : undefined,
+    segments,
+    transportStream: canJoin && segments.every((asset) => asset.name.endsWith(".ts")) ? segments : undefined,
   };
 }

@@ -14,6 +14,8 @@ type Text = (zh: string, en: string) => string;
 function routeName(group: Group, mode: string, t: Text) {
   const image = group.endsWith("Image");
   switch (mode) {
+    case "auto":
+      return t("自动（失败时换线）", "Automatic (switch on failure)");
     case "direct":
       if (group === "bangumiData")
         return t(
@@ -93,6 +95,7 @@ function RouteField({
     [address, setAddress] = useState(choice?.address || ""),
     [invalid, setInvalid] = useState(false);
   const mode = editing ? "custom" : choice?.mode || site;
+  const autoHint = mode === "auto" && routes.acceleration[group] === true;
   function save(mode?: string, url?: string) {
     try {
       routes.save(
@@ -152,6 +155,7 @@ function RouteField({
         id={`${id}-mode`}
         name={group}
         value={mode}
+        aria-describedby={autoHint ? `${id}-auto` : undefined}
         onChange={(e) =>
           e.target.value === "custom" ? edit() : save(e.target.value)
         }
@@ -165,6 +169,14 @@ function RouteField({
           </option>
         ))}
       </select>
+      {autoHint && (
+        <small id={`${id}-auto`}>
+          {t(
+            "优先连接豆瓣官方，连接或响应异常时尝试备用线路。",
+            "Connect to Douban first and try backup routes when the connection or response fails.",
+          )}
+        </small>
+      )}
       {editing ? (
         <form onSubmit={submit} noValidate>
           <label htmlFor={`${id}-url`}>

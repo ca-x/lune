@@ -312,7 +312,7 @@ def desktop(page, app, upstream):
     expect(card).to_have_attribute('href', re.compile(r'[?&]source=fast(?:&|$)'))
     check(parse_qs(urlsplit(card.get_attribute('href')).query)['id'] == [FILM_ID], 'specific source lost the CMS ID')
     featured_titles(page)
-    page.get_by_role('button', name='Fixture films').click()
+    page.get_by_role('button', name='Movies', exact=True).click()
     browse_filters(page)
     network = page.context.new_cdp_session(page)
     network.send('Network.enable')

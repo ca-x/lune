@@ -9,6 +9,9 @@ use axum::{
 };
 use tower::ServiceExt;
 
+mod automatic;
+pub(super) use automatic::fixture_destination;
+
 const DOUBAN: &str = "https://movie.douban.com/j/search_subjects?tag=a%26b&page_limit=20";
 const COVER: &str = "https://img9.doubanio.com/view/photo/public/p1.jpg?size=small&rev=1";
 const BGM: &str = "https://api.bgm.tv/v0/subjects/17";

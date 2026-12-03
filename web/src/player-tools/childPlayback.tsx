@@ -9,10 +9,10 @@ const LEASE = 8_000;
 const REQUEST_TIMEOUT = 1_350;
 const STALL_TIMEOUT = 1_250;
 
-type Notice = "exhausted" | "occupied" | "connection" | "account" | "forbidden";
+type Notice = "exhausted" | "schedule" | "occupied" | "connection" | "account" | "forbidden";
 type Snapshot = { remaining: number | null; notice?: Notice };
-type Time = { remainingSeconds: number };
-type Permission = Time & { permitted: boolean };
+type Time = { remainingSeconds: number; blockedBySchedule?: boolean };
+type Permission = Time & { permitted: boolean; blockedInMillis?: number };
 type Signal = { playerId: string; sequence: number; playing: boolean };
 type Request = { signal: Signal; controller: AbortController; started: number; playback: number };
 
@@ -69,6 +69,7 @@ function connect(video: HTMLVideoElement, username: string, update: (snapshot: S
   let heartbeat: number | undefined;
   let leaseEnd = 0;
   let quotaEnd = 0;
+  let blackoutStart = Infinity;
   let position = video.currentTime;
   let lastAdvance = 0;
   let resumeOnAdvance = false;
@@ -124,7 +125,10 @@ function connect(video: HTMLVideoElement, username: string, update: (snapshot: S
     advanced(now);
     const stallAt = lastAdvance + STALL_TIMEOUT;
     const left = Math.max(0, Math.ceil((quotaEnd - now) / 1000));
-    if (!left) {
+    if (now >= blackoutStart) {
+      publish(left, "schedule");
+      block("schedule");
+    } else if (!left) {
       publish(0, "exhausted");
       block("exhausted");
     } else if (now >= leaseEnd) {
@@ -134,7 +138,7 @@ function connect(video: HTMLVideoElement, username: string, update: (snapshot: S
       buffer();
     } else {
       publish(left);
-      timer = window.setTimeout(tick, Math.min(stallAt, leaseEnd, quotaEnd - (left - 1) * 1000) - now);
+      timer = window.setTimeout(tick, Math.min(stallAt, leaseEnd, blackoutStart, quotaEnd - (left - 1) * 1000) - now);
     }
   }
 
@@ -165,11 +169,12 @@ function connect(video: HTMLVideoElement, username: string, update: (snapshot: S
       if (disposed || current !== request || request.playback !== playback) return;
       const remaining = seconds(result);
       if (typeof result.permitted !== "boolean") throw new Error("Invalid playback permission");
+      const restriction = result.blockedBySchedule ? "schedule" : remaining === 0 ? "exhausted" : undefined;
       if (!signal.playing) {
         const notice = snapshot.notice === "exhausted" ? undefined : snapshot.notice;
-        publish(remaining, remaining === 0 ? "exhausted" : notice);
+        publish(remaining, restriction ?? notice);
       } else if (!result.permitted || remaining === 0) {
-        const notice = remaining === 0 ? "exhausted" : "occupied";
+        const notice = restriction ?? "occupied";
         publish(remaining, notice);
         block(notice);
       } else if (video.paused || video.ended) {
@@ -178,6 +183,8 @@ function connect(video: HTMLVideoElement, username: string, update: (snapshot: S
         phase = "watching";
         leaseEnd = started + LEASE;
         quotaEnd = started + remaining * 1000;
+        blackoutStart = typeof result.blockedInMillis === "number" && Number.isFinite(result.blockedInMillis)
+          ? started + Math.max(0, result.blockedInMillis) : Infinity;
         tick();
         if (phase === "watching") scheduleHeartbeat();
       }
@@ -222,8 +229,8 @@ function connect(video: HTMLVideoElement, username: string, update: (snapshot: S
       block("connection");
       return;
     }
-    if (snapshot.remaining === 0) {
-      block("exhausted");
+    if (snapshot.notice === "schedule" || snapshot.remaining === 0) {
+      block(snapshot.notice === "schedule" ? "schedule" : "exhausted");
       refresh();
       return;
     }
@@ -264,7 +271,7 @@ function connect(video: HTMLVideoElement, username: string, update: (snapshot: S
     void fetchWithTimeout<Time>(timeUrl, check.signal).then((result) => {
       if (!stillCurrent()) return;
       const remaining = seconds(result);
-      publish(remaining, remaining === 0 ? "exhausted" : snapshot.notice === "occupied" ? "occupied" : undefined);
+      publish(remaining, result.blockedBySchedule ? "schedule" : remaining === 0 ? "exhausted" : snapshot.notice === "occupied" ? "occupied" : undefined);
     }).catch((error: unknown) => {
       if (stillCurrent()) publish(snapshot.remaining, failure(error));
     });
@@ -314,6 +321,7 @@ export function ChildPlaybackStatus({ remaining, notice }: Snapshot) {
   const t = useText();
   const messages: Record<Notice, string> = {
     exhausted: t("观看时间已用完。", "Your viewing time is up."),
+    schedule: t("现在是休息时间，暂时不能播放。", "It’s break time. You can watch again later."),
     occupied: t("这个账号正在其他页面播放。先暂停那边，再点播放。", "This account is playing on another page. Pause it there, then press Play here."),
     connection: t("暂时无法确认观看时间。请检查网络后再点播放。", "Viewing time could not be checked. Check your connection, then press Play again."),
     account: t("登录账号已切换。请重新打开播放页面。", "The signed-in account changed. Reopen this playback page."),

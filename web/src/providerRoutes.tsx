@@ -23,6 +23,7 @@ const tencent = "cmliussss-cdn-tencent",
   ali = "cmliussss-cdn-ali";
 export const modes: Record<Group, string[]> = {
   doubanData: [
+    "auto",
     "direct",
     "cors-proxy-zwei",
     tencent,

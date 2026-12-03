@@ -1,5 +1,6 @@
+import { needsConservativeMedia, signedRelayUrl } from "../smartSources";
 import { mediaUrl, parsePlaylist, type Playlist } from "./playlist";
-import { transfer } from "./transfer";
+import { transfer, type VerifiedRelay } from "./transfer";
 import { Zip, type Disk } from "./zip";
 
 export type Plan = {
@@ -7,6 +8,7 @@ export type Plan = {
   url: string;
   playlist?: Playlist;
   size?: number;
+  verified?: VerifiedRelay;
 };
 export type ExportFormat = "original" | "zip" | "ts" | "mp4";
 export function availableFormats(plan: Plan): ExportFormat[] {
@@ -19,12 +21,32 @@ export type Progress = {
   parts: number;
   retry: boolean;
 };
+
+type MirrorScope = { Playlist?: string; Segment?: { playlist: string; sha256: string } };
+function mirrorScope(url: string): MirrorScope | undefined {
+  if (!signedRelayUrl(url)) return;
+  const match = /^\/api\/media\/relay\/([\w-]+)\.[\w-]+\/stream\.[a-z0-9]+$/i.exec(new URL(url).pathname);
+  if (!match) return;
+  try {
+    // The grant advertises scope. The relay authenticates it and verifies the bytes on GET.
+    const bytes = Uint8Array.from(atob(match[1].replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes))?.mirror;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function prepare(
   input: string,
   signal: AbortSignal,
+  route?: "verified-mirrors",
 ): Promise<Plan> {
   let url = mediaUrl(input, location.href);
+  const verified = route === "verified-mirrors" ? { saveData: needsConservativeMedia } : undefined;
+  const root = verified ? mirrorScope(url)?.Playlist : undefined;
+  if (verified && !root) throw new Error("format");
   for (let depth = 0; depth < 4; depth++) {
+    if (root && mirrorScope(url)?.Playlist !== root) throw new Error("format");
     let text = "",
       bytes = 0,
       finalUrl = url;
@@ -75,14 +97,24 @@ export async function prepare(
         };
         return false;
       },
+      undefined,
+      verified,
     );
-    if (file) return file;
+    if (file) {
+      if (verified) throw new Error("format");
+      return file;
+    }
     const playlist = parsePlaylist(text + decoder.decode(), finalUrl);
     if ("variant" in playlist) {
       url = playlist.variant;
       continue;
     }
-    return { ext: "zip", url, playlist };
+    if (root && (!playlist.assets.every((asset) => signedRelayUrl(asset.url)) ||
+      !playlist.segments.every((asset) => {
+        const segment = mirrorScope(asset.url)?.Segment;
+        return segment?.playlist === root && /^[0-9a-f]{64}$/.test(segment.sha256);
+      }))) throw new Error("format");
+    return { ext: "zip", url, playlist, verified };
   }
   throw new Error("format");
 }
@@ -133,6 +165,7 @@ async function exportEpisode(
         return true;
       },
       () => report(true),
+      plan.verified,
     );
     part++;
     report();

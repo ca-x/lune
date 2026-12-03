@@ -145,6 +145,58 @@ def stalled_direct(app, browser, opts, engine, pause=False, switch=False):
         ctx.close()
 
 
+def play_on_transport_error(app, browser, opts):
+    ctx, page, errors, _ = shared["launch"](app, browser, opts, "en-US", 1280)
+    ctx.route("**/media/film.mp4", lambda route: route.abort())
+    ctx.add_init_script("""document.addEventListener('error', ({target}) => {
+        if (!(target instanceof HTMLVideoElement) || !target.currentSrc.endsWith('/media/film.mp4')) return;
+        target.focus();
+        window.playDuringFailure = !target.dispatchEvent(new KeyboardEvent('keydown', {
+          key: ' ', code: 'Space', bubbles: true, cancelable: true,
+        }));
+      }, true);""")
+    try:
+        page.goto(app.client.origin + "/play?source=original&id=71&episode=1")
+        page.wait_for_function("window.playDuringFailure === true")
+        shared["frames"](page)
+        assert "/api/media/relay/" in page.locator("video").evaluate("video => video.currentSrc")
+        assert not errors, errors
+        print("PASS Play requested during a transport error starts the signed fallback", flush=True)
+    finally:
+        ctx.close()
+
+
+def play_before_source(app, browser, opts, gesture):
+    ctx, page, errors, _ = shared["launch"](app, browser, opts, "en-US", 1280)
+    ctx.add_init_script("""const open = IDBFactory.prototype.open;
+        IDBFactory.prototype.open = function(name, ...args) {
+          if (name === 'lune-offline-folders') {
+            window.waitingForLocalVideo = true;
+            return {};
+          }
+          return open.call(this, name, ...args);
+        };""")
+    try:
+        page.goto(app.client.origin + "/play?source=original&id=71&episode=1")
+        video = page.locator("video")
+        page.wait_for_function("window.waitingForLocalVideo && document.querySelector('video')")
+        assert not video.evaluate("video => video.currentSrc")
+        if gesture == "click":
+            page.get_by_role("button", name="Play", exact=True).click()
+        else:
+            video.press("Space")
+        if gesture == "cancel":
+            video.press("Space")
+            page.wait_for_function("document.querySelector('video')?.readyState >= 3")
+            assert video.evaluate("video => video.paused && video.currentTime === 0")
+        else:
+            shared["frames"](page)
+        assert not errors, errors
+        print(f"PASS {gesture} while finding a local copy controls the eventual source", flush=True)
+    finally:
+        ctx.close()
+
+
 def mirrors(app, upstream, browser, opts):
     ctx, page, errors, _ = shared["launch"](
         app, browser, opts, "en-US", 1200, save_data=False
@@ -159,7 +211,8 @@ def mirrors(app, upstream, browser, opts):
         v.wait_for()
         v.press("Space")
         shared["frames"](page)
-        page.get_by_role("button", name="Playback", exact=True).click()
+        page.locator(".art-video-player").hover()
+        page.get_by_role("button", name="Player settings", exact=True).click()
         toggle = page.get_by_role("checkbox", name="Verified segment mirrors")
         expect(toggle).not_to_be_checked()
         expect(
@@ -188,7 +241,8 @@ def mirrors(app, upstream, browser, opts):
         page.wait_for_timeout(700)
         assert len(upstream.replica) == count
         page.get_by_role("button", name="Next episode 02").click()
-        page.get_by_role("button", name="Playback", exact=True).click()
+        page.locator(".art-video-player").hover()
+        page.get_by_role("button", name="Player settings", exact=True).click()
         expect(toggle).to_have_count(0)
         assert not errors, errors
         print(
@@ -246,6 +300,8 @@ def cancellation(app, browser, opts):
         app, browser, opts, "en-US", 1200, {"candidates": hints}, save_data=False
     )
     ctx.add_init_script("""localStorage.setItem('lune.parallelSources','true');
+      // Held requests may change Chromium's network estimate during this desktop case.
+      Object.defineProperty(navigator, 'connection', {value:{saveData:false,effectiveType:'4g'}});
       window.samples=[]; const fetchOriginal=window.fetch; window.fetch=function(url,options){
         if (typeof url==='string' && url.endsWith('/smart-source/probe')) {
           const sample={aborted:false}; samples.push(sample);
@@ -264,7 +320,7 @@ def cancellation(app, browser, opts):
     ctx.route("**/api/plugins/smart-source/probe", handle)
     try:
         page.goto(shared["address"](app), wait_until="domcontentloaded")
-        page.wait_for_function("samples.length===2")
+        page.wait_for_function("samples.length===2 && samples.every(sample=>!sample.aborted)")
         page.get_by_role("checkbox", name="Prepare sources in parallel").uncheck()
         page.wait_for_function("samples.slice(0,2).every(s=>s.aborted)")
         for route in held:
@@ -436,6 +492,9 @@ if __name__ == "__main__":
         app.client.json(shared["CONFIG"], method="PUT", data=cfg)
         b = pw.chromium.launch(executable_path=opts.chromium)
         try:
+            play_on_transport_error(app, b, opts)
+            for gesture in ("keyboard", "click", "cancel"):
+                play_before_source(app, b, opts, gesture)
             for engine in ["native", "mse"]:
                 for pause, switch in [
                     (False, False),

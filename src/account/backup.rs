@@ -35,7 +35,7 @@ use std::{collections::BTreeSet, io::Read};
 use subtle::ConstantTimeEq;
 
 const MAGIC: &[u8; 8] = b"LUNEDAT1";
-const SNAPSHOT_VERSION: u8 = 2;
+const SNAPSHOT_VERSION: u8 = 3;
 pub(super) const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]

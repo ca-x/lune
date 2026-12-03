@@ -7,7 +7,9 @@ pub(crate) use ai::{
 mod catalogues;
 mod library;
 pub(crate) use library::DoubanCatalog;
-pub(crate) use provider_routes::{Route as DataRoute, douban_suggestions, read_suggestions};
+pub(crate) use provider_routes::{
+    DoubanFailure, Route as DataRoute, douban_suggestions, read_suggestions,
+};
 mod feeds;
 mod provider_routes;
 pub(crate) use provider_routes::{Acceleration, public_defaults as provider_defaults};

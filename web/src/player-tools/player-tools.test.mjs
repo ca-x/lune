@@ -254,16 +254,17 @@ test("ZIP entry retry rolls back data and CRC; central directory addresses actua
   assert.equal(data.readUInt32LE(dir + 42), 0);
   assert.equal(data.subarray(40, 49).toString(), "123456789");
 });
-for (const behavior of ["resume", "restart", "mismatch"])
+for (const behavior of ["resume", "restart", "mismatch", "verified"])
   test(`interrupted native download handles ${behavior}`, async (t) => {
     const calls = [];
+    let saveData = false;
     const server = createServer((req, res) => {
-      calls.push([req.headers.range, req.headers["if-range"]]);
+      calls.push([req.headers.range, req.headers["if-range"], req.headers["save-data"]]);
       if (calls.length === 1) {
         res.writeHead(200, { "content-length": 6, etag: '"first"' });
         res.write("abc");
         setTimeout(() => res.destroy(), 50);
-      } else if (behavior === "restart") {
+      } else if (behavior === "restart" || behavior === "verified") {
         res.writeHead(200, { "content-length": 6, etag: '"new"' });
         res.end("ABCDEF");
       } else {
@@ -293,6 +294,9 @@ for (const behavior of ["resume", "restart", "mismatch"])
           await disk.seek(0);
         },
       },
+      undefined,
+      () => { saveData = true; },
+      behavior === "verified" ? { saveData: () => saveData } : undefined,
     );
     if (behavior === "mismatch")
       await assert.rejects(job, { message: "range" });
@@ -304,8 +308,8 @@ for (const behavior of ["resume", "restart", "mismatch"])
       );
     }
     assert.deepEqual(calls, [
-      [undefined, undefined],
-      ["bytes=3-", '"first"'],
+      [undefined, undefined, undefined],
+      behavior === "verified" ? [undefined, undefined, "on"] : ["bytes=3-", '"first"', undefined],
     ]);
   });
 test("cancels during retry backoff without fetching again", async (t) => {

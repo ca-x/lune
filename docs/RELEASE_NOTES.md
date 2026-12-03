@@ -1,4 +1,18 @@
-# 月白 0.3.11 · LUNE 0.3.11
+# 月白 0.3.12 · LUNE 0.3.12
+
+- 家长控制将儿童账号、观看时间和内容设置分为独立页签，分别保存。时间表支持为每个儿童分配策略，分别设置周内、周末额度和每周可观看或禁播时段。规则可单独启停，重叠时禁播优先。
+- 「智能选源」插件设置可控制并行准备与分段镜像。符合条件的 HLS 视频可在播放器的下载面板选择通过已验证的镜像并行下载分段。
+- 「豆瓣资料加速」新增自动模式。当前线路发生临时故障时可切换到备用线路。片单按线路缓存并支持条件请求。
+- 改进视频播放。分类页优先读取原片源的结构化详情，给慢片源留出更多起播时间。播放器会保留切换线路时的播放操作。首页焦点从常规分类选取影片。
+- 数据库事务一并保存时间额度和播放时段。升级保留现有时间策略和已用时长，加密备份也包含播放时段。回退到 0.3.11 时，请使用升级前的数据库快照或加密备份。
+
+- Parental controls give account details, viewing time and content settings their own tabs and save actions. Assign a policy to each child with separate weekday and weekend allowances and weekly viewing or blocked periods. Rules can be enabled individually, and blocked periods take priority.
+- Smart Source settings expose parallel preparation and segment mirrors. Eligible HLS videos can use verified mirrors for parallel segment downloads from the player's download panel.
+- Douban acceleration adds an automatic mode that switches routes after temporary failures. Lists are cached per route and support conditional requests.
+- Video playback from a category opens structured details from the original source and gives slower sources more time to start. The player remembers a play request made while switching transports. The home spotlight draws titles from standard categories.
+- Daily allowances and viewing schedules are saved in the same database transaction. The upgrade keeps existing policies and recorded watch time, and encrypted backups include viewing schedules. To return to 0.3.11, restore a database snapshot or encrypted backup taken before upgrading.
+
+## 月白 0.3.11 · LUNE 0.3.11
 
 - 家长可为每个孩子单独开启电影、剧集、动漫和短剧。儿童片库默认显示豆瓣电影。
 - 每个孩子可收到自己的推荐搜索词，点一下即可搜索，再从结果中选择影片播放。

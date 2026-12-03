@@ -95,6 +95,9 @@ def run(browser, app, upstream):
     parent.get_by_role('link', name='Parental controls settings').click()
     expect(parent.get_by_role('heading', name='Parental controls')).to_be_visible()
     dialog = parent.get_by_role('dialog')
+    policies_tab = parent.get_by_role('tab', name='Manage policies')
+    children_tab = parent.get_by_role('tab', name='Child accounts')
+    policies_tab.click()
     parent.get_by_role('button', name='Add time policy').click()
     dialog.get_by_label('Policy name').fill('School plan')
     dialog.get_by_label('Mon–Fri (min per day)').fill('1')
@@ -104,6 +107,7 @@ def run(browser, app, upstream):
     assert adult.request.post(origin + POLICIES, data={'name': 'Second plan', 'weekdayMinutes': 3, 'weekendMinutes': 5}).ok
     parent.reload()
     expect(parent.get_by_role('heading', name='Second plan')).to_be_visible()
+    children_tab.click()
     parent.get_by_role('button', name='Add child account').click()
     dialog.get_by_label('Username').fill(USERNAME)
     dialog.get_by_label('Display name').fill(DISPLAY)
@@ -119,6 +123,7 @@ def run(browser, app, upstream):
     expect(parent.get_by_role('heading', name=DISPLAY)).to_be_visible()
     family = adult.request.get(origin + CHILDREN).json()
     second = next(p for p in family['timePolicies'] if p['name'] == 'Second plan')
+    school = next(p for p in family['timePolicies'] if p['name'] == 'School plan')
     assert adult.request.post(origin + CHILDREN, data={'username': 'star_reader', 'displayName': 'Star Reader',
                               'password': PASSCODE, 'blockedKeywords': [], 'viewing': {'timePolicyId': second['id'],
                               'allowedTypes': ['series'], 'suggestedKeywords': ['Star map']}}).ok
@@ -126,13 +131,55 @@ def run(browser, app, upstream):
     expect(parent.get_by_role('heading', name='Star Reader')).to_be_visible()
     capture(parent, 'parental-settings-desktop')
     parent.set_viewport_size({'width': 320, 'height': 740})
+    policies_tab.click()
     parent.get_by_role('button', name='Edit policy Second plan').click()
     expect(dialog.get_by_label('Mon–Fri (min per day)')).to_have_value('3')
     expect(dialog.get_by_label('Sat–Sun (min per day)')).to_have_value('5')
+    dialog.get_by_role('button', name='Add time window').click()
+    rule = dialog.get_by_role('group', name='Time window 1', exact=True)
+    for day in ('Mon', 'Tue', 'Wed', 'Thu'):
+        rule.get_by_role('checkbox', name=day, exact=True).uncheck()
+    expect(rule.get_by_text('Continues into the next day.')).to_be_visible()
+    dialog.get_by_role('button', name='Add time window').click()
+    rule = dialog.get_by_role('group', name='Time window 2', exact=True)
+    rule.get_by_role('button', name='Weekends').click()
+    rule.get_by_role('checkbox', name='Block all day').check()
+    rule.get_by_role('switch').uncheck()
+    dialog.get_by_role('button', name='Add time window').click()
+    rule = dialog.get_by_role('group', name='Time window 3', exact=True)
+    rule.get_by_role('combobox', name='Window type').select_option('allow')
+    rule.get_by_role('button', name='Every day').click()
+    rule.get_by_role('checkbox', name='Allow all day').check()
     assert dialog.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
     capture(parent, 'parental-policy-mobile')
-    dialog.get_by_role('button', name='Cancel', exact=True).click()
+    dialog.get_by_role('button', name='Save policy').click()
+    expect(dialog).to_have_count(0)
+    parent.get_by_role('tab', name='Schedule').click()
+    parent.get_by_role('combobox', name='View time policy').select_option(label='Second plan')
+    hours = parent.get_by_role('list', name='Daily blackout hours')
+    expect(hours.get_by_role('listitem').filter(has_text='Fri')).to_contain_text('21:00–24:00')
+    expect(hours.get_by_role('listitem').filter(has_text='Sat')).to_contain_text('00:00–07:00')
+    expect(hours.get_by_role('listitem').filter(has_text='Sun')).to_contain_text('No blackout')
+    parent.get_by_role('button', name='Viewing hours', exact=True).click()
+    open_hours = parent.get_by_role('list', name='Daily viewing hours')
+    expect(open_hours.get_by_role('listitem').filter(has_text='Sat')).to_contain_text('07:00–24:00')
+    expect(open_hours.get_by_role('listitem').filter(has_text='Sun')).to_contain_text('All day')
+    parent.get_by_role('button', name='Blackout hours', exact=True).click()
+    assert parent.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    capture(parent, 'parental-schedule-mobile')
     parent.set_viewport_size({'width': 1260, 'height': 900})
+    capture(parent, 'parental-schedule-desktop')
+    parent_mobile = browser.new_context(locale='zh-CN', viewport={'width': 390, 'height': 844}, color_scheme='dark',
+                                        is_mobile=True, has_touch=True, service_workers='block', storage_state=adult.storage_state())
+    preview = parent_mobile.new_page()
+    visit(preview, '/parental-control?tab=schedule')
+    preview.get_by_role('combobox', name='查看时间策略').select_option(label='Second plan')
+    expect(preview.get_by_role('heading', name='每周时间表')).to_be_visible()
+    assert preview.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    capture(preview, 'parental-schedule-mobile-zh')
+    parent_mobile.close()
+    assert adult.request.put(origin + POLICIES + '/' + second['id'], data={**second, 'windows': []}).ok
+    children_tab.click()
 
     visit(viewer, '/login')
     expect(viewer).to_have_url(re.compile(r'/kids$'))
@@ -196,6 +243,15 @@ def run(browser, app, upstream):
     viewer.wait_for_timeout(3_200)
     assert time(child) == paused
     capture(viewer, 'kids-playback-desktop')
+    last_position = video.evaluate('(video) => video.currentTime')
+    video.evaluate('(video) => video.play()')
+    viewer.wait_for_function('(from) => document.querySelector("video").currentTime > from + 0.2', arg=last_position)
+    assert adult.request.put(origin + POLICIES + '/' + school['id'], data={**school, 'windows': [
+        {'access': 'block', 'days': list(range(1, 8)), 'enabled': True, 'mode': 'all-day'}]}).ok
+    expect(viewer.get_by_role('status').filter(has_text='It’s break time.')).to_be_visible(timeout=9_000)
+    assert video.evaluate('(v) => v.paused') and time(child) > 0
+    assert child.request.get(video.evaluate('(v) => v.currentSrc')).status == 403
+    assert adult.request.put(origin + POLICIES + '/' + school['id'], data={**school, 'windows': []}).ok
     viewer.get_by_role('button', name='Save', exact=True).click()
     expect(viewer.get_by_role('button', name='Saved', exact=True)).to_be_visible()
     assert adult.request.get(origin + '/api/favorites').json() == {}
@@ -203,6 +259,7 @@ def run(browser, app, upstream):
     expect(viewer.get_by_role('link', name=TITLE, exact=True)).to_be_visible()
     viewer.get_by_role('link', name=TITLE, exact=True).click()
     expect(video).to_be_visible()
+    viewer.wait_for_function('document.querySelector("video")?.readyState >= 2')
     # Seed previously used time in the temporary fixture, then exhaust the balance by playing.
     with sqlite3.connect(upstream.media_dir.parent / 'lune.sqlite3') as connection:
         updated = connection.execute('UPDATE child_watch SET used_millis = ? WHERE username = ?', (56_000, USERNAME))
@@ -226,18 +283,42 @@ def run(browser, app, upstream):
     expect(phone.get_by_role('link', name=TITLE, exact=True)).to_be_visible()
 
     parent.get_by_role('button', name=f'Edit {DISPLAY}').click()
+    dialog.get_by_role('tab', name='Content & search').click()
     dialog.get_by_role('checkbox', name='Movies', exact=True).uncheck()
     dialog.get_by_role('checkbox', name='Animation', exact=True).check()
-    dialog.get_by_role('button', name='Save', exact=True).click()
+    dialog.get_by_role('button', name='Save content settings').click()
+    expect(dialog.get_by_role('status').filter(has_text='Saved.')).to_be_visible()
     expect(phone.get_by_role('link', name=TITLE, exact=True)).to_have_count(0, timeout=9_000)
     assert child.request.get(origin + '/api/parental-control/movies').status == 403
 
-    parent.get_by_role('button', name=f'Edit {DISPLAY}').click()
+    account_tab = dialog.get_by_role('tab', name='Account', exact=True)
+    time_tab = dialog.get_by_role('tab', name='Viewing time', exact=True)
+    content_tab = dialog.get_by_role('tab', name='Content & search', exact=True)
+    account_tab.click()
     dialog.get_by_label('New password (optional)').fill(NEW_PASSCODE)
-    dialog.get_by_role('checkbox', name='Movies', exact=True).check()
+    account_tab.press('ArrowRight')
+    expect(time_tab).to_be_focused()
+    expect(account_tab).to_have_attribute('aria-selected', 'true')
+    time_tab.press('Enter')
     dialog.get_by_label('Time policy', exact=True).select_option(label='Second plan')
-    dialog.get_by_role('button', name='Save', exact=True).click()
-    expect(parent.get_by_role('status').filter(has_text='Child account saved.')).to_be_visible()
+    content_tab.click()
+    dialog.get_by_role('checkbox', name='Movies', exact=True).check()
+    dialog.get_by_role('button', name='Save content settings').click()
+    expect(dialog.get_by_role('status').filter(has_text='Saved.')).to_be_visible()
+    original = next(k for k in adult.request.get(origin + CHILDREN).json()['children'] if k['username'] == USERNAME)
+    assert original['viewing']['timePolicyId'] == school['id'] and 'movie' in original['viewing']['allowedTypes']
+    assert child.request.get(origin + '/api/session').ok
+    time_tab.click()
+    expect(dialog.get_by_label('Time policy', exact=True)).to_have_value(second['id'])
+    dialog.get_by_role('button', name='Save time policy').click()
+    expect(dialog.get_by_role('status').filter(has_text='Saved.')).to_be_visible()
+    account_tab.click()
+    expect(dialog.get_by_label('New password (optional)')).to_have_value(NEW_PASSCODE)
+    capture(parent, 'parental-edit-account-desktop')
+    dialog.get_by_role('button', name='Save account').click()
+    expect(dialog.get_by_role('status').filter(has_text='Saved.')).to_be_visible()
+    expect(dialog.get_by_label('New password (optional)')).to_have_value('')
+    dialog.get_by_role('button', name='Close', exact=True).click()
     assert child.request.get(origin + '/api/session').status == 401
     assert mobile.request.get(origin + '/api/session').status == 401
     visit(viewer, '/kids')

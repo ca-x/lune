@@ -23,11 +23,14 @@ use crate::{
 
 const LEASE_MILLIS: i64 = 8_000;
 
-pub(super) fn date(timestamp: i64) -> NaiveDate {
+pub(super) fn local_time(timestamp: i64) -> DateTime<Local> {
     DateTime::from_timestamp_millis(timestamp)
         .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
         .with_timezone(&Local)
-        .date_naive()
+}
+
+pub(super) fn date(timestamp: i64) -> NaiveDate {
+    local_time(timestamp).date_naive()
 }
 
 pub(super) fn day(timestamp: i64) -> i32 {
@@ -107,34 +110,38 @@ pub(super) fn usage(watch: Option<watch::Model>, minutes: i32, now: i64) -> (i64
     )
 }
 
-async fn read(db: &impl ConnectionTrait, user: &str) -> Result<i64, Error> {
+async fn read(db: &impl ConnectionTrait, user: &str) -> Result<Remaining, Error> {
     let profile = profile::Entity::find_by_id(user)
         .one(db)
         .await?
         .ok_or_else(Error::unauthorized)?;
     let watch = watch::Entity::find_by_id(user).one(db).await?;
     let now = now();
-    let minutes = schedule::assigned_minutes(db, user, profile.daily_minutes, now).await?;
-    Ok(usage(watch, minutes, now).1)
+    let schedule = schedule::assigned_time(db, user, profile.daily_minutes, now).await?;
+    Ok(Remaining {
+        remaining_seconds: usage(watch, schedule.minutes, now).1,
+        blocked_by_schedule: schedule.blocked(now),
+    })
 }
 
-pub(crate) async fn remaining_for_media(
+pub(crate) async fn viewing_time(
     state: &AppState,
     user: &str,
     headers: &HeaderMap,
-) -> Result<i64, Error> {
+) -> Result<Remaining, Error> {
     let tx = read_snapshot(&state.db).await?;
     crate::account::require_live_session(&tx, user, headers).await?;
     require_enabled(&tx, &state.owner).await?;
-    let seconds = read(&tx, user).await?;
+    let time = read(&tx, user).await?;
     tx.commit().await?;
-    Ok(seconds)
+    Ok(time)
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Remaining {
-    remaining_seconds: i64,
+pub(crate) struct Remaining {
+    pub(crate) remaining_seconds: i64,
+    pub(crate) blocked_by_schedule: bool,
 }
 
 pub(super) async fn time(
@@ -147,8 +154,7 @@ pub(super) async fn time(
     if user.role != "child" {
         return Err(Error::forbidden());
     }
-    let remaining_seconds = remaining_for_media(&state, &user.username, &headers).await?;
-    Ok(Json(Remaining { remaining_seconds }))
+    Ok(Json(viewing_time(&state, &user.username, &headers).await?))
 }
 
 #[derive(Deserialize)]
@@ -162,8 +168,11 @@ pub(super) struct Heartbeat {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Clock {
-    remaining_seconds: i64,
+    #[serde(flatten)]
+    time: Remaining,
     permitted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked_in_millis: Option<i64>,
 }
 
 pub(super) async fn update(
@@ -218,16 +227,27 @@ async fn tick(
         .is_none_or(|row| input.sequence > row.sequence);
     let held =
         watch.session.as_deref() == Some(&digest) && watch.player.as_deref() == Some(&player);
-    let minutes =
-        schedule::assigned_minutes(tx, &profile.username, profile.daily_minutes, now).await?;
-    let remaining = remaining_millis(&watch, minutes);
+    let schedule =
+        schedule::assigned_time(tx, &profile.username, profile.daily_minutes, now).await?;
+    let blocked = schedule.blocked(now);
+    let remaining = remaining_millis(&watch, schedule.minutes);
+    let expires = if above {
+        expires_at(now, remaining)
+    } else {
+        watch.expires
+    };
+    let boundary = if input.playing && remaining > 0 && !blocked {
+        schedule.blackout_boundary(now, expires)
+    } else {
+        None
+    };
     let permitted = if above {
-        let available = remaining > 0 && (watch.session.is_none() || held);
+        let available = !blocked && remaining > 0 && (watch.session.is_none() || held);
         if input.playing && available {
             watch.session = Some(digest.clone());
             watch.player = Some(player.clone());
             watch.through = now.max(watch.through);
-            watch.expires = expires_at(now, remaining);
+            watch.expires = boundary.unwrap_or(expires);
         } else if held {
             clear(&mut watch);
         }
@@ -250,12 +270,17 @@ async fn tick(
         // A repeated command can read today's balance. It cannot extend its lease or take a new one.
         input.playing
             && held
+            && !blocked
             && remaining > 0
             && cursor.is_some_and(|row| row.sequence == input.sequence)
     };
     Ok(Clock {
-        remaining_seconds: (remaining + 999) / 1000,
+        time: Remaining {
+            remaining_seconds: (remaining + 999) / 1000,
+            blocked_by_schedule: blocked,
+        },
         permitted,
+        blocked_in_millis: boundary.filter(|_| permitted).map(|instant| instant - now),
     })
 }
 
