@@ -1,11 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
+import { ApiError } from "./api";
 import IdentityDialog from "./IdentityDialog";
+import { ListSkeleton } from "./ListSkeleton";
 import { providerDetail, type Subject } from "./providerData";
 import { type Catalogue, useProviderRoutes, dataRoute } from "./providerRoutes";
 import { useProviderPoster } from "./useProviderPoster";
 import { useText } from "./preferences";
-import { Problem, Waiting } from "./ui";
+import { Problem } from "./ui";
 import "./local-routes.css";
 
 export function RouteSettingsLink() {
@@ -36,11 +38,12 @@ export default function ProviderDetail({
       providerDetail(provider, item.id, kind, choice, signal),
     retry: false,
   });
-  const image = useProviderPoster(data.data?.image || "", provider);
+  const detail = data.error instanceof ApiError && data.error.status < 500 ? undefined : data.data;
+  const image = useProviderPoster(detail?.image || "", provider);
   return (
     <IdentityDialog
       title={
-        data.data?.title ||
+        detail?.title ||
         (routes.acceleration[`${provider}Data`] === true
           ? item.title
           : t("条目详情", "Title details"))
@@ -49,39 +52,37 @@ export default function ProviderDetail({
     >
       <div className="provider-detail-content">
         {data.isPending ? (
-          <Waiting />
-        ) : data.isError ? (
-          <>
-            <Problem retry={data.refetch}>
-              {t(
-                "当前线路无法加载详情。",
-                "This route could not load the details.",
-              )}
-            </Problem>
-            <RouteSettingsLink />
-          </>
+          <ListSkeleton variant="cards" count={1} label={t("正在加载条目详情…", "Loading title details…")} />
         ) : (
           <>
-            {image && <img src={image} alt="" referrerPolicy="no-referrer" />}
-            <small>
-              {[
-                data.data.subtitle,
-                data.data.date,
-                data.data.rating &&
-                  `${t("评分", "Rating")} ${data.data.rating}`,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </small>
-            <p dir="auto">
-              {data.data.summary || t("暂无简介。", "No synopsis available.")}
-            </p>
-            <Link
-              className="text-action"
-              to={`/search?q=${encodeURIComponent(data.data.title)}`}
-            >
-              {t("搜索片库", "Search library")}
-            </Link>
+            {detail && (
+              <>
+                {image && <img src={image} alt="" referrerPolicy="no-referrer" />}
+                <small>
+                  {[
+                    detail.subtitle,
+                    detail.date,
+                    detail.rating && `${t("评分", "Rating")} ${detail.rating}`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+                <p dir="auto">
+                  {detail.summary || t("暂无简介。", "No synopsis available.")}
+                </p>
+                <Link className="text-action" to={`/search?q=${encodeURIComponent(detail.title)}`}>
+                  {t("搜索片库", "Search library")}
+                </Link>
+              </>
+            )}
+            {data.isError && (
+              <>
+                <Problem retry={data.refetch}>
+                  {t("当前线路无法加载详情。", "This route could not load the details.")}
+                </Problem>
+                <RouteSettingsLink />
+              </>
+            )}
           </>
         )}
       </div>

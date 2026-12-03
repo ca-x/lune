@@ -36,7 +36,7 @@ pub(super) struct Remove {
 
 async fn local(state: &AppState, headers: &HeaderMap) -> Result<User, Error> {
     let user = account::authenticate(state, headers).await?;
-    if user.role == "owner"
+    if matches!(user.role, "owner" | "child")
         || account::cookie_token(headers).is_none_or(|t| t.starts_with("f."))
         || account::credentials::unconfirmed_provider(&state.db, &user.username).await?
     {
@@ -64,6 +64,9 @@ pub(super) async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Value>, Error> {
     let user = account::authenticate(&state, &headers).await?;
+    if user.role == "child" {
+        return Err(Error::forbidden());
+    }
     account::profile::check_account(&headers, &user)?;
     let mut rows = Vec::new();
     if user.role != "owner" {

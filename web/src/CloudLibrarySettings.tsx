@@ -1,12 +1,27 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { ListSkeleton } from "./ListSkeleton";
 import { useText } from "./preferences";
 import { Button, Problem, TextInput } from "./ui";
 
 type Config = Record<string, unknown>;
-export type CloudLibraryKind = "openlist" | "xiaoya";
+type HostedLibraryKind = "openlist" | "xiaoya";
+export type PersonalLibraryKind = "dropbox" | "pan123";
+export type CloudLibraryKind = HostedLibraryKind | PersonalLibraryKind;
 export function cloudLibraryName(kind: CloudLibraryKind, t: ReturnType<typeof useText>) {
-  return kind === "openlist" ? "OpenList" : t("小雅", "Xiaoya");
+  switch (kind) {
+    case "openlist": return "OpenList";
+    case "xiaoya": return t("小雅", "Xiaoya");
+    case "dropbox": return "Dropbox";
+    case "pan123": return t("123 云盘", "123 Cloud Drive");
+  }
 }
+
+export function CloudLibraryInstancesSkeleton({ kind }: { kind: CloudLibraryKind }) {
+  const t = useText();
+  const provider = cloudLibraryName(kind, t);
+  return <ListSkeleton count={3} label={t(`正在加载 ${provider} 连接…`, `Loading ${provider} connections…`)} />;
+}
+
 type Instance = {
   id: string;
   name: string;
@@ -20,7 +35,7 @@ type Instance = {
 };
 
 export function CloudLibrarySettings({ kind, mode, config, edit, saved }: {
-  kind: CloudLibraryKind;
+  kind: HostedLibraryKind;
   mode: "add" | "manage";
   config?: Config;
   edit: (next: Config) => void;

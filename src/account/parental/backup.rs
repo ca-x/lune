@@ -1,0 +1,153 @@
+use std::collections::HashSet;
+
+use sea_orm::{ActiveModelTrait, ActiveValue::Set, DatabaseTransaction, EntityTrait};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{CHILD_VIEWER, Rules, playback};
+use crate::{
+    Error,
+    account::now,
+    storage::{
+        entities::viewer,
+        parental::{profile, watch},
+    },
+};
+
+#[derive(Deserialize, Serialize, Default)]
+pub(in crate::account) struct Archive(Vec<SavedChild>);
+
+#[derive(Deserialize, Serialize)]
+struct SavedChild {
+    username: String,
+    hash: String,
+    selection_id: String,
+    display_name: String,
+    daily_minutes: i32,
+    blocked_keywords: Vec<String>,
+    usage: Option<Usage>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Usage {
+    day: i32,
+    used_millis: i64,
+}
+
+impl Archive {
+    pub(in crate::account) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(in crate::account) async fn export(tx: &DatabaseTransaction) -> Result<Self, Error> {
+        let time = now();
+        let mut watches = watch::Entity::find()
+            .all(tx)
+            .await?
+            .into_iter()
+            .map(|row| (row.username.clone(), row))
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut children = Vec::new();
+        for row in profile::Entity::find().all(tx).await? {
+            let usage = watches.remove(&row.username).map(|watch| {
+                let watch = playback::snapshot(watch, time);
+                Usage {
+                    day: watch.day,
+                    used_millis: watch.used_millis,
+                }
+            });
+            children.push(SavedChild {
+                username: row.username,
+                hash: row.hash,
+                selection_id: row.selection_id,
+                display_name: row.display_name,
+                daily_minutes: row.daily_minutes,
+                blocked_keywords: serde_json::from_value(row.blocked_keywords)
+                    .map_err(Error::internal)?,
+                usage,
+            });
+        }
+        Ok(Self(children))
+    }
+
+    pub(in crate::account) fn validate(
+        &self,
+        users: &[viewer::Model],
+        source_owner: &str,
+        owner: &str,
+    ) -> Result<HashSet<String>, Error> {
+        let invalid = || Error::bad("备份中的儿童账号无效");
+        let shadows: HashSet<&str> = users
+            .iter()
+            .filter(|row| row.hash == CHILD_VIEWER)
+            .map(|row| {
+                if row.username == source_owner || row.username == owner || row.admin || row.banned
+                {
+                    Err(invalid())
+                } else {
+                    Ok(row.username.as_str())
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        let mut names = HashSet::new();
+        let mut ids = HashSet::new();
+        let mut nicknames = HashSet::new();
+        for child in &self.0 {
+            crate::account::validate_name(&child.username)?;
+            if !names.insert(child.username.clone())
+                || !shadows.contains(child.username.as_str())
+                || !nicknames.insert(child.display_name.trim())
+                || child.selection_id.len() != 32
+                || !child.selection_id.bytes().all(|b| b.is_ascii_hexdigit())
+                || !ids.insert(&child.selection_id)
+                || !crate::account::backup::valid_hash(&child.hash)
+                || child.usage.as_ref().is_some_and(|r| {
+                    !(0..=90_000_000).contains(&r.used_millis)
+                        || chrono::NaiveDate::from_num_days_from_ce_opt(r.day).is_none()
+                })
+            {
+                return Err(invalid());
+            }
+        }
+        if names.len() != shadows.len() {
+            return Err(invalid());
+        }
+        Ok(names)
+    }
+
+    pub(in crate::account) async fn restore(self, tx: &DatabaseTransaction) -> Result<(), Error> {
+        let time = now();
+        for child in self.0 {
+            let rules = Rules {
+                display_name: child.display_name,
+                daily_minutes: child.daily_minutes,
+                blocked_keywords: child.blocked_keywords,
+            }
+            .validate()?;
+            profile::ActiveModel {
+                username: Set(child.username.clone()),
+                hash: Set(child.hash),
+                selection_id: Set(child.selection_id),
+                display_name: Set(rules.display_name),
+                daily_minutes: Set(rules.daily_minutes),
+                blocked_keywords: Set(json!(rules.blocked_keywords)),
+            }
+            .insert(tx)
+            .await?;
+            if let Some(usage) = child.usage {
+                watch::ActiveModel {
+                    username: Set(child.username),
+                    day: Set(usage.day),
+                    used_millis: Set(usage.used_millis),
+                    session: Set(None),
+                    player: Set(None),
+                    through: Set(time),
+                    expires: Set(time),
+                }
+                .insert(tx)
+                .await?;
+            }
+        }
+        Ok(())
+    }
+}

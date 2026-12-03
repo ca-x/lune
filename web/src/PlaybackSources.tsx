@@ -9,7 +9,8 @@ import {
   type Plugin,
 } from "./plugins";
 import { useText } from "./preferences";
-import { Button, Empty, Problem, Waiting } from "./ui";
+import { ListSkeleton } from "./ListSkeleton";
+import { Button, Empty, Problem } from "./ui";
 import "./plugins.css";
 import "./playback-sources.css";
 
@@ -98,7 +99,9 @@ export function SourcePreferences({ kind = "playback", standalone = false }: { k
         {(!standalone || kind === "iptv") && <h2>{kind === "iptv" ? t("当前账号的直播源", "Live TV sources for this account") : t("我的播放源", "My playback sources")}</h2>}
         <p>{t("更改只影响当前账号。", "Changes apply to this account.")}</p>
       </header>
-      {list.isPending ? <Waiting /> : list.isError ? (
+      {list.isPending ? (
+        <ListSkeleton count={4} label={kind === "iptv" ? t("正在读取直播源…", "Loading live TV sources…") : t("正在读取播放源…", "Loading playback sources…")} />
+      ) : list.isError ? (
         <Problem retry={list.refetch}>{message(list.error)}</Problem>
       ) : !sources.length ? (
         <Empty title={kind === "iptv" ? t("暂无可配置的直播源", "No live TV sources available") : t("暂无可配置的播放源", "No playback sources available")} />

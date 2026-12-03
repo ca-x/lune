@@ -14,8 +14,9 @@ import {
 } from "./api";
 import { useLang, useText } from "./preferences";
 import { usePlugins } from "./plugins";
+import { ListSkeleton } from "./ListSkeleton";
 import "./diagnostics.css";
-import { Problem, Waiting } from "./ui";
+import { Problem } from "./ui";
 
 type Probe = {
   sourceName: string;
@@ -62,7 +63,7 @@ function SourceTest() {
     <section className="admin-section">
       <h2>{t("影视源检测", "Test a video source")}</h2>
       {sources.isPending || plugins.isPending ? (
-        <Waiting />
+        <ListSkeleton count={1} label={t("正在读取可检测的影视源…", "Loading video sources to test…")} />
       ) : plugins.isError ? (
         <Problem retry={plugins.refetch}>{message(plugins.error)}</Problem>
       ) : sources.isError ? (
@@ -154,7 +155,7 @@ function Cache() {
   return (
     <section className="admin-section catalog-cache">
       <h2>{t("目录缓存", "Catalog cache")}</h2>
-      {stats.isPending && <Waiting />}
+      {stats.isPending && <ListSkeleton variant="cards" count={2} label={t("正在读取目录缓存统计…", "Loading catalog cache metrics…")} />}
       {stats.isError && (
         <Problem retry={() => stats.refetch()}>{message(stats.error)}</Problem>
       )}
@@ -371,7 +372,7 @@ function Performance() {
         </button>
       </div>
       {metrics.isPending ? (
-        <Waiting />
+        <ListSkeleton variant="cards" count={2} label={t("正在读取性能与流量统计…", "Loading performance and traffic metrics…")} />
       ) : metrics.isError ? (
         <Problem retry={() => metrics.refetch()}>
           {message(metrics.error)}
@@ -539,7 +540,9 @@ export default function SourceDiagnostics() {
       <Performance />
       <div className="diagnostic-tools">
         <SourceTest />
-        {sources.isError ? (
+        {sources.isPending ? (
+          <ListSkeleton count={1} label={t("正在读取直播源…", "Loading live TV sources…")} />
+        ) : sources.isError ? (
           <Problem retry={() => sources.refetch()}>
             {message(sources.error)}
           </Problem>

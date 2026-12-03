@@ -43,7 +43,8 @@ import {
   type Saved,
   type Source,
 } from "./api";
-import { Button, Empty, Grid, More, Poster, Problem, Waiting } from "./ui";
+import { Button, Empty, Grid, More, Poster, Problem } from "./ui";
+import { ListSkeleton } from "./ListSkeleton";
 
 import {
   AggregateGrid,
@@ -145,12 +146,12 @@ function Spotlight({ films }: { films: (Film | TitleGroup)[] }) {
     </section>
   );
 }
-function ContinueShelf({ records }: { records?: Collection }) {
+function ContinueShelf({ records, pending }: { records?: Collection; pending: boolean }) {
   const t = useText(),
     enabled = useEnabledSourceKeys("playback"),
     films = useSavedFilms(records).filter((f) => enabled?.has(f.source)).slice(0, 12);
   const { rail, edges, move } = useShelfScroll(films.length);
-  if (!films.length) return null;
+  if (!films.length && !pending) return null;
   return (
     <section
       className="library-section continue-section"
@@ -161,6 +162,7 @@ function ContinueShelf({ records }: { records?: Collection }) {
         <More to="/history">{t("全部", "View all")}</More>
       </header>
       <div className="media-shelf">
+        {pending ? <ListSkeleton className="continue-grid" count={5} /> : <>
         {(edges.left || edges.right) && (
           <MediaSteps controls="continue-rail" label={t("继续观看", "Continue watching")}
             previous={edges.left} next={edges.right} move={move} />
@@ -204,6 +206,7 @@ function ContinueShelf({ records }: { records?: Collection }) {
           );
         })}
         </div>
+        </>}
       </div>
     </section>
   );
@@ -315,6 +318,8 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
     page,
     source ? category : "",
     term,
+    false,
+    home ? "source" : "arrival",
   );
   function filter(values: Record<string, string>) {
     const next = new URLSearchParams(params);
@@ -367,13 +372,13 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
   const featured = landing ? catalog.slice(0, 5) : [];
   const spotlight = featured.length > 0 ? (
     <Spotlight key={source?.key} films={featured} />
-  ) : landing && (sources.isPending || list.pending) ? (
+  ) : landing && (sources.isPending || list.initialPending) ? (
     <div className="spotlight spotlight-loading" aria-hidden="true">
       <i />
       <i />
     </div>
   ) : null;
-  const continueWatching = <ContinueShelf records={history.data} />;
+  const continueWatching = <ContinueShelf records={history.data} pending={history.isPending} />;
   const collections = douban && <CategoryLinks site={site} />;
   const catalogSection = (
       <section id="source-catalog" className="library-section catalog-section">
@@ -417,7 +422,7 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
           )}
         </div>
         {sources.isPending ? (
-          <Waiting />
+          <ListSkeleton variant="posters" />
         ) : sources.isError ? (
           <Problem retry={() => sources.refetch()}>
             {message(sources.error)}
@@ -545,8 +550,8 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
               ) : (
                 <AggregateGrid films={grouped} />
               )
-            ) : list.pending ? (
-              <Waiting />
+            ) : list.initialPending ? (
+              <ListSkeleton variant="posters" />
             ) : !list.failures ? (
               <Empty title={t("本页暂无影片", "No titles on this page")} />
             ) : null}
@@ -606,7 +611,7 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
         <>
           <HomeLayoutControls key={user} user={user} layout={layout.data}
             retry={layout.isError ? () => void layout.refetch() : undefined} />
-          {layout.isPending ? <Waiting /> : !visible.length ? (
+          {layout.isPending ? <ListSkeleton variant="posters" label={t("正在加载首页…", "Loading home…")} /> : !visible.length ? (
             <Empty title={t("首页分区已隐藏", "Home sections are hidden")} />
           ) : visible.map((id) => <Fragment key={id}>{content[id]}</Fragment>)}
         </>
@@ -627,13 +632,13 @@ function SearchResults({
   films,
   grouped,
   sources,
-  pending,
+  loading,
   failed,
 }: {
   films: Film[];
   grouped: TitleGroup[];
   sources: Source[];
-  pending: boolean;
+  loading: boolean;
   failed: boolean;
 }) {
   const t = useText(),
@@ -749,7 +754,9 @@ function SearchResults({
               searchFrom={location.pathname + location.search}
             />
           )
-        ) : !failed && !pending ? (
+        ) : loading ? (
+          <ListSkeleton variant="posters" count={view === "list" ? 5 : 8} label={null} />
+        ) : !failed ? (
           <Empty
             title={t("没有找到匹配的影片", "No matching titles")}
             hint={t(
@@ -787,6 +794,8 @@ function ResultSet({ term, fluid }: { term: string; fluid: boolean }) {
   const grouped = requested ? [] : groupTitles(progress.results);
   const count = requested ? progress.results.length : grouped.length;
   const unavailable = !!requested && sources.isSuccess && !selected.length;
+  const loading = !unavailable && !sources.isError && !progress.error &&
+    (stream ? !progress.finished : sources.isPending || pages.initialPending);
   return (
     <section className="library-section search-results">
       <header className="section-head">
@@ -816,7 +825,7 @@ function ResultSet({ term, fluid }: { term: string; fluid: boolean }) {
         films={progress.results}
         grouped={grouped}
         sources={sources.data || []}
-        pending={!progress.finished}
+        loading={loading}
         failed={Boolean(
           progress.error || progress.failures || sources.isError || unavailable,
         )}
@@ -831,14 +840,6 @@ function ResultSet({ term, fluid }: { term: string; fluid: boolean }) {
       )}
       {progress.error && !sources.isError && <Problem retry={retry}>{progress.error}</Problem>}
       <SourceNotice failures={progress.failures} retry={retry} />
-      {!count && !progress.finished && (
-        <div className="search-skeleton" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-          <i />
-        </div>
-      )}
     </section>
   );
 }
@@ -874,11 +875,11 @@ export function SearchView({ site }: { site: Site }) {
         <ResultSet key={term} term={term} fluid={site.FluidSearch !== false} />
       ) : (
         <>
-          {!!history.data?.length && (
+          {(history.isPending || !!history.data?.length) && (
             <section className="library-section search-history">
               <h2>{t("最近搜索", "Recent searches")}</h2>
-              <div className="filter-row">
-                {history.data.map((k) => (
+              {history.isPending ? <ListSkeleton className="search-history-skeleton" count={3} /> : <div className="filter-row">
+                {history.data?.map((k) => (
                   <button
                     key={k}
                     onClick={() => {
@@ -891,18 +892,18 @@ export function SearchView({ site }: { site: Site }) {
                     {k}
                   </button>
                 ))}
-              </div>
+              </div>}
             </section>
           )}
-          {recent.length > 0 ? (
+          {recent.length > 0 || records.isPending ? (
             <section className="library-section">
               <div className="section-head">
                 <h2>{t("最近浏览", "Recently viewed")}</h2>
               </div>
-              <Grid films={recent} />
+              {recent.length ? <Grid films={recent} /> : <ListSkeleton variant="posters" count={6} />}
             </section>
           ) : (
-            !history.data?.length && (
+            !history.isPending && !history.data?.length && (
               <div className="search-help">
                 <SearchIcon size={26} />
                 <p>
@@ -1059,7 +1060,7 @@ export function Personal({ kind }: { kind: "favorites" | "playrecords" }) {
       </div>
       {error && <Problem>{error}</Problem>}
       {rows.isPending ? (
-        <Waiting />
+        <ListSkeleton variant={history || manage ? "rows" : "posters"} />
       ) : rows.isError ? (
         <Problem retry={() => rows.refetch()}>{message(rows.error)}</Problem>
       ) : !films.length ? (

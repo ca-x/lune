@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, clearAuthenticatedSession, post, query } from "./api";
 import { Button, Problem, Waiting } from "./ui";
 import IdentityDialog from "./IdentityDialog";
+import { ListSkeleton } from "./ListSkeleton";
 import { useText } from "./preferences";
 
 type Binding = { id: string; issuer: string };
@@ -101,7 +102,9 @@ export default function OidcBindings({ accountKey, owner, needsPassword, goToPas
       <h2 id="oidc-heading" ref={heading} tabIndex={-1}>
         {t("外部登录账号", "Linked sign-in accounts")}
       </h2>
-      {methods.isPending ? <Waiting /> : methods.isError ? (
+      {methods.isPending ? (
+        owner ? <Waiting /> : <ListSkeleton count={2} label={t("正在读取外部登录账号…", "Loading linked sign-in accounts…")} />
+      ) : methods.isError ? (
         <Problem retry={methods.refetch}>
           {t("无法读取绑定信息。", "Could not load linked accounts.")}
         </Problem>

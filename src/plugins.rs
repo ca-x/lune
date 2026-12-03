@@ -61,7 +61,7 @@ impl Runtime {
             ctx.plugin(crate::qbittorrent::QBittorrent).await?;
             ctx.plugin(crate::openlist::OpenListPlugin).await?;
             macro_rules! fixed_service {
-                ($id:literal, $kind:ident, $service:expr) => {{
+                ($id:expr, $kind:ident, $service:expr) => {{
                     mount(&ctx, $id, $service).await?;
                     fixed.push(Entry::new($id.to_owned(), Kind::$kind, None));
                 }};
@@ -73,7 +73,7 @@ impl Runtime {
                 crate::magnet::MagnetPlayer::default()
             );
             fixed_service!(
-                "resource-search",
+                crate::resource_search::PLUGIN_ID,
                 Tool,
                 crate::resource_search::ResourceSearch::default()
             );
@@ -116,10 +116,18 @@ impl Runtime {
             ));
             fixed.push(Entry::new(crate::rooms::PLUGIN_ID.into(), Kind::Tool, None));
             fixed.push(Entry::new(
+                crate::account::parental::PLUGIN_ID.into(),
+                Kind::Tool,
+                None,
+            ));
+            fixed.push(Entry::new(
                 crate::openlist::XIAOYA.into(),
                 Kind::Playback,
                 None,
             ));
+            for id in [crate::cloud_drives::DROPBOX, crate::cloud_drives::PAN123] {
+                fixed.push(Entry::new(id.into(), Kind::Playback, None));
+            }
             fixed.push(Entry::new("bing-wallpaper".into(), Kind::Appearance, None));
             anyhow::Ok(())
         }
@@ -164,6 +172,7 @@ impl Runtime {
                 .iter()
                 .filter(|e| e.id != "douban-catalog" || douban.configured(config))
                 .filter(|e| e.id != "remote-backup" || user.role == "owner")
+                .filter(|e| e.id != crate::account::parental::PLUGIN_ID || user.role == "owner")
                 .cloned(),
         );
         let mut seen = HashSet::new();

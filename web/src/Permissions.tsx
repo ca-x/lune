@@ -13,6 +13,7 @@ import {
   type Site,
 } from "./api";
 import { useText } from "./preferences";
+import { ListSkeleton } from "./ListSkeleton";
 import { Button, Problem, TextInput, Waiting } from "./ui";
 
 const USERS = "/api/admin/user";
@@ -1023,7 +1024,9 @@ function Panel({ me, sourcesOnly }: { me: Session; sourcesOnly: boolean }) {
         {message(users.error ?? sources.error)}
       </Problem>
     );
-  if (!users.data || !sources.data) return <Waiting />;
+  if (!users.data || !sources.data) {
+    return <ListSkeleton count={sourcesOnly ? 2 : 3} label={t("正在读取用户权限…", "Loading member permissions…")} />;
+  }
   const directory = users.data;
   if (!validDirectory(directory))
     return (

@@ -93,16 +93,46 @@ async fn read(
     Extension(kind): Extension<Collection>,
     Query(query): Query<Key>,
 ) -> Reply {
+    let child = if user.role == "child" {
+        Some((
+            crate::catalog::child_source_keys(&s, &user.username).await?,
+            super::parental::SearchRules::load(&s, &user.username).await?,
+        ))
+    } else {
+        None
+    };
+    let visible = |key: &str, row: &Value| {
+        child.as_ref().is_none_or(|(sources, rules)| {
+            key.split_once('+')
+                .is_some_and(|(source, _)| sources.contains(source))
+                && row["title"]
+                    .as_str()
+                    .is_some_and(|title| !rules.blocks(title))
+        })
+    };
     if query.versioned == Some(true) {
         let key = media_key(query.key.as_deref().unwrap_or_default())?;
         let tx = super::read_snapshot(&s.db).await?;
         let revision =
             super::library_revision::load(&tx, &user.username, kind.field(), key).await?;
-        let record = storage::item(&tx, &user.username, kind.field(), key).await?;
+        let record = storage::item(&tx, &user.username, kind.field(), key)
+            .await?
+            .filter(|row| visible(key, row));
         tx.commit().await?;
         return Ok(Json(json!({"record":record,"revision":revision.token})));
     }
-    read_item(&s.db, &user.username, kind.field(), query.key.as_deref()).await
+    let Json(mut records) =
+        read_item(&s.db, &user.username, kind.field(), query.key.as_deref()).await?;
+    if child.is_some() {
+        if let Some(key) = &query.key {
+            if !visible(key, &records) {
+                records = Value::Null;
+            }
+        } else if let Some(rows) = records.as_object_mut() {
+            rows.retain(|key, row| visible(key, row));
+        }
+    }
+    Ok(Json(records))
 }
 async fn read_item(db: &impl ConnectionTrait, user: &str, kind: &str, key: Option<&str>) -> Reply {
     if let Some(key) = key {
@@ -308,7 +338,12 @@ async fn history_words(
         .map(Option::unwrap_or_default)
 }
 async fn history(State(s): State<AppState>, Extension(user): Extension<User>) -> Reply {
-    Ok(Json(json!(history_words(&s.db, &user.username).await?)))
+    let mut words = history_words(&s.db, &user.username).await?;
+    if user.role == "child" {
+        let rules = super::parental::SearchRules::load(&s, &user.username).await?;
+        words.retain(|word| !rules.blocks(word));
+    }
+    Ok(Json(json!(words)))
 }
 pub(super) async fn remember_search(
     db: &DatabaseConnection,
@@ -335,9 +370,23 @@ async fn add_history(
     if word.chars().count() > 512 {
         return Err(Error::bad("搜索词太长"));
     }
-    Ok(Json(json!(
-        remember_search(&s.db, &user.username, word).await?
-    )))
+    let rules = if user.role == "child" {
+        let rules = super::parental::SearchRules::load(&s, &user.username).await?;
+        if rules.blocks(word) {
+            return Err(Error(
+                axum::http::StatusCode::FORBIDDEN,
+                super::parental::SEARCH_DENIED.into(),
+            ));
+        }
+        Some(rules)
+    } else {
+        None
+    };
+    let mut words = remember_search(&s.db, &user.username, word).await?;
+    if let Some(rules) = rules {
+        words.retain(|word| !rules.blocks(word));
+    }
+    Ok(Json(json!(words)))
 }
 async fn delete_history(
     State(s): State<AppState>,

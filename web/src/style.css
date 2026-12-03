@@ -1433,16 +1433,26 @@ html:lang(en) .brand {
   height: 3px;
   accent-color: var(--accent);
 }
-.search-skeleton {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
-  max-width: 46rem;
+.search-history-skeleton {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-block-start: 0.5rem;
 }
-.search-skeleton i {
-  aspect-ratio: 2/3;
-  border-radius: 10px;
-  background: var(--soft);
+.search-history .search-history-skeleton .list-skeleton-entry {
+  grid-template-columns: auto minmax(0, 1fr);
+  min-block-size: 2.5rem;
+  inline-size: 6.5rem;
+  gap: 0.45rem;
+  border-radius: 100px;
+}
+.search-history-skeleton .list-skeleton-mark {
+  inline-size: 0.9rem;
+  block-size: 0.9rem;
+  border-radius: 50%;
+}
+.search-history .search-history-skeleton :is(.list-skeleton-action, .list-skeleton-detail) {
+  display: none;
 }
 .search-history .filter-row button {
   display: flex;
@@ -1580,12 +1590,6 @@ html:lang(en) .brand {
 
   .search-intro .search-box {
     height: 48px;
-  }
-  .search-skeleton {
-    grid-template-columns: repeat(3, 1fr);
-  }
-  .search-skeleton i:last-child {
-    display: none;
   }
 }
 

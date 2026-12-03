@@ -4,9 +4,10 @@ import { Link } from "react-router-dom";
 import { ApiError, client, query } from "../api";
 import { DownloadAccountChanged, downloadApi } from "../DownloadAction";
 import { useDownloadAccountChanged } from "../downloadAccount";
+import { ListSkeleton } from "../ListSkeleton";
 import type { Text } from "../PlayerTools";
 import { useText } from "../preferences";
-import { Problem, Waiting } from "../ui";
+import { Problem } from "../ui";
 
 type Episode = { source: string; videoId: string; episode: number };
 export type ServerJob = { id: string; status: "unavailable" | "stopping" } | (Episode & {
@@ -106,7 +107,8 @@ export function ServerEpisodeDownload({ user, episode, direct }: { user: string;
   return <div className="server-episode-download">
     <h3>{t("保存到服务器", "Save to server")}</h3>
     {job && <ServerJobStatus job={job} t={t} pausing={pausing === job.id} />}
-    {jobs.isPending ? <Waiting /> : jobs.isError ? <Problem retry={jobs.refetch}>{serverProblem(jobs.error, t)}</Problem>
+    {jobs.isPending ? <ListSkeleton count={1} label={t("正在加载服务器下载…", "Loading server downloads…")} />
+      : jobs.isError ? <Problem retry={jobs.refetch}>{serverProblem(jobs.error, t)}</Problem>
       : job?.status === "ready" ? <Link to="/downloads?status=done#video-downloads">{t("在下载任务中播放", "Play from download tasks")}</Link>
       : job?.status === "running" ? <button type="button" disabled={busy || pausing === job.id} onClick={() => void act({ pause: job.id })}>{t("暂停", "Pause")}</button>
       : direct ? <button type="button" disabled={busy} onClick={() => void act({ start: episode })}>{job ? t("继续下载", "Resume download") : t("开始服务器下载", "Start server download")}</button>

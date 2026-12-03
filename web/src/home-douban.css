@@ -33,6 +33,14 @@
 .library-destinations a:hover {
   background: var(--soft);
 }
+.library-cloud-channel {
+  gap: 0.45rem;
+}
+.library-cloud-channel span:last-child {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
 #source-catalog,
 #home-douban {
   scroll-margin-top: 6rem;
@@ -144,7 +152,4 @@
   scroll-snap-align: start;
   min-inline-size: 0;
   overflow-wrap: anywhere;
-}
-.douban-shelf-pending {
-  min-height: 6rem;
 }

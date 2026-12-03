@@ -13,7 +13,8 @@ import { api, ApiError, client, query } from "./api";
 import IdentityDialog from "./IdentityDialog";
 import { usePlugins } from "./plugins";
 import { useLang, useText } from "./preferences";
-import { Button, Problem, Waiting } from "./ui";
+import { ListSkeleton } from "./ListSkeleton";
+import { Button, Problem } from "./ui";
 import "./remote-backups.css";
 
 const base = "/api/admin/remote-backups";
@@ -926,7 +927,7 @@ function Destinations({ user }: { user: string }) {
       <h2 id="remote-backups-title">{t("远端备份", "Remote backups")}</h2>
       <div className="remote-destinations">
         {targets.isPending ? (
-          <Waiting />
+          <ListSkeleton variant="cards" count={2} label={t("正在读取远端备份目标…", "Loading remote backup destinations…")} />
         ) : targets.isError ? (
           <Problem retry={changes.refresh}>{errorText(targets.error, t)}</Problem>
         ) : (

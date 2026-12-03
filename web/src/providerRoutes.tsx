@@ -149,6 +149,20 @@ type RouteSettingsProps = { username: string; site?: Partial<SiteRoutes>; childr
 export function ProviderRouteSettings(props: RouteSettingsProps) {
   return <PluginSettings username={props.username}><AccountProviderRoutes {...props} /></PluginSettings>;
 }
+export function ChildProviderRouteSettings({ username, children }: Pick<RouteSettingsProps, "username" | "children">) {
+  return <PluginSettings username={username} child>
+    <Context.Provider value={{
+      username,
+      doubanCatalog: false,
+      choices: {},
+      site: defaults,
+      acceleration: { doubanData: false, doubanImage: false, bangumiData: false, bangumiImage: false },
+      save: () => {},
+    }}>
+      {children}
+    </Context.Provider>
+  </PluginSettings>;
+}
 function AccountProviderRoutes({ username, site, children }: RouteSettingsProps) {
   const doubanCatalog = usePluginEnabled("douban-catalog");
   const acceleration = {

@@ -16,6 +16,7 @@ import { matchingEpisode } from "./sourceEpisodes";
 import { useSourceSearch } from "./useSourceSearch";
 import { useText } from "./preferences";
 import { Button, Problem, Waiting } from "./ui";
+import { ListSkeleton } from "./ListSkeleton";
 import "./source-choice.css";
 
 function useMatches(term: string) {
@@ -117,7 +118,8 @@ function SourceList({
           </Button>
           <h3>{selected.source_name}</h3>
           {detail.isPending && (
-            <Waiting>{t("正在读取剧集…", "Loading episodes…")}</Waiting>
+            <ListSkeleton className="picker-episodes picker-episodes-loading" count={5}
+              label={t("正在读取剧集…", "Loading episodes…")} />
           )}
           {detail.isError && (
             <Problem retry={() => detail.refetch()}>
@@ -186,11 +188,13 @@ function SourceList({
               return <div key={candidateKey(item)}><dt>{item.source_name}</dt><dd>{sampleLabel(sample,t)}</dd></div>;
             })}</dl>
           </details>}
-          {!progress.finished && (
+          {!progress.finished && (options.length === 0 ? (
+            <ListSkeleton count={3} label={t("正在查找其他片源…", "Looking for other sources…")} />
+          ) : (
             <Waiting>
               {t("正在查找其他片源…", "Looking for other sources…")}
             </Waiting>
-          )}
+          ))}
           {(progress.error || progress.failures > 0) && (
             <Problem retry={retry}>
               {progress.error ||

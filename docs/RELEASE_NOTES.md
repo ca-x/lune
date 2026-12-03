@@ -1,4 +1,23 @@
-# 月白 0.3.0 · LUNE 0.3.0
+# 月白 0.3.10 · LUNE 0.3.10
+
+- 「资源搜索」默认关闭。在插件设置逐项选择磁力引擎。成人引擎要由当前账号确认已满 18 岁后才能选择。取消确认会清除已选的成人引擎。
+- 新增 manko.fun、JavDB 和 Sukebei 磁力引擎。三者都需要年龄确认，也需要单独勾选。
+- Dropbox 和 123 云盘可为同一个渠道添加多个账号。在「发现」切换渠道和账号，浏览目录并播放视频。首页显示可用渠道和账号数。
+- 站长可启用「家长控制」，为孩子设置昵称、密码、每日观看时长和禁搜词。孩子选昵称和输密码后进入独立片库，可搜索、点播、收藏和查看观看历史。播放器显示剩余时长，暂停时停表。儿童片库过滤已标记的 18+ 片源和成人分类，儿童账号无法访问磁力搜索或插件管理。
+- 修复订阅多个片源时的首页跳动。焦点海报和网格按配置中的源顺序排列，后台刷新不会因回包快慢重排卡片。
+- 全站列表首次加载时显示与内容布局匹配的骨架。儿童片库、搜索、收藏和历史使用 Animal Island UI 的 Skeleton。刷新已有列表时保留内容。
+
+Resource search is off by default. Choose magnet engines in the plugin settings. Each account must confirm its age before choosing adult engines, including the new manko.fun, JavDB and Sukebei adapters. Removing that confirmation clears the adult engine selection.
+
+Connect multiple Dropbox or 123 Cloud Drive accounts. Discover shows one tab per available service and lets you switch accounts, browse folders and play video. The home page shows the available services and their account counts.
+
+Site owners can enable Parental controls and manage child profiles, passwords, daily viewing limits, and blocked search terms. Children choose a display name, enter their password, and use a separate library with title search, playback, favorites, and watch history. The player shows remaining time and stops the timer when paused. Sources marked 18+ and explicit adult categories are filtered. Magnet search and plugin management are unavailable to child accounts.
+
+The home library keeps its featured poster and card order stable when a large source subscription refreshes. Sources follow their configured order.
+
+Lists show layout-matched skeletons while they first load and keep visible content during refreshes. The kids library, search, favorites and history use Animal Island UI's Skeleton component.
+
+## 月白 0.3.0 · LUNE 0.3.0
 
 - 统一片库、发现和收藏的海报网格。豆瓣推荐与续播架隐藏横向滚动条，保留触屏滑动和键盘翻页。浏览影片可在分类弹窗内搜索分类。
 - 播放器提供网页全屏和原生全屏。片名区域更紧凑，底部播放工具可自动隐藏。

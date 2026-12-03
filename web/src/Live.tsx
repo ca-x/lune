@@ -18,7 +18,8 @@ import {
 } from "lucide-react";
 import { usePluginSources } from "./plugins";
 import { query, useApi, message, safeMedia } from "./api";
-import { Button, Empty, More, Problem, Waiting } from "./ui";
+import { Button, Empty, More, Problem } from "./ui";
+import { ListSkeleton } from "./ListSkeleton";
 import { useText } from "./preferences";
 import Media from "./media";
 import ProgrammeGuide from "./LiveProgramme";
@@ -220,8 +221,11 @@ export default function Live() {
           )}
         </div>
       </header>
-      {sources.isPending ? (
-        <Waiting />
+      {sources.isPending || (!sources.isError && source && listing.isPending) ? (
+        <section className="live-directory" aria-label={t("频道", "Channels")}>
+          <div className="channel-heading"><h2>{t("频道", "Channels")}</h2></div>
+          <ListSkeleton className="channels" count={8} label={t("正在加载频道…", "Loading channels…")} />
+        </section>
       ) : sources.isError ? (
         <Problem retry={() => sources.refetch()}>
           {message(sources.error)}
@@ -236,9 +240,7 @@ export default function Live() {
             "Add a live subscription to watch channels here.",
           )}
         />
-      ) : listing.isPending ? (
-        <Waiting />
-      ) : listing.isError ? (
+      ) : listing.isError && !listing.data ? (
         <Problem retry={() => listing.refetch()}>
           {message(listing.error)}
         </Problem>
@@ -388,6 +390,7 @@ export default function Live() {
                 </Problem>
               )
             )}
+            {listing.isRefetchError && <Problem retry={() => listing.refetch()}>{message(listing.error)}</Problem>}
             <div className="channel-viewport">
               <div className="channels" ref={picks}>
                 {matches.slice(0, limit).map((c) => {

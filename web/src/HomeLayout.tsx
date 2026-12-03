@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Settings2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api, client, message, query, type Session } from "./api";
+import { cloudDriveDestination, cloudDriveNames, useCloudDriveChannels } from "./cloudDriveChannels";
 import { HomeSectionChoices } from "./HomeSectionChoices";
 import IdentityDialog from "./IdentityDialog";
 import { usePluginEnabled, usePlugins } from "./plugins";
@@ -47,6 +48,7 @@ export function HomeLayoutControls({
 }) {
   const t = useText();
   const nas = usePluginEnabled("nas-library");
+  const channels = useCloudDriveChannels().filter(({ accounts }) => accounts.length > 0);
   const [draft, setDraft] = useState<HomeSection[]>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -81,9 +83,15 @@ export function HomeLayoutControls({
   return (
     <>
       <div className="library-layout-toolbar">
-        {nas && <div className="library-destinations">
-          <Link to="/nas">{t("局域网媒体库", "NAS library")}</Link>
-        </div>}
+        {(nas || channels.length > 0) && <nav className="library-destinations" aria-label={t("我的影库", "My libraries")}>
+          {nas && <Link to="/nas">{t("局域网媒体库", "NAS library")}</Link>}
+          {channels.map(({ kind, accounts }) => (
+            <Link className="library-cloud-channel" key={kind} to={cloudDriveDestination(kind)}>
+              <span>{t(...cloudDriveNames[kind])}</span>
+              <span>{t(`${accounts.length} 个账号`, accounts.length === 1 ? "1 account" : `${accounts.length} accounts`)}</span>
+            </Link>
+          ))}
+        </nav>}
         <Button
           className="secondary library-layout-button"
           aria-haspopup="dialog"

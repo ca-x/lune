@@ -1,13 +1,22 @@
-import { useId, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "react-router-dom";
-import { Activity, Copy, Download, Play, Search } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Activity, ArrowLeft, Copy, Download, Play, Search, Settings } from "lucide-react";
 import { ApiError, message, query } from "./api";
 import { downloadApi, DownloadAccountChanged, useDownloadAction } from "./DownloadAction";
 import { useDownloadAccountChanged } from "./downloadAccount";
 import { usePlugins } from "./plugins";
 import { useLang, useText } from "./preferences";
+import { ListSkeleton } from "./ListSkeleton";
+import ResourceSearchSettings from "./ResourceSearchSettings";
 import { Problem, Waiting } from "./ui";
+import {
+  refreshResourceSearchSettings,
+  resourceEngineName,
+  resourceSearchKey,
+  useResourceSearchSettings,
+  type ResourceEngine,
+} from "./useResourceSearchSettings";
 import "./resource-search.css";
 
 type Variant = {
@@ -37,11 +46,12 @@ function searchError(error: unknown, t: Text) {
         "Check the keywords and search filters.",
       );
     case 401:
-    case 409:
       return t(
         "登录账号已变更，请刷新页面。",
         "Your session has changed. Reload this page.",
       );
+    case 409:
+      return t("请在搜索设置中选择可用引擎。", "Select an available engine in search settings.");
     case 403:
       return t(
         "此账号当前无法使用资源搜索。",
@@ -109,9 +119,10 @@ function CopyMagnet({ magnet }: { magnet: string }) {
 function TorrentHealth({ user, magnet }: { user: string; magnet: string }) {
   const t = useText();
   const result = useQuery({
-    queryKey: ["torrent-health", user, magnet],
+    queryKey: [...resourceSearchKey(user), "health", magnet],
     enabled: false,
     retry: false,
+    gcTime: 0,
     networkMode: "always",
     queryFn: ({ signal }) => downloadApi<Health>(user, query("/api/resource-search/health", { expectedUser: user }), {
       method: "POST", body: JSON.stringify({ magnet }), signal,
@@ -139,7 +150,14 @@ function TorrentHealth({ user, magnet }: { user: string; magnet: string }) {
   );
 }
 
-function ResourceResults({ user }: { user: string }) {
+function ResourceResults({ user, engines, revision, checking, onSettingsChanged, onSearch }: {
+  user: string;
+  engines: ResourceEngine[];
+  revision: string;
+  checking: boolean;
+  onSettingsChanged: () => void;
+  onSearch: () => void;
+}) {
   const t = useText(),
     lang = useLang(),
     navigate = useNavigate(),
@@ -148,8 +166,8 @@ function ResourceResults({ user }: { user: string }) {
   const download = useDownloadAction("resource-search");
   const [submitted, setSubmitted] = useState<SearchParams>();
   const search = useQuery({
-    queryKey: ["resource-search", user, submitted, lang],
-    enabled: !!submitted && !download.accountChanged,
+    queryKey: [...resourceSearchKey(user), "results", revision, engines.map((engine) => engine.id), submitted, lang],
+    enabled: !!submitted && !checking && !download.accountChanged,
     queryFn: ({ signal }) =>
       downloadApi<SearchResponse>(
         user,
@@ -157,17 +175,24 @@ function ResourceResults({ user }: { user: string }) {
           ...submitted,
           kind: "magnet",
           expectedUser: user,
+          settingsRevision: revision,
           lang,
         }),
-        { signal },
+        { signal, cache: "no-store" },
       ),
+    staleTime: Infinity,
+    gcTime: 0,
     retry: false,
   });
-  const results =
-    submitted && search.isSuccess ? search.data.results : undefined;
+  const settingsChanged = search.error instanceof ApiError && search.error.status === 412;
+  useEffect(() => {
+    if (settingsChanged) onSettingsChanged();
+  }, [settingsChanged, onSettingsChanged]);
+  const results = search.isError ? undefined : search.data?.results;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (checking || settingsChanged || download.accountChanged) return;
     const form = event.currentTarget;
     const input = form.elements.namedItem("q") as HTMLInputElement;
     const q = input.value.trim();
@@ -190,6 +215,8 @@ function ResourceResults({ user }: { user: string }) {
     const filters = new FormData(form);
     const limit = Number(filters.get("limit"));
     const provider = String(filters.get("provider") || "") || undefined;
+    if (provider && !engines.some((engine) => engine.id === provider)) return;
+    onSearch();
     if (submitted?.q === q && submitted.limit === limit && submitted.provider === provider) {
       if (!search.isFetching) void search.refetch();
     } else setSubmitted({ q, limit, provider });
@@ -209,6 +236,7 @@ function ResourceResults({ user }: { user: string }) {
                 type="search"
                 name="q"
                 dir="auto"
+                disabled={checking}
                 required
                 enterKeyHint="search"
                 autoComplete="off"
@@ -216,14 +244,10 @@ function ResourceResults({ user }: { user: string }) {
               />
             </label>
             <label className="resource-source">
-              {t("搜索来源", "Search source")}
-              <select name="provider" defaultValue="">
-                <option value="">{t("全部来源", "All sources")}</option>
-                <option value="mikan">{t("蜜柑计划", "Mikan")}</option>
-                <option value="nyaa">Nyaa</option>
-                <option value="acgrip">ACG.RIP</option>
-                <option value="dmhy">{t("动漫花园", "DMHY")}</option>
-                <option value="cilisousuo">Cilisousuo</option>
+              {t("搜索引擎", "Search engine")}
+              <select name="provider" defaultValue="" disabled={checking}>
+                <option value="">{t("全部引擎", "All engines")}</option>
+                {engines.map((engine) => <option key={engine.id} value={engine.id}>{resourceEngineName(engine, t)}</option>)}
               </select>
             </label>
             <label className="resource-limit">
@@ -233,19 +257,21 @@ function ResourceResults({ user }: { user: string }) {
                 name="limit"
                 min={1}
                 max={20}
+                disabled={checking}
                 required
                 defaultValue={10}
                 inputMode="numeric"
               />
             </label>
-            <button type="submit" className="primary">
+            <button type="submit" className="primary" disabled={checking || settingsChanged}>
               <Search size={17} aria-hidden />
               {t("搜索", "Search")}
             </button>
           </div>
         </form>
       </search>
-      {submitted && (
+      {checking && <Waiting>{t("正在核对搜索设置…", "Checking search settings…")}</Waiting>}
+      {!checking && !settingsChanged && submitted && (
         <section
           className="resource-results"
           aria-labelledby={`${formId}-results`}
@@ -263,15 +289,16 @@ function ResourceResults({ user }: { user: string }) {
               </small>
             )}
           </header>
-          {search.isFetching && (
-            <Waiting>{t("正在搜索磁力…", "Searching for magnets…")}</Waiting>
+          {search.isPending && (
+            <ListSkeleton variant="cards" count={Math.min(submitted.limit, 3)}
+              label={t("正在搜索磁力…", "Searching for magnets…")} />
           )}
           {search.isError && (
             <Problem retry={() => void search.refetch()}>
               {searchError(search.error, t)}
             </Problem>
           )}
-          {search.isSuccess && search.data.partial && (
+          {results && search.data?.partial && (
             <p role="status">
               {t(
                 "部分来源或资源详情暂时不可用，已显示可用结果。",
@@ -371,39 +398,103 @@ function ResourceResults({ user }: { user: string }) {
           )}
         </section>
       )}
-      {download.controls}
+      {!checking && !settingsChanged && download.controls}
     </>
   );
 }
 
-export default function ResourceSearch() {
-  const t = useText(),
-    { user, list, permissions } = usePlugins();
+function ResourceSearchPage({ user }: { user: string }) {
+  const t = useText();
+  const { list, permissions } = usePlugins();
+  const [params] = useSearchParams();
+  const showSettings = params.get("tab") === "settings";
   const accountChanged = useDownloadAccountChanged(user);
+  const enabled = permissions?.enabled.has("resource-search") === true;
+  const { settings, saving, version } = useResourceSearchSettings(user, !accountChanged && (showSettings || enabled));
+  const [searchSettingsChanged, setSearchSettingsChanged] = useState(false);
+  const onSettingsChanged = useCallback(() => {
+    setSearchSettingsChanged(true);
+    refreshResourceSearchSettings(user);
+  }, [user]);
+  const config = settings.data;
+  const engines = config?.engines.filter((engine) => engine.available &&
+    (!engine.adult || config.adultConfirmed) && config.selectedEngines.includes(engine.id)) ?? [];
+  const configProblem = settings.isError && (
+    <Problem retry={() => void settings.refetch()}>
+      {t("无法读取搜索设置。请重试。", "Could not load search settings. Try again.")}
+    </Problem>
+  );
+  const reading = <Waiting>{t("正在读取搜索设置…", "Loading search settings…")}</Waiting>;
+
+  function renderContent() {
+    if (accountChanged) return <DownloadAccountChanged />;
+    if (showSettings) return config ? (
+      <>
+        <ResourceSearchSettings user={user} config={config} saving={saving} blocked={settings.isFetching || settings.isError} />
+        {configProblem}
+      </>
+    ) : configProblem || (
+      <section className="resource-engines">
+        <h2>{t("搜索引擎", "Search engines")}</h2>
+        <ListSkeleton label={t("正在读取搜索设置…", "Loading search settings…")} />
+      </section>
+    );
+    if (list.isPending) return <Waiting />;
+    if (list.isError) return <Problem retry={list.refetch}>{message(list.error)}</Problem>;
+    if (!enabled) return (
+      <p>
+        {t(
+          "启用资源搜索插件即可搜索磁力链接。",
+          "Enable the Resource search plugin to search for magnets.",
+        )}{" "}
+        <Link className="text-action" to="/plugins">
+          {t("管理插件", "Manage plugins")}
+        </Link>
+      </p>
+    );
+    if (saving) return <Waiting>{t("正在同步搜索设置…", "Syncing search settings…")}</Waiting>;
+    if (!config || settings.isError) return configProblem || reading;
+    if (!engines.length) return settings.isFetching ? reading : (
+      <p>
+        {t("请先在搜索设置中勾选至少一个可用引擎。", "Select at least one available engine in search settings.")}
+      </p>
+    );
+    return <ResourceResults
+      key={JSON.stringify([config.revision, version, engines.map((engine) => engine.id)])}
+      user={user}
+      revision={config.revision}
+      engines={engines}
+      checking={settings.isFetching}
+      onSettingsChanged={onSettingsChanged}
+      onSearch={() => setSearchSettingsChanged(false)}
+    />;
+  }
+
   return (
     <div className="resource-page">
       <header className="page-intro">
-        <h1>{t("资源搜索", "Resource search")}</h1>
-      </header>
-      {accountChanged ? (
-        <DownloadAccountChanged />
-      ) : list.isPending ? (
-        <Waiting />
-      ) : list.isError ? (
-        <Problem retry={list.refetch}>{message(list.error)}</Problem>
-      ) : permissions?.enabled.has("resource-search") ? (
-        <ResourceResults key={user} user={user} />
-      ) : (
-        <p>
-          {t(
-            "启用资源搜索插件即可搜索磁力链接。",
-            "Enable the Resource search plugin to search for magnets.",
-          )}{" "}
-          <Link className="text-action" to="/plugins">
-            {t("管理插件", "Manage plugins")}
+        <h1>{showSettings ? t("资源搜索设置", "Resource search settings") : t("资源搜索", "Resource search")}</h1>
+        {!accountChanged && (showSettings ? (
+          <Link className="text-action" to="/resources">
+            <ArrowLeft size={17} aria-hidden />{t("返回搜索", "Back to search")}
           </Link>
+        ) : (
+          <Link className="text-action" to="/resources?tab=settings">
+            <Settings size={17} aria-hidden />{t("搜索设置", "Search settings")}
+          </Link>
+        ))}
+      </header>
+      {!showSettings && !accountChanged && enabled && searchSettingsChanged && (
+        <p className="resource-settings-changed" role="status">
+          {t("搜索设置已更新。请重新搜索。", "Search settings have changed. Run the search again.")}
         </p>
       )}
+      {renderContent()}
     </div>
   );
+}
+
+export default function ResourceSearch() {
+  const { user } = usePlugins();
+  return <ResourceSearchPage key={user} user={user} />;
 }

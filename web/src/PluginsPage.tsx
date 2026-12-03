@@ -3,6 +3,7 @@ import { Button, Dialog, DialogTrigger, Popover, Switch } from "react-aria-compo
 import { Link } from "react-router-dom";
 import { Clapperboard, Database, Image, Info, Settings, SlidersHorizontal } from "lucide-react";
 import { client, message, type Session } from "./api";
+import { cloudDriveNames } from "./cloudDriveChannels";
 import {
   setPluginEnabled,
   usePlugins,
@@ -11,7 +12,9 @@ import {
   type PluginKind,
 } from "./plugins";
 import { useText } from "./preferences";
-import { Empty, Problem, Waiting } from "./ui";
+import { parentalLogin } from "./sessionScope";
+import { ListSkeleton } from "./ListSkeleton";
+import { Empty, Problem } from "./ui";
 import "./plugins.css";
 
 const groups = [
@@ -33,6 +36,7 @@ const groups = [
   { kind: "appearance", label: ["外观", "Appearance"], Icon: Image },
 ] as const;
 const fixed: Record<string, readonly [string, string]> = {
+  ...cloudDriveNames,
   "douban-data": ["豆瓣资料加速", "Douban data acceleration"],
   "douban-image": ["豆瓣图片加速", "Douban image acceleration"],
   "bangumi-data": ["番组计划资料加速", "Bangumi data acceleration"],
@@ -40,6 +44,7 @@ const fixed: Record<string, readonly [string, string]> = {
   "nas-library": ["局域网媒体库", "NAS library"],
   "magnet-player": ["磁力播放", "Magnet player"],
   "watch-together": ["一起看", "Watch together"],
+  "parental-control": ["家长控制", "Parental controls"],
   "ai-recommend": ["AI 观影推荐", "AI recommendations"],
   "resource-search": ["资源搜索", "Resource search"],
   "qbittorrent": ["qBittorrent 远程下载", "qBittorrent downloads"],
@@ -60,12 +65,16 @@ function settingsPath(plugin: Plugin, owner: boolean) {
     case "bangumi-data":
     case "bangumi-image": return "/play-stats?section=settings";
     case "magnet-player": return plugin.enabled ? "/magnet" : undefined;
+    case "resource-search": return "/resources?tab=settings";
+    case "parental-control": return owner ? "/parental-control" : undefined;
     case "remote-backup": return owner && plugin.enabled ? "/admin?section=backup" : undefined;
     case "nas-library": return owner && plugin.enabled ? "/nas?section=connections" : undefined;
     case "qbittorrent":
     case "openlist": return owner && plugin.enabled ? `/downloads?tab=${plugin.id}` : undefined;
     case "server-video-download": return plugin.enabled ? "/downloads" : undefined;
     case "xiaoya": return owner && plugin.enabled ? "/admin?section=sources&sourcesTab=add" : undefined;
+    case "dropbox":
+    case "pan123": return plugin.enabled ? `/${plugin.id}` : undefined;
     default: return undefined;
   }
 }
@@ -97,6 +106,7 @@ function PluginRow({ plugin, user }: { plugin: Plugin; user: string }) {
     setError(undefined);
     try {
       await setPluginEnabled(user, plugin.id, next);
+      if (plugin.id === "parental-control") void client.invalidateQueries({ queryKey: [parentalLogin] });
       setSaved(true);
     } catch (err) {
       setError(err);
@@ -180,7 +190,8 @@ function hint(kind: PluginKind, t: ReturnType<typeof useText>) {
 export default function PluginsPage() {
   const t = useText(),
     { list, user } = usePlugins();
-  const entries = list.data?.plugins.filter((plugin) => !playbackSourceType(plugin.id)) ?? [];
+  const owner = client.getQueryData<Session>(["/api/session"])?.role === "owner";
+  const entries = list.data?.plugins.filter((plugin) => !playbackSourceType(plugin.id) && (plugin.id !== "parental-control" || owner)) ?? [];
   return (
     <div className="plugin-page">
       <header className="page-intro">
@@ -195,7 +206,7 @@ export default function PluginsPage() {
         </div>
       </header>
       {list.isPending ? (
-        <Waiting />
+        <ListSkeleton count={4} label={t("正在读取插件…", "Loading plugins…")} />
       ) : list.isError ? (
         <Problem retry={list.refetch}>{message(list.error)}</Problem>
       ) : !entries.length ? (

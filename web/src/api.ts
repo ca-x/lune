@@ -96,6 +96,7 @@ export async function api<T>(
   url: string,
   options: RequestInit = {},
 ): Promise<T> {
+  const session = client.getQueryData<Session>(["/api/session"]);
   const res = await fetch(url, {
     ...options,
     credentials: "same-origin",
@@ -109,7 +110,8 @@ export async function api<T>(
     if (
       res.status === 401 &&
       !(isProviderRequest(url) && data?.error === "Provider returned HTTP 401") &&
-      client.getQueryData<Session>(["/api/session"]) &&
+      !options.signal?.aborted &&
+      session && session === client.getQueryData<Session>(["/api/session"]) &&
       !url.startsWith("/api/login")
     ) {
       clearAuthenticatedSession();

@@ -22,6 +22,7 @@ import {
   Puzzle,
   Search,
   Settings2,
+  ShieldCheck,
   SlidersHorizontal,
   Tv,
   Users,
@@ -188,7 +189,10 @@ function AccountPanel({
   const nas = usePluginEnabled("nas-library");
   const openlist = usePluginEnabled("openlist");
   const xiaoya = usePluginEnabled("xiaoya");
+  const dropbox = usePluginEnabled("dropbox");
+  const pan123 = usePluginEnabled("pan123");
   const watchTogether = usePluginEnabled("watch-together");
+  const parental = usePluginEnabled("parental-control");
   const resourceSearch = usePluginEnabled("resource-search");
   const magnet = usePluginEnabled("magnet-player");
   const downloads = usePluginEnabled("qbittorrent");
@@ -333,6 +337,12 @@ function AccountPanel({
               {xiaoya && <Link className="account-action" to="/xiaoya" aria-current={current("/xiaoya")} onClick={close}>
                 <Network size={18} aria-hidden />{t("小雅影库", "Xiaoya library")}
               </Link>}
+              {dropbox && <Link className="account-action" to="/dropbox" aria-current={current("/dropbox")} onClick={close}>
+                <Network size={18} aria-hidden />{t("Dropbox 影库", "Dropbox library")}
+              </Link>}
+              {pan123 && <Link className="account-action" to="/pan123" aria-current={current("/pan123")} onClick={close}>
+                <Network size={18} aria-hidden />{t("123 云盘影库", "123 Cloud Drive library")}
+              </Link>}
               <Link className="account-action" to="/emby" aria-current={current("/emby")} onClick={close}>
                 <Network size={18} aria-hidden />
                 {t("媒体服务器", "Media servers")}
@@ -347,6 +357,11 @@ function AccountPanel({
               </Link>
             </AccountGroup>
             <div className="account-session">
+              {user.role === "owner" && parental && (
+                <Link className="account-action" to="/parental-control" aria-current={current("/parental-control")} onClick={close}>
+                  <ShieldCheck size={18} aria-hidden />{t("家长控制", "Parental controls")}
+                </Link>
+              )}
               {user.admin && (
                 <Link className="account-action" to="/admin" aria-current={current("/admin")} onClick={close}>
                   <Settings2 size={18} aria-hidden />

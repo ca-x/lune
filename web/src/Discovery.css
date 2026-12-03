@@ -3,6 +3,9 @@
   display: grid;
   gap: clamp(1.25rem, 2.4vw, 2rem);
 }
+.discovery-page > .cloud-library {
+  inline-size: 100%;
+}
 .discovery-heading,
 .discovery-media-heading {
   display: flex;
@@ -37,7 +40,10 @@
 .discovery-nav {
   display: flex;
   align-items: stretch;
-  flex-wrap: wrap;
+  min-inline-size: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
   gap: 0.25rem;
   border-block-end: 1px solid var(--line);
 }
@@ -50,6 +56,7 @@
   border-block-end: 2px solid transparent;
   color: var(--muted);
   font-weight: 570;
+  white-space: nowrap;
 }
 .discovery-nav a[aria-current='page'] {
   color: var(--text);
@@ -155,13 +162,9 @@
     padding-inline: 0.5rem;
   }
   .discovery-page .discovery-nav {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overscroll-behavior-inline: contain;
     scrollbar-width: none;
   }
   .discovery-page .discovery-nav a {
-    white-space: nowrap;
     padding-inline: 0.75rem;
   }
 }
@@ -200,28 +203,38 @@
 .discovery-form textarea {
   min-block-size: 5rem;
 }
-.discovery-results {
+.discovery-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
   gap: 0 1.5rem;
+}
+.discovery-results {
   list-style: none;
   margin: 0;
   padding: 0;
 }
-.discovery-results[data-layout='landscape'] {
+.discovery-grid-landscape {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
   gap: 1.4rem 1.2rem;
 }
-.discovery-results[data-layout='portrait'] {
+.discovery-grid-portrait {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--wall-column)), 1fr));
   gap: var(--wall-row-gap) var(--wall-column-gap);
 }
 .discovery-results li {
   min-inline-size: 0;
 }
-.discovery-results[data-layout='compact'] li {
+.discovery-results[data-layout='compact'] li,
+.discovery-grid-compact .list-skeleton-entry {
   padding-block: 0.6rem;
   border-block-end: 1px solid var(--line);
+}
+.discovery-grid-compact .list-skeleton-entry {
+  padding-inline: 0;
+  border-block-start: 0;
+  border-inline: 0;
+  border-radius: 0;
+  background: transparent;
 }
 .discovery-card {
   display: grid;

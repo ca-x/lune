@@ -10,6 +10,8 @@ use axum::{
     response::Response,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce, aead::Aead};
+use futures_util::StreamExt;
 use hmac::{Hmac, Mac};
 use regex::Regex;
 use reqwest::{
@@ -43,12 +45,19 @@ pub(super) enum Feed {
 struct Grant {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mirror: Option<mirrors::Scope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    child: Option<ChildGrant>,
     u: String,
     s: String,
     v: String,
     f: Feed,
     a: String,
     e: u64,
+}
+#[derive(Serialize, Deserialize, Clone)]
+struct ChildGrant {
+    session: String,
+    title: String,
 }
 pub(super) fn fingerprint(source: &Source) -> String {
     let mut digest = Sha256::new();
@@ -166,6 +175,7 @@ struct Clients {
 pub(super) struct Relay {
     pub(super) segment_slots: Arc<tokio::sync::Semaphore>,
     key: [u8; 32],
+    child_key: [u8; 32],
     clients: std::sync::OnceLock<reqwest::Result<Clients>>,
 }
 impl Default for Relay {
@@ -173,6 +183,7 @@ impl Default for Relay {
         Self {
             segment_slots: Arc::new(tokio::sync::Semaphore::new(mirrors::SLOTS)),
             key: rand::random(),
+            child_key: rand::random(),
             clients: Default::default(),
         }
     }
@@ -198,28 +209,49 @@ impl Relay {
             return Err(DENIED);
         }
         let payload = serde_json::to_vec(grant).map_err(|_| UPSTREAM)?;
-        let mut mac = Signature::new_from_slice(&self.key).map_err(|_| UPSTREAM)?;
-        mac.update(&payload);
+        let token = if grant.child.is_some() {
+            let nonce: [u8; 24] = rand::random();
+            let cipher = XChaCha20Poly1305::new((&self.child_key).into());
+            let data = cipher
+                .encrypt(XNonce::from_slice(&nonce), payload.as_slice())
+                .map_err(|_| UPSTREAM)?;
+            format!(
+                "c.{}",
+                URL_SAFE_NO_PAD.encode([nonce.as_slice(), &data].concat())
+            )
+        } else {
+            let mut mac = <Signature as Mac>::new_from_slice(&self.key).map_err(|_| UPSTREAM)?;
+            mac.update(&payload);
+            format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(payload),
+                URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+            )
+        };
         let suffix = target
             .path()
             .rsplit('.')
             .next()
             .filter(|s| s.len() <= 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
             .unwrap_or("bin");
-        Ok(format!(
-            "/api/media/relay/{}.{}/stream.{suffix}",
-            URL_SAFE_NO_PAD.encode(&payload),
-            URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
-        ))
+        Ok(format!("/api/media/relay/{token}/stream.{suffix}"))
     }
     fn verify(&self, token: &str) -> Result<Vec<u8>> {
         if token.len() > 12 * 1024 {
             return Err(DENIED);
         }
+        if let Some(encoded) = token.strip_prefix("c.") {
+            let data = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| DENIED)?;
+            let (nonce, payload) = data.split_at_checked(24).ok_or(DENIED)?;
+            let cipher = XChaCha20Poly1305::new((&self.child_key).into());
+            return cipher
+                .decrypt(XNonce::from_slice(nonce), payload)
+                .map_err(|_| DENIED);
+        }
         let (payload, tag) = token.split_once('.').ok_or(DENIED)?;
         let payload = URL_SAFE_NO_PAD.decode(payload).map_err(|_| DENIED)?;
         let tag = URL_SAFE_NO_PAD.decode(tag).map_err(|_| DENIED)?;
-        let mut mac = Signature::new_from_slice(&self.key).map_err(|_| UPSTREAM)?;
+        let mut mac = <Signature as Mac>::new_from_slice(&self.key).map_err(|_| UPSTREAM)?;
         mac.update(&payload);
         mac.verify_slice(&tag).map_err(|_| DENIED)?;
         Ok(payload)
@@ -227,6 +259,7 @@ impl Relay {
     fn grant(&self, cfg: &Sources, source: &Source, f: Feed, address: &str) -> Grant {
         Grant {
             mirror: None,
+            child: None,
             u: cfg.username.clone(),
             s: source.key.clone(),
             v: fingerprint(source),
@@ -240,6 +273,34 @@ impl Relay {
             .unwrap_or_default()
     }
     pub(super) fn vod(&self, cfg: &Sources, site: &Source, mut video: Value) -> Value {
+        if let Some(child) = &cfg.child {
+            let scope = ChildGrant {
+                session: child.session.clone(),
+                title: video["title"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(500)
+                    .collect(),
+            };
+            let urls: Vec<_> = video["episodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|episode| {
+                    let mut grant =
+                        self.grant(cfg, site, Feed::Vod, episode.as_str().unwrap_or_default());
+                    grant.child = Some(scope.clone());
+                    self.sign(&grant).unwrap_or_default()
+                })
+                .collect();
+            video["playback_urls"] = json!(urls);
+            video["episodes"] = json!(urls);
+            if let Some(fields) = video.as_object_mut() {
+                fields.remove("desc");
+            }
+            return video;
+        }
         if let Some(policy) = &site.mirrors {
             let urls: Vec<_> = video["episodes"]
                 .as_array()
@@ -464,6 +525,15 @@ pub(super) async fn serve(
     if grant.e <= now() {
         return Err(EXPIRED);
     }
+    match (&cfg.child, &grant.child) {
+        (Some(child), Some(lock))
+            if child.session == lock.session && !child.rules.blocks(&lock.title) =>
+        {
+            check_quota(&state, &cfg.username, &headers).await?;
+        }
+        (None, None) => {}
+        _ => return Err(DENIED),
+    }
     let source = match grant.f {
         Feed::Vod => cfg.site(&grant.s)?,
         Feed::Live => cfg.live(&grant.s)?,
@@ -559,9 +629,36 @@ pub(super) async fn serve(
                 response = response.header(key, v);
             }
         }
-        response
-            .body(Body::from_stream(origin.bytes_stream()))
-            .map_err(|_| UPSTREAM)?
+        let body = if let Some(lock) = grant.child {
+            let chunks = origin.bytes_stream();
+            Body::from_stream(async_stream::stream! {
+                futures_util::pin_mut!(chunks);
+                let interval = Duration::from_secs(3);
+                let start = tokio::time::Instant::now() + interval;
+                let mut check = tokio::time::interval_at(start, interval);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = check.tick() => {
+                            let allowed = check_quota(&state, &cfg.username, &headers).await.is_ok()
+                                && crate::account::parental::SearchRules::load(&state, &cfg.username)
+                                    .await.is_ok_and(|rules| !rules.blocks(&lock.title));
+                            if !allowed {
+                                yield Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                                break;
+                            }
+                        }
+                        chunk = chunks.next() => {
+                            let Some(chunk) = chunk else { break; };
+                            yield chunk.map_err(std::io::Error::other);
+                        }
+                    }
+                }
+            })
+        } else {
+            Body::from_stream(origin.bytes_stream())
+        };
+        response.body(body).map_err(|_| UPSTREAM)?
     };
     response
         .headers_mut()
@@ -576,6 +673,19 @@ pub(super) async fn serve(
         HeaderValue::from_static("nosniff"),
     );
     Ok(response)
+}
+
+async fn check_quota(state: &AppState, user: &str, headers: &HeaderMap) -> Result<()> {
+    let seconds = crate::account::parental::remaining_for_media(state, user, headers)
+        .await
+        .map_err(|error| Failure(error.0, "无法验证观看时长"))?;
+    if seconds == 0 {
+        return Err(Failure(
+            StatusCode::FORBIDDEN,
+            crate::account::parental::QUOTA_EXHAUSTED,
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -689,6 +799,7 @@ mod tests {
         let source = cfg.site("a").unwrap();
         let grant = Grant {
             mirror: None,
+            child: None,
             u: "viewer".into(),
             s: "a".into(),
             v: fingerprint(source),

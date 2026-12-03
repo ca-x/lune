@@ -27,6 +27,12 @@ pub(crate) async fn initialize(state: &AppState, secret: &str) -> anyhow::Result
     }
     storage::lock_viewer(&tx, name).await?;
     let current = viewer::Entity::find_by_id(name).one(&tx).await?;
+    anyhow::ensure!(
+        current
+            .as_ref()
+            .is_none_or(|row| row.hash != super::parental::CHILD_VIEWER),
+        "USERNAME is already assigned to a managed child account"
+    );
     let previous = storage::setting_value(&tx, "owner_deployment").await?;
     if current.is_none() && previous.is_none() {
         super::federation::bootstrap::initialize(&tx).await?;

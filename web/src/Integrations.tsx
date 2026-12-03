@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject, type FormEvent, type React
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import './integrations.css';
 import { Problem, Waiting } from './ui';
+import { ListSkeleton } from './ListSkeleton';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -412,7 +413,9 @@ function Browser({
         </button>
       )}
       {list.data && list.isError && <Feedback error={list.error} retry={list.refetch} />}
-      {!list.data ? (
+      {list.isPending ? (
+        <ListSkeleton className={views ? 'int-list int-libraries' : 'int-list'} />
+      ) : !list.data ? (
         <Feedback error={list.error} retry={list.refetch} />
       ) : (
         <>
@@ -481,7 +484,7 @@ function Emby() {
       </Problem>
     );
   if (!allowed)
-    return <Waiting>{t('正在确认可用的 Emby 服务器…', 'Checking available Emby servers…')}</Waiting>;
+    return <ListSkeleton label={t('正在确认可用的 Emby 服务器…', 'Checking available Emby servers…')} />;
   if (!allowed.size && permissions?.emby.available)
     return (
       <section className="int-section">
@@ -525,6 +528,7 @@ function EmbyServers({ user, allowed }: { user: string; allowed: ReadonlySet<str
       },
     );
   }
+  if (list.isPending) return <ListSkeleton className="int-list int-libraries" />;
   if (!list.data) return <Feedback error={list.error} retry={list.refetch} />;
   const visible = list.data.filter((server) => allowed.has(server.id));
   if (!visible.length) return <NoEmbyServers />;
@@ -617,7 +621,7 @@ function Preview({ sites, token }: { sites: Site[]; token: string }) {
         </label>
         <SearchBox value={term} submit={find} />
       </div>
-      {busy && <Feedback />}
+      {busy && !results && <ListSkeleton className="int-list" label={t('正在搜索…', 'Searching…')} />}
       {!!error && <Feedback error={error} device retry={() => void find(term)} />}
       {results &&
         (results.length ? (

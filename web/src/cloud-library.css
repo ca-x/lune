@@ -1,10 +1,10 @@
 .cloud-library { max-inline-size: 64rem; margin-inline: auto; }
 .cloud-library-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 0.6rem 1rem; margin-block-end: 1rem; }
 .cloud-library-toolbar label { display: grid; gap: 0.35rem; min-inline-size: min(100%, 14rem); }
-.cloud-library-toolbar nav, .cloud-library-pages { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.cloud-library-toolbar :is(select, button), .cloud-library-pages button { min-block-size: 44px; }
-.cloud-library-toolbar nav button { overflow-wrap: anywhere; }
-.cloud-library-toolbar nav [aria-current] { color: var(--text); font-weight: 650; }
+.cloud-library-breadcrumbs, .cloud-library-pages { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.cloud-library-toolbar select, .cloud-library-breadcrumbs button, .cloud-library-pages button { min-block-size: 44px; }
+.cloud-library-breadcrumbs button { overflow-wrap: anywhere; }
+.cloud-library-breadcrumbs [aria-current] { color: var(--text); font-weight: 650; }
 .cloud-library-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 0.75rem; overflow: hidden; }
 .cloud-library-list li + li { border-block-start: 1px solid var(--line); }
 .cloud-library-item { display: flex; align-items: center; gap: 0.75rem; padding: 0.6rem 0.85rem; inline-size: 100%; min-block-size: 48px; text-align: start; overflow-wrap: anywhere; background: var(--panel); }
@@ -15,3 +15,37 @@
 .cloud-library-player { margin-block: 1.2rem; }
 .cloud-library-player h2 { margin-block: 0 0.6rem; overflow-wrap: anywhere; }
 .cloud-library-player video { display: block; inline-size: 100%; aspect-ratio: 16 / 9; max-block-size: 65svh; background: #000; border-radius: 0.75rem; }
+
+.cloud-connections {
+  margin-block-end: 1.25rem;
+  padding: clamp(0.8rem, 2vw, 1.25rem);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--panel);
+}
+.cloud-connections > header, .cloud-connections > ul > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+}
+.cloud-connections :is(h2, h3, p) { margin: 0; }
+.cloud-connections > header { margin-block-end: 0.65rem; }
+.cloud-connections > ul { list-style: none; margin: 0; padding: 0; }
+.cloud-connections > ul > li { border-block-start: 1px solid var(--line); padding-block: 0.35rem; }
+.cloud-account-name { max-inline-size: 100%; text-align: start; overflow-wrap: anywhere; }
+.cloud-account-name[aria-current] { color: var(--text); font-weight: 650; }
+.cloud-connect {
+  display: grid;
+  gap: 0.7rem;
+  max-inline-size: 32rem;
+  margin-block-start: 1rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--line);
+}
+.cloud-connect label { display: grid; gap: 0.35rem; }
+.cloud-connect input { inline-size: 100%; min-inline-size: 0; font-size: max(1em, 1rem); }
+.cloud-connect > a { justify-self: start; }
+.cloud-connections-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem 0.5rem; }
+.cloud-connections :is(button, input) { min-block-size: 48px; }

@@ -2,6 +2,7 @@
 use crate::{
     AppState, Error,
     account::{self, User},
+    cloud_drives::{self, Provider},
     downloads::{self, Attempt, Delivery, DownloadProvider},
     plugins, storage,
 };
@@ -9,9 +10,9 @@ use axum::{
     Extension, Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::Response,
-    routing::get,
+    routing::{get, post, put},
 };
 use futures_util::future::BoxFuture;
 use rutis::{Ctx, Plugin};
@@ -41,6 +42,13 @@ enum Library {
 }
 
 impl Library {
+    fn parse(value: &str) -> Result<Self, Error> {
+        match value {
+            ID => Ok(Self::Openlist),
+            XIAOYA => Ok(Self::Xiaoya),
+            _ => Err(missing()),
+        }
+    }
     fn id(self) -> &'static str {
         match self {
             Self::Openlist => ID,
@@ -231,12 +239,32 @@ fn available(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Scope {
-    expected_user: String,
+pub(crate) struct Scope {
+    pub(crate) expected_user: String,
     #[serde(default)]
-    path: String,
+    pub(crate) path: String,
     page: Option<usize>,
-    instance: Option<String>,
+    pub(crate) instance: Option<String>,
+    pub(crate) cursor: Option<String>,
+    #[serde(default)]
+    pub(crate) available_only: bool,
+}
+
+pub(crate) async fn require_access(
+    state: &AppState,
+    user: &User,
+    headers: &HeaderMap,
+    scope: &Scope,
+    plugin: &str,
+) -> Result<(), Error> {
+    if user.username != scope.expected_user {
+        return Err(Error(StatusCode::CONFLICT, "Active account changed".into()));
+    }
+    account::require_live_session(&state.db, &user.username, headers).await?;
+    if !plugins::enabled(state, &user.username, plugin).await? {
+        return Err(Error::forbidden());
+    }
+    Ok(())
 }
 
 async fn authorize(
@@ -246,13 +274,7 @@ async fn authorize(
     scope: &Scope,
     library: Library,
 ) -> Result<Vec<Instance>, Error> {
-    if user.username != scope.expected_user {
-        return Err(Error(StatusCode::CONFLICT, "Active account changed".into()));
-    }
-    account::require_live_session(&state.db, &user.username, headers).await?;
-    if !plugins::enabled(state, &user.username, library.id()).await? {
-        return Err(Error::forbidden());
-    }
+    require_access(state, user, headers, scope, library.id()).await?;
     available(&state.config().await?, state, user, library)
 }
 
@@ -325,17 +347,20 @@ async fn api(instance: &Instance, path: &str, body: Value) -> Result<Value, Erro
 async fn libraries(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Path(library): Path<Library>,
+    Path(library): Path<String>,
     Query(scope): Query<Scope>,
     headers: HeaderMap,
 ) -> Reply {
-    let items = authorize(&state, &user, &headers, &scope, library).await?;
+    if let Ok(provider) = Provider::parse(&library) {
+        return cloud_drives::instances(&state, &user, &headers, &scope, provider).await;
+    }
+    let items = authorize(&state, &user, &headers, &scope, Library::parse(&library)?).await?;
     Ok(Json(
         json!({"instances":items.iter().map(|item| json!({"id":item.id,"name":item.name})).collect::<Vec<_>>()}),
     ))
 }
 
-fn video_type(name: &str) -> Option<&'static str> {
+pub(crate) fn video_type(name: &str) -> Option<&'static str> {
     let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
     match ext.as_str() {
         "mp4" | "m4v" => Some("video/mp4"),
@@ -349,10 +374,14 @@ fn video_type(name: &str) -> Option<&'static str> {
 async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Path(library): Path<Library>,
+    Path(library): Path<String>,
     Query(scope): Query<Scope>,
     headers: HeaderMap,
 ) -> Reply {
+    if let Ok(provider) = Provider::parse(&library) {
+        return cloud_drives::list(&state, &user, &headers, &scope, provider).await;
+    }
+    let library = Library::parse(&library)?;
     let id = scope.instance.as_deref().ok_or_else(missing)?;
     let instance = find(
         authorize(&state, &user, &headers, &scope, library).await?,
@@ -399,10 +428,15 @@ async fn list(
 async fn play(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Path(library): Path<Library>,
+    Path(library): Path<String>,
     Query(scope): Query<Scope>,
+    method: Method,
     headers: HeaderMap,
 ) -> Result<Response, Error> {
+    if let Ok(provider) = Provider::parse(&library) {
+        return cloud_drives::play(&state, &user, &headers, &scope, provider, method).await;
+    }
+    let library = Library::parse(&library)?;
     let id = scope.instance.as_deref().ok_or_else(missing)?;
     let instance = find(
         authorize(&state, &user, &headers, &scope, library).await?,
@@ -475,7 +509,18 @@ async fn play(
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/file-library/{library}/instances", get(libraries))
+        .route(
+            "/api/file-library/{library}/instances",
+            get(libraries).post(cloud_drives::create),
+        )
+        .route(
+            "/api/file-library/{library}/instances/{instance}",
+            put(cloud_drives::update).delete(cloud_drives::disconnect),
+        )
+        .route(
+            "/api/file-library/dropbox/authorize",
+            post(cloud_drives::begin_dropbox),
+        )
         .route("/api/file-library/{library}/list", get(list))
         .route("/api/file-library/{library}/play", get(play))
         .route(

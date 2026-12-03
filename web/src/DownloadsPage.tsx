@@ -12,9 +12,10 @@ import {
 } from "./DownloadAction";
 import { useDownloadAccountChanged } from "./downloadAccount";
 import IdentityDialog from "./IdentityDialog";
+import { ListSkeleton } from "./ListSkeleton";
 import { usePlugins } from "./plugins";
 import { useText } from "./preferences";
-import { Button, Problem, Waiting } from "./ui";
+import { Button, Problem } from "./ui";
 import SettingsTabs from "./SettingsTabs";
 import DownloadTaskDialog from "./DownloadTaskDialog";
 import DownloadTasks, { downloadIcons } from "./DownloadTasks";
@@ -477,7 +478,7 @@ function InstanceManager({ user }: { user: string }) {
       </header>
       <div className="download-card">
         {instances.isPending ? (
-          <Waiting />
+          <ListSkeleton count={3} label={t("正在加载下载实例…", "Loading download instances…")} />
         ) : instances.isError ? (
           <Problem retry={instances.refetch}>
             {message(instances.error)}
@@ -560,6 +561,11 @@ export default function DownloadsPage() {
   const { list, permissions, user } = usePlugins();
   const session = useApi<Session>("/api/session");
   const capabilities = useApi<{ download: boolean }>("/api/player-tools/capabilities");
+  const serverAllowed = permissions?.enabled.has("server-video-download");
+  const serverSupported = capabilities.data?.download;
+  const checkingServer = serverAllowed !== false && serverSupported !== false &&
+    !list.isError && !capabilities.isError && (list.isPending || capabilities.isPending);
+  const serverEnabled = checkingServer ? undefined : serverAllowed === true && serverSupported === true;
   const action = useDownloadAction("direct");
   const accountChanged = useDownloadAccountChanged(user);
   const [params, setParams] = useSearchParams();
@@ -602,7 +608,7 @@ export default function DownloadsPage() {
             ...entries.map((plugin) => ({ id: plugin.id, label: plugin.name ?? plugin.id, icon: downloadIcons[plugin.id as keyof typeof downloadIcons] ?? Server })),
           ]}>
           <TabPanel id="tasks">
-            <DownloadTasks key={user} user={user} serverEnabled={capabilities.data?.download === true && permissions?.enabled.has("server-video-download") === true} />
+            <DownloadTasks key={user} user={user} serverEnabled={serverEnabled} />
           </TabPanel>
           {entries.map(({ id }) => {
             const Manager = managers[id as keyof typeof managers];

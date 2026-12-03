@@ -1,4 +1,6 @@
-use super::*;
+use super::{feeds::Provider, *};
+
+const CILISOUSUO: &[Provider] = &[Provider::Cilisousuo];
 use axum::{extract::Path, http::header, response::Redirect};
 use serde_json::json;
 use std::collections::HashMap;
@@ -29,6 +31,7 @@ fn query(kind: Kind) -> Search {
         lang: Lang::Zh,
         quality: None,
         provider: None,
+        settings_revision: None,
         limit: Some(3),
     }
 }
@@ -81,7 +84,7 @@ async fn movie_preserves_original_data_and_filters_each_returned_torrent() {
     ] {
         q.lang = lang;
         q.quality = Some(quality.into());
-        let reply = serde_json::to_value(service.search(&q).await.unwrap()).unwrap();
+        let reply = serde_json::to_value(service.search(&q, &[]).await.unwrap()).unwrap();
         assert_eq!(reply["kind"], "movie");
         assert_eq!(reply["partial"], false);
         let rows = reply["results"].as_array().unwrap();
@@ -134,7 +137,7 @@ async fn music_uses_public_joox_album_search_and_official_album_links() {
     let mut q = query(Kind::Music);
     for lang in [Lang::Zh, Lang::En] {
         q.lang = lang;
-        let actual = serde_json::to_value(service.search(&q).await.unwrap()).unwrap();
+        let actual = serde_json::to_value(service.search(&q, &[]).await.unwrap()).unwrap();
         assert_eq!(
             actual["results"],
             json!([{
@@ -167,7 +170,21 @@ async fn feeds_deduplicate_and_keep_successes_when_one_is_unavailable() {
     let mut service = provider(routes).await;
     service.feeds = std::array::from_fn(|_| service.magnets.clone());
     service.magnets = None;
-    let value = serde_json::to_value(service.search(&query(Kind::Magnet)).await.unwrap()).unwrap();
+    let value = serde_json::to_value(
+        service
+            .search(
+                &query(Kind::Magnet),
+                &[
+                    Provider::Mikan,
+                    Provider::Nyaa,
+                    Provider::Acgrip,
+                    Provider::Dmhy,
+                ],
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(value["partial"], true);
     assert_eq!(value["results"].as_array().unwrap().len(), 2);
     assert_eq!(value["results"][0]["provider"], "Mikan");
@@ -175,7 +192,10 @@ async fn feeds_deduplicate_and_keep_successes_when_one_is_unavailable() {
     assert_eq!(value["results"][0]["variants"][0]["seeds"], 5);
     let mut selected = query(Kind::Magnet);
     selected.provider = Some(feeds::Provider::Acgrip);
-    let result = service.search(&selected).await.unwrap();
+    let result = service
+        .search(&selected, &[Provider::Acgrip])
+        .await
+        .unwrap();
     assert!(!result.partial);
     assert_eq!(result.results[0].provider, "ACG.RIP");
 }
@@ -203,10 +223,13 @@ async fn magnet_fanout_returns_completed_rows_in_order_at_the_shared_deadline() 
         );
     let mut service = provider(routes).await;
     service.search_timeout = Duration::from_millis(350);
-    let reply = tokio::time::timeout(Duration::from_secs(2), service.search(&query(Kind::Magnet)))
-        .await
-        .unwrap()
-        .unwrap();
+    let reply = tokio::time::timeout(
+        Duration::from_secs(2),
+        service.search(&query(Kind::Magnet), CILISOUSUO),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(reply.partial);
     assert_eq!(
         reply
@@ -241,7 +264,7 @@ async fn invalid_upstream_and_empty_search_have_distinct_outcomes() {
     )
     .await;
     for kind in [Kind::Movie, Kind::Magnet, Kind::Music] {
-        let reply = service.search(&query(kind)).await.unwrap();
+        let reply = service.search(&query(kind), CILISOUSUO).await.unwrap();
         assert!(reply.results.is_empty());
         assert!(!reply.partial);
     }
@@ -263,7 +286,11 @@ async fn invalid_upstream_and_empty_search_have_distinct_outcomes() {
     .await;
     for kind in [Kind::Movie, Kind::Magnet, Kind::Music] {
         assert_eq!(
-            service.search(&query(kind)).await.unwrap_err().0,
+            service
+                .search(&query(kind), CILISOUSUO)
+                .await
+                .unwrap_err()
+                .0,
             StatusCode::BAD_GATEWAY
         );
     }
@@ -297,22 +324,33 @@ async fn per_request_timeout_redirect_and_body_limits_apply_to_operator_endpoint
     .await;
     service.request_timeout = Duration::from_millis(150);
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(2), service.search(&query(Kind::Magnet)))
-            .await
-            .unwrap()
-            .unwrap_err()
-            .0,
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            service.search(&query(Kind::Magnet), CILISOUSUO)
+        )
+        .await
+        .unwrap()
+        .unwrap_err()
+        .0,
         StatusCode::GATEWAY_TIMEOUT
     );
     for kind in [Kind::Movie, Kind::Music] {
         assert_eq!(
-            service.search(&query(kind)).await.unwrap_err().0,
+            service
+                .search(&query(kind), CILISOUSUO)
+                .await
+                .unwrap_err()
+                .0,
             StatusCode::BAD_GATEWAY
         );
     }
     let _all_slots = service.slots.try_acquire_many(6).unwrap();
     assert_eq!(
-        service.search(&query(Kind::Music)).await.unwrap_err().0,
+        service
+            .search(&query(Kind::Music), &[])
+            .await
+            .unwrap_err()
+            .0,
         StatusCode::SERVICE_UNAVAILABLE
     );
 }
@@ -362,7 +400,7 @@ async fn live_public_search_contracts() {
         if kind == Kind::Movie {
             q.quality = Some("1080p".into());
         }
-        let reply = service.search(&q).await.unwrap();
+        let reply = service.search(&q, CILISOUSUO).await.unwrap();
         assert!(!reply.results.is_empty());
         for item in &reply.results {
             assert!(!item.title.is_empty());

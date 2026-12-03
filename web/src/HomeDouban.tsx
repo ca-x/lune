@@ -7,7 +7,8 @@ import { DoubanCard, doubanShelves as groups, shelfSearchPath, useDoubanShelf, t
 import { useProviderRoutes } from "./providerRoutes";
 import { HomeSectionChoices } from "./HomeSectionChoices";
 import { useText } from "./preferences";
-import { Button, Problem, Waiting } from "./ui";
+import { Button, Problem } from "./ui";
+import { ListSkeleton } from "./ListSkeleton";
 import "./home-douban.css";
 import IdentityDialog from "./IdentityDialog";
 import MediaSteps from "./MediaSteps";
@@ -92,8 +93,8 @@ function Shelf({ id, eager }: { id: Group; eager: boolean }) {
         </Problem>
       )}
       {list.isPending && (
-        <div className="douban-shelf-pending">
-          {(near || eager) && <Waiting />}
+        <div className="douban-media-shelf">
+          <ListSkeleton variant="posters" className="douban-rail" label={near || eager ? undefined : null} />
         </div>
       )}
     </section>
@@ -208,7 +209,7 @@ export function HomeDouban() {
           {message(prefs.error)}
         </Problem>
       )}
-      {prefs.isPending && <Waiting />}
+      {prefs.isPending && <div className="douban-media-shelf"><ListSkeleton variant="posters" className="douban-rail" /></div>}
       {editing && prefs.data && (
         <Editor username={username} initial={prefs.data} close={close} />
       )}

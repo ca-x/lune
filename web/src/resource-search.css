@@ -5,6 +5,88 @@
 .resource-page .page-intro {
   margin-bottom: clamp(1.25rem, 3vw, 2rem);
 }
+.resource-settings {
+  max-inline-size: 40rem;
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 1.25rem;
+}
+.resource-settings-age {
+  margin-block-end: 1.5rem;
+}
+.resource-settings-age h2,
+.resource-engines legend {
+  padding: 0;
+  color: var(--text);
+  font-size: 1.125rem;
+  font-weight: 650;
+}
+.resource-settings-age p,
+.resource-engines > p {
+  margin: 0;
+  font-size: 0.875rem;
+}
+.resource-engines {
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.resource-engines > p {
+  margin-block: 0.4rem 0.75rem;
+}
+.resource-engine {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+  border-block-start: 1px solid var(--line);
+}
+.resource-engine:last-child {
+  border-block-end: 1px solid var(--line);
+}
+.resource-engine small {
+  max-inline-size: 20ch;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+.resource-check {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-block-size: 3rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.resource-settings-age .resource-check {
+  inline-size: fit-content;
+}
+.resource-check input {
+  flex: none;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent-fill);
+  cursor: inherit;
+}
+.resource-check:has(> input:disabled) {
+  cursor: not-allowed;
+  color: var(--muted);
+}
+.resource-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-block-start: 1.25rem;
+}
+.resource-settings-actions .primary {
+  min-block-size: 3rem;
+}
+.resource-settings-changed {
+  margin-block: 0 1rem;
+}
 .resource-form {
   border-block: 1px solid var(--line);
   padding-block: 1rem 1.5rem;

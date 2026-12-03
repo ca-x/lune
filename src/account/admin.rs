@@ -43,6 +43,7 @@ async fn users(State(s): State<AppState>, Extension(user): Extension<User>) -> R
         .pointer("/UserConfig/Users")
         .and_then(Value::as_array);
     let users: Vec<_> = viewer::Entity::find()
+        .filter(viewer::Column::Hash.ne(super::parental::CHILD_VIEWER))
         .order_by_asc(viewer::Column::Username)
         .all(&s.db)
         .await?
@@ -147,6 +148,12 @@ async fn manage(
     let tx = s.db.begin().await?;
     storage::lock_viewer(&tx, &name).await?;
     let target = viewer::Entity::find_by_id(&name).one(&tx).await?;
+    if target
+        .as_ref()
+        .is_some_and(|v| v.hash == super::parental::CHILD_VIEWER)
+    {
+        return Err(Error::forbidden());
+    }
     if target.as_ref().is_some_and(|v| v.admin) && !owner {
         return Err(Error::forbidden());
     }

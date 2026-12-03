@@ -60,6 +60,12 @@ In **Administration → Playback sources**, use **Configuration** to enable or d
 
 Open **Plugins** from the account menu. Douban and Bangumi have separate data and image acceleration switches. Smart source selection is on by default. Enable the NAS library and the magnet player when you need them. Under **Appearance**, turn on **Bing daily wallpaper** to show today’s image in the sign-in artwork panel of the current browser.
 
+### Manage child accounts
+
+The site owner can turn on **Parental controls** in Plugins and open its settings to add child accounts. Set a display name, a password, a daily viewing limit, and blocked search terms. Children select their display name and enter their password. The sign-in page opens in kids mode when enabled, with **Grown-up sign-in** in the top right.
+
+The separate Kids library provides title search, on-demand playback, personal favorites, and watch history. It filters sources marked 18+ and explicit adult categories. A child's account cannot use magnet search or manage plugins. The player shows today's remaining time and pauses the timer when playback stops. The allowance resets at midnight in the server's time zone. Turning off the plugin or resetting a child's password signs out the affected accounts.
+
 ### Browse a NAS and choose home lists
 
 Enable **NAS library** and open NAS from the navigation. The site owner can add a WebDAV or SMB share, enter its credentials, test the connection and scan its folders. Enter an SMB address such as `smb://nas.example/media/Movies`. LUNE reads it directly using the Rust `smb` library. SMB requires a NAS account with read access to the share. Credentials can be left blank for an anonymous WebDAV share. For a directory already mounted on the host, bind-mount it read-only and point `LUNE_NAS_ROOT` at its absolute path inside the container. After a successful scan, members who enable the plugin can browse folders, search and play files their browsers can decode.
@@ -68,7 +74,8 @@ With Douban lists enabled, choose and reorder the movie, TV, animation and varie
 
 ### Resource search, magnet playback and remote downloads
 
-- Open **Resource search** from the account menu to look up movies, magnets or music albums. Movie results include available quality variants. **Magnet player** opens a separate page where you can load metadata and choose a video file. The server needs access to peers that have the file, and the browser must support its codecs.
+- Enable **Resource search** in Plugins, then open magnet search from the account menu. Choose individual engines in the plugin settings. Each user must confirm they are 18 or older before choosing adult engines. **Magnet player** loads torrent metadata before you choose a video. The server needs access to peers that have the file, and the browser must support its codecs.
+- Enable **Dropbox** or **123 Cloud Drive** in Plugins and open its settings to add accounts. Each service supports multiple accounts. The home page shows services with verified connections and their available account counts. Open the service in Discover to choose an account, browse folders and play videos.
 - Open **Remote downloads** to add qBittorrent Web UI instances. The owner can test each connection and share selected instances with members. Search discovers the download targets available to the signed-in account. With one target, Download submits the task immediately. With multiple targets, choose an instance before submitting. You can also paste a magnet directly on the downloads page.
 - The Docker image and Linux release archives include `lune-qbittorrent`. For a source build, run `cargo build --release --locked --manifest-path plugins/qbittorrent/Cargo.toml --target-dir target` and keep the adapter beside `lune`. The adapter and its modified `qbittorrent_api` dependency are distributed under AGPL-3.0-only with their corresponding source in the release archive.
 

@@ -11,6 +11,7 @@ mod home_layout;
 mod library;
 mod library_revision;
 mod live_favorites;
+pub(crate) mod parental;
 mod permissions;
 mod profile;
 mod stats;
@@ -77,6 +78,7 @@ pub(crate) fn public_routes() -> Router<AppState> {
         .route("/api/register", post(register))
         .route("/api/invites/validate", post(admin::validate_invite))
         .route("/api/session", get(current_session))
+        .merge(parental::public_routes())
         .merge(federation::routes())
 }
 pub(crate) fn routes() -> Router<AppState> {
@@ -86,6 +88,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(home_douban::routes())
         .merge(home_layout::routes())
         .merge(live_favorites::routes())
+        .merge(parental::routes())
         .merge(library::routes())
         .merge(admin::routes())
         .merge(backup::routes())
@@ -213,7 +216,10 @@ fn cookie_token(headers: &HeaderMap) -> Option<&str> {
         .flat_map(|s| s.split(';'))
         .filter_map(|s| s.trim().split_once('='))
         .find_map(|(name, token)| {
-            let random = token.strip_prefix("f.").unwrap_or(token);
+            let random = token
+                .strip_prefix("f.")
+                .or_else(|| token.strip_prefix(parental::COOKIE_PREFIX))
+                .unwrap_or(token);
             (name == "user_auth"
                 && random.len() == 64
                 && random.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -271,7 +277,12 @@ pub(crate) fn session_digest(headers: &HeaderMap) -> Result<String, Error> {
     Ok(digest(token))
 }
 async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User, Error> {
-    session_user(state, &session_digest(headers)?).await
+    let token = cookie_token(headers).ok_or_else(Error::unauthorized)?;
+    let user = session_user(state, &digest(token)).await?;
+    if token.starts_with(parental::COOKIE_PREFIX) != (user.role == "child") {
+        return Err(Error::unauthorized());
+    }
+    Ok(user)
 }
 pub(crate) async fn session_user(state: &AppState, digest: &str) -> Result<User, Error> {
     let (_, account) = session::Entity::find_by_id(digest)
@@ -283,7 +294,12 @@ pub(crate) async fn session_user(state: &AppState, digest: &str) -> Result<User,
     let user = account
         .filter(|u| !u.banned)
         .ok_or_else(Error::unauthorized)?;
-    let role = if user.username == state.owner {
+    let role = if user.hash == parental::CHILD_VIEWER {
+        if !parental::enabled(&state.db, &state.owner).await? {
+            return Err(Error::unauthorized());
+        }
+        "child"
+    } else if user.username == state.owner {
         "owner"
     } else if user.admin {
         "admin"
@@ -291,7 +307,7 @@ pub(crate) async fn session_user(state: &AppState, digest: &str) -> Result<User,
         "user"
     };
     Ok(User {
-        admin: role != "user",
+        admin: matches!(role, "owner" | "admin"),
         username: user.username,
         role,
     })
@@ -302,6 +318,9 @@ pub(crate) async fn require_user(
     next: Next,
 ) -> Result<Response, Error> {
     let user = authenticate(&state, request.headers()).await?;
+    if user.role == "child" && !parental::allows(request.uri().path()) {
+        return Err(Error::forbidden());
+    }
     request.extensions_mut().insert(user);
     Ok(next.run(request).await)
 }
@@ -355,7 +374,7 @@ async fn login(
     let user = viewer::Entity::find_by_id(&c.username)
         .one(&state.db)
         .await?
-        .filter(|u| !u.banned)
+        .filter(|u| !u.banned && u.hash != parental::CHILD_VIEWER)
         .ok_or_else(Error::unauthorized)?;
     let upgrade = user
         .hash
@@ -451,9 +470,14 @@ async fn register(
 }
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, Error> {
     if let Some(token) = cookie_token(&headers) {
-        session::Entity::delete_by_id(digest(token))
-            .exec(&state.db)
-            .await?;
+        let digest = digest(token);
+        if token.starts_with(parental::COOKIE_PREFIX) {
+            parental::logout(&state, digest).await?;
+        } else {
+            session::Entity::delete_by_id(digest)
+                .exec(&state.db)
+                .await?;
+        }
     }
     with_cookie(json!({"ok":true}), "", 0)
 }

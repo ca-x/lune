@@ -147,6 +147,9 @@ pub(super) async fn update(
             if operator.username != s.owner && (name == s.owner || account.admin) {
                 return Err(Error::forbidden());
             }
+            if account.hash == super::parental::CHILD_VIEWER {
+                return Err(Error::forbidden());
+            }
             let p = record(&mut cfg, &name)?;
             if action == "updateUserApis" {
                 if let Some(expected) = expected

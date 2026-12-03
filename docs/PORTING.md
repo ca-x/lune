@@ -39,6 +39,18 @@
 | `DanmuApiConfig` | `enabled`、`useCustomApi`。自建服务另设 `customApiUrl` 和可选的 `customToken`。 |
 | `DownloadConfig` | `enabled` 控制浏览器导出。直链视频保留原格式。有限时长的 HLS 支持 ZIP，符合条件的连续 MPEG-TS 分片也可导出 TS 或封装为 MP4。下载任务在同一标签页内可查看和取消。 |
 
+## 磁力引擎与个人网盘
+
+磁力引擎参考 Peach 的磁链查询链，网盘参考 BoxPlayer 的来源驱动。月白沿用自身的资源搜索与影库接口，并以 Rust 实现上游协议。[Peach 磁链查询链](https://github.com/peach-mitao/peach/blob/a3c8647e602f29612980eeb569b0372ab5b0d2d3/src/peach/magnet_chain.py) · [BoxPlayer 来源驱动](https://github.com/gaozhangmin/boxplayer/blob/3266b217f0e2d873b354ec673fc7016826364b62/tauri-app/src/features/sources/drivers.ts)
+
+| 上游行为 | 月白接口 | 验证 |
+| --- | --- | --- |
+| manko.fun 查询和详情、JavDB 搜索及详情、Sukebei RSS | `/api/resource-search` 按账号选择引擎，合并磁链并按 info hash 去重 | `cargo test --locked resource_search::` 验证协议样本、空结果和部分失败。`scripts/resource-search-smoke.py` 验证年龄、选中引擎、设置版本与撤销中的请求。 |
+| Dropbox OAuth 和文件 API | 使用用户的 Scoped access App key，并以 PKCE 授权读取。文件通过同源影库播放。 | `cargo test --locked cloud_drives::` 通过本地协议服务验证授权、目录、续页和 Range。 |
+| 123 云盘开放平台 | 用户提供 Client ID 和 Client Secret。月白读取目录和签名下载地址。 | 同一套网盘测试验证多账号、失败凭据、目录探测、签名下载和 Range。 |
+
+Peach 的 `SITE_SOURCES` 还包含只返回作品元数据的站点。磁力引擎只接入能提供磁链或种子信息的来源。上游未返回结果时，月白保留该引擎的空结果或错误状态。个人网盘只在连接能读取根目录时进入首页与「发现」。
+
 ## 豆瓣缓存
 
 豆瓣和管理员配置的代理仍是数据来源。月白将已解析片单和已验证图片分别放进有容量上限的进程缓存。缓存可丢弃并从来源重建，重启后首次访问会回源。缓存键使用实际线路、完整目标 URL 和直连请求所用凭据的摘要。改动线路或凭据会生成新键。

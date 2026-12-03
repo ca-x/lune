@@ -10,6 +10,7 @@ import Tracking, {
 } from "./Tracking";
 import { message, useApi, type Session } from "./api";
 import { Problem, Waiting } from "./ui";
+import { ListSkeleton } from "./ListSkeleton";
 import { useLang, useText } from "./preferences";
 type Stats = {
   totalPlays: number;
@@ -101,15 +102,10 @@ export default function Profile({ user }: { user: Session }) {
           <ContinueWatching />
           <section className="track-panel">
             <h2>{t("观看统计", "Watch statistics")}</h2>
-            {stats.isPending ? (
-              <Waiting>
-                {stats.isPaused
-                  ? t(
-                      "当前离线，联网后将继续加载。",
-                      "Offline. Loading will resume when you reconnect.",
-                    )
-                  : undefined}
-              </Waiting>
+            {stats.isPending ? stats.isPaused ? (
+              <Waiting>{t("当前离线，联网后将继续加载。", "Offline. Loading will resume when you reconnect.")}</Waiting>
+            ) : (
+              <ListSkeleton variant="cards" className="profile-stats" />
             ) : !stats.data ? (
               <Problem retry={() => stats.refetch()}>
                 {message(stats.error)}

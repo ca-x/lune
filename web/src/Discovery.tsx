@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -24,8 +24,12 @@ import { api, ApiError, query } from './api';
 import { useLang, type Lang } from './preferences';
 import { TrackRelease } from './Tracking';
 import IdentityDialog from './IdentityDialog';
+import { ListSkeleton } from './ListSkeleton';
 import { Button, Empty, Problem, Waiting } from './ui';
 import { doubanCharts, doubanFilterPath, doubanFilters, doubanListingPath, doubanRegions, seriesTypes, type Option } from './doubanFilters';
+import { cloudDriveDestination, cloudDriveNames, useCloudDriveChannels } from './cloudDriveChannels';
+
+const CloudLibrary = lazy(() => import('./CloudLibrary'));
 
 const names = {
   bangumi: ['Bangumi', 'Bangumi'],
@@ -35,7 +39,7 @@ const names = {
   tmdb: ['TMDB', 'TMDB'],
   shortdrama: ['短剧', 'Short dramas'],
   acg: ['动漫订阅', 'Anime feeds'],
-  netdisk: ['网盘搜索', 'Cloud drives'],
+  netdisk: ['网盘搜索', 'Cloud search'],
   ai: ['观影推荐', 'AI picks'],
 } as const;
 type Provider = keyof typeof names;
@@ -195,10 +199,21 @@ function isVideo(id: Provider): id is VideoProvider {
   return id === 'youtube' || id === 'bilibili';
 }
 type ArtworkLayout = 'compact' | 'landscape' | 'portrait';
-function artworkLayout(provider: Provider, items: Item[]): ArtworkLayout {
-  if (!items.some((item) => item.image && /^https?:\/\//i.test(item.image))) return 'compact';
+function artworkLayout(provider: Provider, items?: Item[]): ArtworkLayout {
+  if (provider === 'douban') return 'portrait';
+  if (items && !items.some((item) => item.image && /^https?:\/\//i.test(item.image))) return 'compact';
   if (isVideo(provider)) return 'landscape';
-  return ['bangumi', 'douban', 'tmdb', 'shortdrama'].includes(provider) ? 'portrait' : 'compact';
+  return ['bangumi', 'tmdb', 'shortdrama'].includes(provider) ? 'portrait' : 'compact';
+}
+function DiscoveryListSkeleton({ provider, t }: { provider: Provider; t: Text }) {
+  const layout = artworkLayout(provider);
+  return (
+    <ListSkeleton
+      variant={layout === 'portrait' ? 'posters' : layout === 'landscape' ? 'wide' : 'rows'}
+      className={`discovery-grid discovery-grid-${layout}`}
+      label={t('正在加载发现结果…', 'Loading discovery results…')}
+    />
+  );
 }
 const videoIds = { youtube: /^[A-Za-z0-9_-]{11}$/, bilibili: /^BV1[A-Za-z0-9]{9}$/ };
 function directVideoId(provider: VideoProvider, value: string) {
@@ -681,7 +696,7 @@ function Browser({
     views.push(['releases', '近期发行', 'Upcoming & on air'], ['calendar', '发行日历', 'Release calendar']);
   if (status.tmdbActor) views.push(['actor', '演员作品', 'Actor credits']);
   if ((id === 'shortdrama' || id === 'douban') && !permissions) {
-    return plugins.isError ? <Problem retry={() => void plugins.refetch()}>{localizedError(plugins.error, t)}</Problem> : <Waiting />;
+    return plugins.isError ? <Problem retry={() => void plugins.refetch()}>{localizedError(plugins.error, t)}</Problem> : <DiscoveryListSkeleton provider={id} t={t} />;
   }
   if (id === 'douban' && !douban) return <Empty title={t('豆瓣片单未启用', 'Douban catalog is off')} action={<Link className="text-action" to="/plugins">{t('打开插件页', 'Open plugins')}</Link>}/>;
   if (id === 'shortdrama' && !cms?.size) {
@@ -700,6 +715,10 @@ function Browser({
     return <Empty title={t('服务未启用', 'Provider unavailable')} hint={hint} />;
   }
   const name = t(names[id][0], names[id][1]);
+  const listing = data.error instanceof ApiError && data.error.status < 500 ? undefined : data.data;
+  const listProblem = data.isError && (
+    <Problem retry={() => void data.refetch()}>{localizedError(data.error, t)}</Problem>
+  );
   let results: ReactNode;
   if (id === 'ai')
     results = asking ? (
@@ -712,16 +731,16 @@ function Browser({
       </article>
     ) : null;
   else if (!path) results = null;
-  else if (data.isPending) results = <Waiting />;
-  else if (data.isError)
-    results = <Problem retry={() => void data.refetch()}>{localizedError(data.error, t)}</Problem>;
+  else if (data.isPending) results = <DiscoveryListSkeleton provider={id} t={t} />;
+  else if (!listing) results = listProblem;
   else {
-    const items = id === 'shortdrama' ? data.data.items.filter(item => {
+    const items = id === 'shortdrama' ? listing.items.filter(item => {
       if (!item.url?.startsWith('/play?')) return false;
       const source = new URLSearchParams(item.url.slice('/play?'.length)).get('source');
       return source !== null && cms?.has(source);
-    }) : data.data.items;
-    const layout = id === 'douban' ? 'portrait' : artworkLayout(id, items);
+    }) : listing.items;
+    const layout = artworkLayout(id, items);
+    const occurrences = new Map<string, number>();
     results = (
       <>
         {items.length === 0 ? (
@@ -731,36 +750,41 @@ function Browser({
           />
         ) : (
           <ul
-            className="discovery-results"
+            className={`discovery-results discovery-grid discovery-grid-${layout}`}
             data-layout={layout}
             data-catalogue={id === 'douban' || undefined}
             role="list"
             aria-label={t('发现结果', 'Discovery results')}
           >
-            {items.map((item, i) => (
-              <li key={`${item.id}:${i}`}>
-                <ResultCard
-                  item={item}
-                  provider={id}
-                  play={play}
-                  details={openDetail}
-                  t={t}
-                  lang={lang}
-                  layout={layout}
-                  first={i === 0}
-                />
-                {id === 'tmdb' && (applied.mode === 'releases' || applied.mode === 'calendar') && (
-                  <TrackRelease kind={applied.kind} item={item} />
-                )}
-              </li>
-            ))}
+            {items.map((item, i) => {
+              const occurrence = occurrences.get(item.id) ?? 0;
+              occurrences.set(item.id, occurrence + 1);
+              return (
+                <li key={`${item.id}:${occurrence}`}>
+                  <ResultCard
+                    item={item}
+                    provider={id}
+                    play={play}
+                    details={openDetail}
+                    t={t}
+                    lang={lang}
+                    layout={layout}
+                    first={i === 0}
+                  />
+                  {id === 'tmdb' && (applied.mode === 'releases' || applied.mode === 'calendar') && (
+                    <TrackRelease kind={applied.kind} item={item} />
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
+        {listProblem}
       </>
     );
   }
   const next =
-    data.isSuccess && data.data.next && !pages.includes(data.data.next) ? data.data.next : undefined;
+    listing?.next && !pages.includes(listing.next) ? listing.next : undefined;
   const direct = isVideo(id) && directVideoId(id, applied.q.trim());
   const directLinks = direct && isVideo(id) && videoLinks(id, direct);
   const charts = doubanCharts(applied.kind, applied.group, applied.mode);
@@ -907,7 +931,7 @@ function Browser({
           </button>
         </form></>)}
       </div>
-      {data.data?.fallback && <p role="status" className="discovery-route-status">{t('官方线路暂时不可用，本次日历已通过 CMLiussss 加载。', 'The official route is unavailable. This calendar loaded via CMLiussss.')}</p>}
+      {listing?.fallback && <p role="status" className="discovery-route-status">{t('官方线路暂时不可用，本次日历已通过 CMLiussss 加载。', 'The official route is unavailable. This calendar loaded via CMLiussss.')}</p>}
       {results}
       {isCatalogue(id) && <RouteSettingsLink />}
       {entry?.detail && isCatalogue(id) && (
@@ -954,6 +978,10 @@ export default function Discovery() {
   const heading = useRef<HTMLHeadingElement>(null);
   const tabs = useRef<HTMLElement>(null);
   const { user, permissions } = usePlugins();
+  const channels = useCloudDriveChannels();
+  const cloudTabs = channels.filter(({ accounts }) => accounts.length > 0);
+  const drive = channels.find(({ kind }) => kind === params.get('drive'));
+  const activeDrive = drive && drive.accounts.length > 0 ? drive : undefined;
   const storageKey = `lune.discovery.types.${user}`;
   const [shown, setShown] = useState(() => readDiscoverTypes(storageKey));
   const [draft, setDraft] = useState<DiscoverType[]>();
@@ -968,16 +996,20 @@ export default function Discovery() {
     staleTime: 0,
     retry: false,
   });
+  const providerStatus = status.error instanceof ApiError && status.error.status < 500 ? undefined : status.data;
+  const statusProblem = status.isError && (
+    <Problem retry={() => void status.refetch()}>{localizedError(status.error, t)}</Problem>
+  );
   const visibleProviders = providerIds.filter(
     (p) => {
       if (p === 'douban' || p === 'shortdrama') return false;
       if (p === 'ai' && !aiEnabled) return false;
       return (p !== 'netdisk' && p !== 'ai') ||
-        status.data?.providers.some((info) => info.id === p && info.available);
+        providerStatus?.providers.some((info) => info.id === p && info.available);
     },
   );
   const usableTypes = discoverTypes.filter(({ provider }) =>
-    status.data?.providers.some((info) => info.id === provider && info.available) &&
+    providerStatus?.providers.some((info) => info.id === provider && info.available) &&
     (provider !== 'douban' || permissions?.enabled.has('douban-catalog')),
   );
   const preferredTypes = usableTypes.filter(({ id }) => shown.includes(id));
@@ -985,7 +1017,7 @@ export default function Discovery() {
   const id =
     (requested === 'douban' || requested === 'shortdrama' ? requested : visibleProviders.find((p) => p === requested)) ??
     preferredTypes[0]?.provider ??
-    visibleProviders.find((p) => status.data?.providers.some((info) => info.id === p && info.available)) ??
+    visibleProviders.find((p) => providerStatus?.providers.some((info) => info.id === p && info.available)) ??
     'bangumi';
   const activeType = id === 'douban' ? requested ? doubanFilters(params).kind : (preferredTypes[0]?.id ?? 'movie') : id;
   const visibleTypes = usableTypes.filter(({ id }) => shown.includes(id) || id === activeType);
@@ -997,7 +1029,7 @@ export default function Discovery() {
     const tab = selected.getBoundingClientRect();
     if (tab.left < frame.left) nav.scrollLeft += tab.left - frame.left;
     if (tab.right > frame.right) nav.scrollLeft += tab.right - frame.right;
-  }, [activeType, visibleTypes.length, visibleProviders.length]);
+  }, [activeType, activeDrive?.kind, cloudTabs.length, visibleTypes.length, visibleProviders.length]);
   const saved = location.state?.discovery as DiscoveryHistory | undefined;
   const entry = saved?.provider === id ? saved : undefined;
   function saveTypes() {
@@ -1033,13 +1065,18 @@ export default function Discovery() {
       <nav ref={tabs} className="discovery-nav" aria-label={t('内容服务', 'Content providers')}>
         {visibleTypes.map((item) => (
           <Link key={item.id} to={query('/discover', { provider: item.provider, kind: item.provider === 'douban' ? item.id : undefined })}
-            replace={fromHomeShelf} state={{ fromHomeShelf }} aria-current={item.id === activeType ? 'page' : undefined}>
+            replace={fromHomeShelf} state={{ fromHomeShelf }} aria-current={!activeDrive && item.id === activeType ? 'page' : undefined}>
             {t(item.zh, item.en)}
           </Link>
         ))}
         {visibleProviders.map((p) => (
-          <Link key={p} to={query('/discover', { provider: p })} replace={fromHomeShelf} state={{ fromHomeShelf }} aria-current={p === id ? 'page' : undefined}>
+          <Link key={p} to={query('/discover', { provider: p })} replace={fromHomeShelf} state={{ fromHomeShelf }} aria-current={!activeDrive && p === id ? 'page' : undefined}>
             {t(names[p][0], names[p][1])}
+          </Link>
+        ))}
+        {cloudTabs.map(({ kind }) => (
+          <Link key={kind} to={cloudDriveDestination(kind)} replace={fromHomeShelf} state={{ fromHomeShelf }} aria-current={kind === activeDrive?.kind ? 'page' : undefined}>
+            {t(...cloudDriveNames[kind])}
           </Link>
         ))}
       </nav>
@@ -1061,20 +1098,30 @@ export default function Discovery() {
           </div>
         </IdentityDialog>
       )}
-      {status.isPending ? (
+      {activeDrive ? (
+        <Suspense fallback={<Waiting />}>
+          <CloudLibrary key={`${user}:${activeDrive.kind}`} kind={activeDrive.kind} embedded
+            availableInstanceIds={activeDrive.accounts.map(({ id }) => id)} />
+        </Suspense>
+      ) : drive?.checking ? (
         <Waiting />
-      ) : status.isError ? (
-        <Problem retry={() => void status.refetch()}>{localizedError(status.error, t)}</Problem>
+      ) : status.isPending ? (
+        <DiscoveryListSkeleton provider={id} t={t} />
+      ) : !providerStatus ? (
+        statusProblem
       ) : (
-        <Browser
-          key={`${user}:${id}:${id === 'douban' ? '' : entry?.playerFrom ?? entry?.detail?.from ?? location.key}`}
-          id={id}
-          defaultKind={activeType === 'tv' ? 'tv' : 'movie'}
-          entry={entry}
-          status={status.data}
-          t={t}
-          lang={lang}
-        />
+        <>
+          <Browser
+            key={`${user}:${id}:${id === 'douban' ? '' : entry?.playerFrom ?? entry?.detail?.from ?? location.key}`}
+            id={id}
+            defaultKind={activeType === 'tv' ? 'tv' : 'movie'}
+            entry={entry}
+            status={providerStatus}
+            t={t}
+            lang={lang}
+          />
+          {statusProblem}
+        </>
       )}
     </section>
   );

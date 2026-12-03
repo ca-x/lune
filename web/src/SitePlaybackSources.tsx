@@ -2,7 +2,8 @@ import { useRef, useState, type FormEvent } from "react";
 import { Save } from "lucide-react";
 import { api, ApiError, client, message, query, useApi } from "./api";
 import { useText } from "./preferences";
-import { Button, Empty, Problem, TextInput, Waiting } from "./ui";
+import { ListSkeleton } from "./ListSkeleton";
+import { Button, Empty, Problem, TextInput } from "./ui";
 
 type Config = Record<string, unknown>;
 type Kind = "cms" | "emby";
@@ -214,7 +215,13 @@ export function DelegatedSourceMaintenance({ user }: { user: string }) {
       {t("当前登录账号已变更。请刷新页面后继续。", "The active account changed. Reload the page to continue.")}
     </Problem>;
   }
-  if (!base) return problem ? <Problem retry={() => directory.refetch()}>{message(problem)}</Problem> : <Waiting />;
+  if (!base) {
+    return problem ? (
+      <Problem retry={() => directory.refetch()}>{message(problem)}</Problem>
+    ) : (
+      <ListSkeleton count={3} label={t("正在读取站点播放源…", "Loading site playback sources…")} />
+    );
+  }
   const conflict = problem instanceof ApiError && problem.status === 412;
   const sources: Source[] = (["cms", "emby"] as const).flatMap((kind) => base[kind].map((row) => ({ ...row, kind })));
 

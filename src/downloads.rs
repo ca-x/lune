@@ -120,7 +120,7 @@ pub(crate) enum Origin {
 impl Origin {
     pub(crate) async fn check(self, db: &impl ConnectionTrait, user: &str) -> Result<(), Error> {
         if matches!(self, Self::ResourceSearch)
-            && !plugins::preferences::enabled(db, user, "resource-search").await?
+            && !plugins::preferences::enabled(db, user, crate::resource_search::PLUGIN_ID).await?
         {
             return Err(Error::forbidden());
         }

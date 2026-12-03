@@ -1,0 +1,97 @@
+.list-skeleton {
+  min-inline-size: 0;
+  --skeleton-fill: color-mix(in srgb, var(--soft) 55%, var(--line));
+}
+.list-skeleton .list-skeleton-block {
+  display: block;
+  background: var(--soft);
+  background: var(--skeleton-fill);
+}
+.list-skeleton-stack,
+.list-skeleton-copy {
+  display: grid;
+  gap: 0.45rem;
+  min-inline-size: 0;
+}
+.list-skeleton-title,
+.list-skeleton-detail {
+  inline-size: 70%;
+  max-inline-size: 15rem;
+  block-size: 0.7rem;
+  border-radius: 0.3rem;
+}
+.list-skeleton-detail {
+  inline-size: 42%;
+  block-size: 0.52rem;
+  max-inline-size: 8rem;
+}
+.list-skeleton .film-card > .list-skeleton-title {
+  margin-block-start: 0.45rem;
+  margin-block-end: 0.25rem;
+}
+.list-skeleton .film-card > .list-skeleton-detail {
+  margin-block-end: 0.3rem;
+}
+.list-skeleton-wide .poster {
+  aspect-ratio: 16 / 9;
+}
+.list-skeleton-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(2rem, 13%);
+  align-items: center;
+  min-block-size: var(--skeleton-row-size, 4rem);
+  gap: 0.75rem;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--panel);
+}
+.list-skeleton-rows .list-skeleton-entry {
+  grid-template-columns: auto minmax(0, 1fr) minmax(2rem, 13%);
+}
+.list-skeleton-cards .list-skeleton-entry {
+  min-block-size: var(--skeleton-row-size, 6.2rem);
+  padding: 1rem;
+}
+.list-skeleton-mark {
+  inline-size: 2rem;
+  block-size: 2rem;
+  border-radius: 0.45rem;
+}
+.list-skeleton-action {
+  block-size: 1.5rem;
+  border-radius: 0.45rem;
+}
+.results-list .list-skeleton-detail {
+  align-self: start;
+}
+.list-skeleton-items:is(.douban-rail, .continue-grid) {
+  overflow: hidden;
+}
+.continue-grid .list-skeleton-entry {
+  min-block-size: calc(64px + 18px);
+  gap: 14px;
+  padding: 8px 14px 8px 8px;
+  border-radius: 12px;
+}
+.continue-grid .list-skeleton-mark {
+  inline-size: 64px;
+  block-size: 64px;
+  border-radius: 9px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .list-skeleton-items {
+    animation: list-skeleton-pulse 1.5s ease-in-out 2;
+  }
+  @keyframes list-skeleton-pulse {
+    50% { opacity: 0.65; }
+  }
+}
+
+@media (forced-colors: active) {
+  .list-skeleton .list-skeleton-block {
+    outline: 1px solid GrayText;
+    outline-offset: -1px;
+  }
+}

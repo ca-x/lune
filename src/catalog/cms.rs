@@ -276,10 +276,8 @@ pub(super) async fn category_list(
     let site = cfg.site(field(&query, "source")?)?;
     let body = payload(&state, site, cfg.ttl, &[("ac", "list")]).await?;
     let mut categories = categories(&body);
-    if !cfg.include_adult_categories(site)
-        && let Some(entries) = categories.as_array_mut()
-    {
-        entries.retain(|entry| !adult_item(entry));
+    if let Some(entries) = categories.as_array_mut() {
+        entries.retain(|entry| cfg.permits_item(site, entry));
     }
     Ok(Json(json!({"categories":categories})))
 }
@@ -300,12 +298,15 @@ async fn browse(
     if let Some((upstream, k)) = filter
         && let Some(value) = query.get(k).filter(|s| !s.is_empty())
     {
+        if k == "q" {
+            cfg.check_search(value)?;
+        }
         params.push((upstream, value));
     }
     let data = payload(&state, site, cfg.ttl, &params).await?;
     let results: Vec<_> = items(&data)
         .iter()
-        .filter(|item| cfg.include_adult_categories(site) || !adult_item(item))
+        .filter(|item| cfg.permits_item(site, item))
         .filter_map(|item| Some((basic(site, item)?, item)))
         .enumerate()
         .map(|(i, (mut row, item))| {
@@ -412,20 +413,33 @@ pub(super) async fn detail(
     let site = cfg
         .site(field(&query, "source")?)
         .map_err(|_| Failure(StatusCode::BAD_REQUEST, "无效的API来源"))?;
-    if let Some(title) = query.get("title").filter(|s| !s.trim().is_empty())
-        && let Ok((rows, _)) = page(&state, site, cfg.ttl, title.trim(), 1).await
-        && let Some(row) = rows.into_iter().find(|v| v["id"] == id)
-    {
-        if !cfg.include_adult_categories(site) && adult_item(&row) {
-            return Err(Failure(StatusCode::NOT_FOUND, "未找到匹配的视频源"));
+    if let Some(title) = query.get("title").filter(|s| !s.trim().is_empty()) {
+        cfg.check_search(title)?;
+        if let Ok((rows, _)) = page(&state, site, cfg.ttl, title.trim(), 1).await
+            && let Some(row) = rows.into_iter().find(|v| v["id"] == id)
+        {
+            return visible_detail(&state, &cfg, site, row);
         }
-        return Ok(Json(state.catalog.relay.vod(&cfg, site, row)));
     }
-    let row = lookup_detail(&state, site, cfg.ttl, id).await?;
-    if !cfg.include_adult_categories(site) && adult_item(&row) {
+    let row = if cfg.child.is_some() {
+        // The HTML detail adapter omits categories. Use the source's structured record for children.
+        api_detail(&state, site, cfg.ttl, id).await?
+    } else {
+        lookup_detail(&state, site, cfg.ttl, id).await?
+    };
+    visible_detail(&state, &cfg, site, row)
+}
+
+fn visible_detail(
+    state: &AppState,
+    cfg: &Sources,
+    site: &Source,
+    row: Value,
+) -> Result<Json<Value>> {
+    if !cfg.permits_item(site, &row) {
         return Err(Failure(StatusCode::NOT_FOUND, "未找到匹配的视频源"));
     }
-    Ok(Json(state.catalog.relay.vod(&cfg, site, row)))
+    Ok(Json(state.catalog.relay.vod(cfg, site, row)))
 }
 pub(super) fn validate_id(id: &str) -> Result<()> {
     if !id.is_empty()
@@ -460,10 +474,14 @@ pub(super) async fn lookup_detail_checked<E: From<Failure>>(
         }
         before_fallback.await?;
     }
+    Ok(api_detail(state, site, ttl, id).await?)
+}
+
+async fn api_detail(state: &AppState, site: &Source, ttl: Duration, id: &str) -> Result<Value> {
     let data = payload(state, site, ttl, &[("ac", "videolist"), ("ids", id)]).await?;
     items(&data)
         .iter()
         .filter_map(|v| video(site, v, true))
         .find(|v| v["id"] == id)
-        .ok_or_else(|| Failure(StatusCode::NOT_FOUND, "未找到匹配的视频源").into())
+        .ok_or(Failure(StatusCode::NOT_FOUND, "未找到匹配的视频源"))
 }

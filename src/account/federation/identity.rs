@@ -92,7 +92,7 @@ pub(super) async fn sign_in(
     let allowed = registration(&cfg)?;
     let row = viewer::Entity::find_by_id(name).one(&tx).await?;
     if linked.is_some() {
-        if row.is_none_or(|v| v.banned) {
+        if row.is_none_or(|v| v.banned || v.hash == account::parental::CHILD_VIEWER) {
             return Err(Error::forbidden());
         }
     } else {

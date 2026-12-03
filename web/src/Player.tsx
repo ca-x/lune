@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   Link,
   useLocation,
@@ -13,6 +14,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import {
+  api,
   client,
   message,
   post,
@@ -24,6 +26,7 @@ import {
   type Film,
   type Saved,
   type Session,
+  type Source,
 } from "./api";
 import { remember, unsent } from "./progress";
 import { usePlaybackPoster } from "./catalogPosters";
@@ -59,13 +62,14 @@ function searchReturnPath(value: unknown) {
     : undefined;
 }
 
-function PlayerBackLink() {
+function PlayerBackLink({ child = false }: { child?: boolean }) {
   const t = useText(),
     navigate = useNavigate();
-  const searchFrom = searchReturnPath(useLocation().state?.searchFrom);
+  const origin = useLocation().state?.searchFrom;
+  const searchFrom = child ? undefined : searchReturnPath(origin);
   return (
     <Link
-      to={searchFrom || "/"}
+      to={child ? "/kids" : searchFrom || "/"}
       className="back"
       onClick={(event) => {
         if (
@@ -84,6 +88,23 @@ function PlayerBackLink() {
     >
       <ChevronLeft size={17} aria-hidden="true" />
       {searchFrom ? t("返回搜索", "Back to search") : t("片库", "Library")}
+    </Link>
+  );
+}
+
+function WatchTogether({ film, episode }: { film: Film; episode: number }) {
+  const t = useText();
+  if (!usePluginEnabled("watch-together")) return null;
+  return (
+    <Link
+      className="text-action"
+      to={query("/watch-room", {
+        media: new URL(query("/play", { source: film.source, id: film.id, episode }), location.origin).href,
+        title: film.title,
+      })}
+    >
+      <UsersRound size={16} aria-hidden="true" />
+      {t("一起看", "Watch together")}
     </Link>
   );
 }
@@ -111,6 +132,7 @@ function Watch({
   revision,
   startup,
   matches,
+  child = false,
 }: {
   film: Film;
   record?: Saved;
@@ -119,8 +141,8 @@ function Watch({
   revision?: string;
   startup?: AggregatePlayback;
   matches?: AggregateMatches;
+  child?: boolean;
 }) {
-  const watchTogether = usePluginEnabled("watch-together");
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const stage = useRef<HTMLDivElement>(null);
   const webToggle = useRef<HTMLButtonElement>(null);
@@ -208,9 +230,11 @@ function Watch({
     seek = explicitTime(params),
     loc = useLocation(),
     episode = Math.max(1, Math.min(episodes.length, explicit ?? initial));
-  const canonical = signedRelayUrl(film.playback_urls?.[episode - 1]);
+  const canonical = signedRelayUrl(film.playback_urls?.[episode - 1]) ||
+    (child ? signedRelayUrl(episodes[episode - 1]) : undefined);
   const mirrorUrl =
-    canonical && signedRelayUrl(film.verified_mirror_urls?.[episode - 1]);
+    !child && canonical && signedRelayUrl(film.verified_mirror_urls?.[episode - 1]);
+  const episodeUrl = child ? canonical : episodes[episode - 1];
   const canMirror = !!mirrorUrl && canReadMirrors();
   const mirrorKey = `lune.segmentMirrors:${JSON.stringify([user, film.source, film.id, episode])}`;
   const [choice, setChoice] = useState<{ key: string; enabled: boolean }>();
@@ -302,28 +326,13 @@ function Watch({
   return (
     <article className="cinema">
       <nav className="cinema-nav" aria-label={t("影片操作", "Title actions")}>
-        <PlayerBackLink />
+        <PlayerBackLink child={child} />
         <div className="cinema-actions">
-          <SwitchSource
-            film={film}
-            episode={episode}
-            video={video}
-            matches={matches}
-          />
-          {watchTogether && (
-            <Link
-              className="text-action"
-              to={query("/watch-room", {
-                media: new URL(
-                  query("/play", { source: film.source, id: film.id, episode }),
-                  location.origin,
-                ).href,
-                title: film.title,
-              })}
-            >
-              <UsersRound size={16} aria-hidden="true" />
-              {t("一起看", "Watch together")}
-            </Link>
+          {!child && (
+            <>
+              <SwitchSource film={film} episode={episode} video={video} matches={matches} />
+              <WatchTogether film={film} episode={episode} />
+            </>
           )}
           <Button
             className="cinema-favorite"
@@ -380,14 +389,17 @@ function Watch({
           )}
         </header>
         <div className="cinema-playback">
-          {episodes.length ? (
+          {child && episodes.length > 0 && !episodeUrl ? (
+            <Problem>{t("当前剧集暂时无法播放。", "This episode is unavailable right now.")}</Problem>
+          ) : episodes.length ? (
             <Media
               key={`${key}:${episode}`}
               title={[film.title, currentLabel].filter(Boolean).join(" · ")}
+              childUsername={child ? user : undefined}
               onElement={setVideo}
               renderPlayer={(element) => (
                 <ArtMedia {...element}>
-                  {(controls) => (
+                  {(controls) => child ? null : (
                     <PlayerTools
                       account={user}
                       controls={controls}
@@ -429,13 +441,11 @@ function Watch({
                 }
               }}
               url={
-                (mirrorUrl &&
-                  (canMirror && mirrorEnabled ? mirrorUrl : canonical)) ||
-                episodes[episode - 1]
+                (mirrorUrl && (canMirror && mirrorEnabled ? mirrorUrl : canonical)) || episodeUrl || ""
               }
               preferMse={canMirror}
-              relay={canonical}
-              localKey={localVideoKey(user, film.source, film.id, episode)}
+              relay={child ? undefined : canonical}
+              localKey={child ? undefined : localVideoKey(user, film.source, film.id, episode)}
               poster={artwork?.url}
               seek={explicit && explicit !== episode ? 0 : seek}
               onSeekApplied={
@@ -446,7 +456,7 @@ function Watch({
                   : undefined
               }
               resume={record?.index === episode ? record.play_time : 0}
-              speed={speed}
+              speed={child ? 1 : speed}
               onProgress={(seconds, duration) =>
                 canSave &&
                 remember(user, key, {
@@ -513,17 +523,24 @@ function SourcePlayer({
   verified,
   startup,
   matches,
+  childUsername,
 }: {
   source: string;
   id: string;
   verified?: Film;
   startup?: AggregatePlayback;
   matches?: AggregateMatches;
+  childUsername?: string;
 }) {
   const [params] = useSearchParams();
   const t = useText();
-  const user = client.getQueryData<Session>(["/api/session"])!.username;
-  const detail = useApi<Film>(query("/api/detail", { source, id }), !verified);
+  const user = childUsername ?? client.getQueryData<Session>(["/api/session"])!.username;
+  const detailUrl = query("/api/detail", { source, id });
+  const detail = useQuery({
+    queryKey: childUsername ? [detailUrl, childUsername, "child"] : [detailUrl],
+    enabled: !verified,
+    queryFn: ({ signal }) => api<Film>(detailUrl, { signal, cache: childUsername ? "no-store" : undefined }),
+  });
   const film = verified ?? detail.data;
   const key = `${source}+${id}`,
     history = useApi<MediaVersion>(versionPath("/api/playrecords", key)),
@@ -579,12 +596,37 @@ function SourcePlayer({
         initial={start.index}
         user={user}
         revision={history.data?.revision ?? local?.revision}
+        child={!!childUsername}
       />
     </>
   );
 }
 
+function ChildPlayer({ username }: { username: string }) {
+  const [params] = useSearchParams();
+  const t = useText();
+  const source = params.get("source");
+  const id = params.get("id");
+  const sources = useQuery({
+    queryKey: ["/api/sources", username, "child-player"],
+    enabled: !!source && !!id,
+    queryFn: ({ signal }) => api<Source[]>("/api/sources", { signal, cache: "no-store" }),
+  });
+  if (!source || !id) return <Problem>{t("播放链接不完整。", "This playback link is incomplete.")}</Problem>;
+  if (sources.isError) return <Problem retry={() => sources.refetch()}>{message(sources.error)}</Problem>;
+  if (!sources.data) return <Waiting>{t("正在读取片源…", "Loading sources…")}</Waiting>;
+  if (!sources.data.some((item) => item.key === source)) {
+    return <Problem>{t("当前片源不可用。", "This source is unavailable.")}</Problem>;
+  }
+  return <SourcePlayer childUsername={username} source={source} id={id} />;
+}
+
 export default function Player() {
+  const viewer = client.getQueryData<Session>(["/api/session"]);
+  return viewer?.role === "child" ? <ChildPlayer key={viewer.username} username={viewer.username} /> : <AdultPlayer />;
+}
+
+function AdultPlayer() {
   const allowed = useEnabledSourceKeys("playback");
   const { list } = usePlugins();
   const t = useText(),

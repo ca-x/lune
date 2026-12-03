@@ -4,6 +4,7 @@ import { CalendarDays, ChevronDown } from "lucide-react";
 import { api, query } from "./api";
 import { useLang, useText } from "./preferences";
 import { Button, Problem } from "./ui";
+import { ListSkeleton } from "./ListSkeleton";
 
 type Programme = { title: string; start: string; end: string };
 
@@ -94,9 +95,8 @@ export default function ProgrammeGuide({
   return (
     <section aria-label={t("电视节目", "TV programming")}>
       {epg.isPending ? (
-        <p className="programme-status" role="status">
-          {t("正在读取节目单…", "Loading programme guide…")}
-        </p>
+        <ListSkeleton variant="cards" className="programme-highlights" count={2}
+          label={t("正在读取节目单…", "Loading programme guide…")} />
       ) : epg.isError && !epg.data ? (
         <Problem retry={() => void epg.refetch()}>
           {t("节目单暂时无法读取。", "The programme guide is unavailable.")}

@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { api, message, query } from "./api";
 import { usePluginSources } from "./plugins";
 import { useText } from "./preferences";
-import { Button, Empty, Problem, TextInput, Waiting } from "./ui";
+import { ListSkeleton } from "./ListSkeleton";
+import { Button, Empty, Problem, TextInput } from "./ui";
 
 type Config = Record<string, unknown>;
 type Entry = Config & {
@@ -309,7 +310,7 @@ export function LiveSourceChecks() {
       <section className="identity-block">
         <h2>{t("直播源检查", "Live TV source checks")}</h2>
         {sources.isPending ? (
-          <Waiting />
+          <ListSkeleton count={1} label={t("正在读取直播源…", "Loading live TV sources…")} />
         ) : sources.isError ? (
           <Problem retry={sources.refetch}>{message(sources.error)}</Problem>
         ) : !current ? (

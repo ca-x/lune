@@ -335,12 +335,13 @@ def recovery(context, app, page, entry, chinese):
 def private_requests(page, app):
     owner = app.owner
     registry = '/api/plugins?' + urlencode({'expectedUser': owner})
-    for plugin in ('nas-library', 'magnet-player'):
+    for plugin in ('nas-library', 'magnet-player', 'resource-search'):
         app.client.json(registry, method='PUT', data={'id': plugin, 'enabled': True})
     scope = '?' + urlencode({'expectedUser': owner})
     paths = [registry, '/api/session', '/api/watch-room/rooms', '/api/nas/sources',
              '/api/magnet/jobs' + scope, '/api/downloads/providers' + scope,
-             '/api/resource-search' + scope + '&kind=movie&q=fixture', '/api/admin/remote-backups',
+             '/api/resource-search' + scope + '&kind=movie&q=fixture', '/api/resource-search/settings' + scope,
+             '/api/admin/remote-backups',
              '/api/detail?' + urlencode({'source': 'fast', 'id': FILM_ID})]
     responses = page.evaluate('''paths => Promise.all(paths.map(async path => {
       const res = await fetch(path);

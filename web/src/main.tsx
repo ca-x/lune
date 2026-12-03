@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { usePluginEnabled, usePlugins } from "./plugins";
-import { ProviderRouteSettings } from "./providerRoutes";
+import { ChildProviderRouteSettings, ProviderRouteSettings } from "./providerRoutes";
 import { createRoot } from "react-dom/client";
 import {
   BrowserRouter,
@@ -38,7 +38,6 @@ import {
 } from "lucide-react";
 import {
   api,
-  ApiError,
   client,
   message,
   post,
@@ -57,12 +56,19 @@ import { flush } from "./progress";
 import { CustomCollection } from "./collections";
 import { Browse, Personal, SearchView } from "./library";
 import { AccountMenu, Preferences } from "./AccountMenu";
+import { kidsDestination } from "./kidsRoutes";
+import type { KidsLoginStatus } from "./KidsLogin";
+import { onExternalSessionChange, parentalLogin, readSession, sessionKey, signIn, signOut } from "./sessionScope";
+import "animal-island-ui/style";
 import "./style.css";
 import "./settings.css";
 import "./navigation.css";
 import { DailyArtwork, Startup, useLoginArtwork, useRememberLoginArtwork } from "./DailyArtwork";
-import { clearVideoTasks } from "./player-tools/videoDownloadTasks";
 const Plugins = lazy(() => import("./PluginsPage"));
+const ParentalControl = lazy(() => import("./ParentalControl"));
+const KidsArea = lazy(() => import("./KidsArea"));
+const KidsLogin = lazy(() => import("./KidsLogin"));
+const KidsEntryNotice = lazy(() => import("./KidsLogin").then((module) => ({ default: module.KidsEntryNotice })));
 const PlaybackSources = lazy(() => import("./PlaybackSources"));
 const Profile = lazy(() => import("./Profile"));
 const FederatedLogin = lazy(() => import("./FederatedLogin"));
@@ -78,10 +84,12 @@ const ResourceSearch = lazy(() => import("./ResourceSearch"));
 const MagnetPlayer = lazy(() => import("./MagnetPlayer"));
 const Integrations = lazy(() => import("./Integrations"));
 function destination(pathname: string, search: string, hash: string) {
-  if (pathname !== "/login" && pathname !== "/register")
-    return pathname + search + hash;
   const redirect = new URLSearchParams(search).get("redirect");
-  if (!redirect || !redirect.startsWith("/")) return "/";
+  const kidsLogin = pathname === "/kids" && redirect !== null;
+  if (pathname !== "/login" && pathname !== "/register" && !kidsLogin)
+    return pathname + search + hash;
+  const fallback = kidsLogin ? "/kids" : "/";
+  if (!redirect || !redirect.startsWith("/")) return fallback;
   try {
     const target = new URL(redirect, location.origin);
     if (
@@ -92,9 +100,9 @@ function destination(pathname: string, search: string, hash: string) {
   } catch {
     /* Malformed bookmarks return to the library. */
   }
-  return "/";
+  return fallback;
 }
-function Auth({ site }: { site: Site }) {
+function Auth({ site, kidsEnabled }: { site: Site; kidsEnabled: boolean }) {
   const bing = useLoginArtwork();
   const t = useText(),
     loc = useLocation(),
@@ -114,12 +122,10 @@ function Auth({ site }: { site: Site }) {
           throw Error(t("两次输入的密码不一致", "Passwords do not match"));
         await post("/api/register", form);
       }
-      await post("/api/login", {
+      await signIn("/api/login", {
         username: form.username,
         password: form.password,
       });
-      const user = await api<Session>("/api/session");
-      client.setQueryData(["/api/session"], user);
       if (["/login", "/register"].includes(loc.pathname))
         nav(returnTo, { replace: true });
     } catch (err) {
@@ -132,7 +138,9 @@ function Auth({ site }: { site: Site }) {
     <div className="auth">
       <header>
         <Brand name={site.SiteName} />
-        <Preferences />
+        {kidsEnabled ? <div className="preferences">
+          <Link className="text-action" to="/kids">{t("儿童登录", "Kids sign-in")}</Link><Preferences />
+        </div> : <Preferences />}
       </header>
       <main className="auth-layout">
         <DailyArtwork bing={bing} />
@@ -140,7 +148,7 @@ function Auth({ site }: { site: Site }) {
           <h1>
             {signup
               ? t("创建账号", "Create account")
-              : t(
+              : kidsEnabled ? t("大人登录", "Grown-up sign-in") : t(
                   `登录${localizedSiteName(site.SiteName)}`,
                   `Sign in to ${localizedSiteName(site.SiteName)}`,
                 )}
@@ -212,6 +220,8 @@ function Auth({ site }: { site: Site }) {
               className="text-action"
               to={query(signup ? "/login" : "/register", {
                 redirect: returnTo === "/" ? undefined : returnTo,
+                mode: signup && kidsEnabled ? "adult" : undefined,
+                method: signup && kidsEnabled ? "local" : undefined,
               })}
               onClick={() => setError("")}
             >
@@ -286,10 +296,8 @@ function Shell({
   ] as const;
   async function logout() {
     try {
-      await post("/api/logout", {});
-      client.clear();
-      client.setQueryData(["/api/session"], null);
-      nav("/login?method=local", { replace: true });
+      await signOut();
+      nav("/login?method=local", { replace: true, state: { signedOut: true } });
     } catch (e) {
       setErr(message(e));
     }
@@ -383,6 +391,45 @@ function LoadError() {
     </Problem>
   );
 }
+
+function KidsGate({ site, account, mode, retry, adultUrl }: {
+  site: Site;
+  account: "child" | "owner" | "adult" | "guest";
+  mode: "closed" | "failed" | "adult";
+  retry?: () => void;
+  adultUrl: string;
+}) {
+  const t = useText();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function exit() {
+    setBusy(true);
+    setError("");
+    try {
+      await signOut();
+      navigate(adultUrl, { replace: true });
+    } catch (error) {
+      setError(message(error));
+      setBusy(false);
+    }
+  }
+  const title = mode === "failed" ? t("暂时无法检查儿童模式", "Could not check kids mode")
+    : mode === "adult" ? t("你已使用大人账号登录", "You’re signed in as a grown-up")
+      : t("儿童模式已关闭", "Kids mode is off");
+  const detail = mode === "failed" ? t("请检查连接后重试。", "Check your connection and try again.")
+    : mode === "adult" ? t("你可以返回自己的片库继续观看。", "Return to your own library to keep watching.")
+      : account === "owner" ? t("在「插件」里启用「家长控制」即可打开儿童模式。", "Turn on Parental controls in Plugins to open kids mode.")
+        : t("请联系站长，在「插件」里启用「家长控制」。", "Ask the site owner to turn on Parental controls in Plugins.");
+  return <Suspense fallback={<Startup />}><KidsEntryNotice site={site} title={title} detail={detail}
+    retry={mode === "failed" ? retry : undefined} exit={account === "child" ? () => void exit() : undefined}
+    busy={busy} error={error} action={<>
+      {account === "owner" && mode === "closed" && <Link className="kids-quiet" to="/plugins">{t("前往插件管理", "Manage plugins")}</Link>}
+      {(account === "adult" || account === "owner") && <Link className="kids-quiet" to="/">{t("返回我的片库", "Back to my library")}</Link>}
+      {account === "guest" && <Link className="kids-quiet" to={adultUrl}>{t("大人登录", "Grown-up sign-in")}</Link>}
+    </>} /></Suspense>;
+}
+
 function App() {
   const t = useText(),
     loc = useLocation();
@@ -399,28 +446,83 @@ function App() {
       .forEach((meta) => meta.setAttribute("content", name));
   }, [lang, site.data]);
   const session = useQuery({
-    queryKey: ["/api/session"],
-    queryFn: async ({ signal }) => {
-      try {
-        return await api<Session>("/api/session", { signal });
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 401) return null;
-        throw e;
-      }
-    },
+    queryKey: sessionKey,
+    queryFn: ({ signal }) => readSession(signal),
+    refetchOnWindowFocus: (query) => query.state.data?.role === "child" ? "always" : false,
   });
-  const account = session.data?.username;
-  useEffect(() => () => {
-    if (account) clearVideoTasks();
-  }, [account]);
-  if (session.isPending) return <Startup />;
+  const [checkingSession, setCheckingSession] = useState(false);
+  const refreshSession = session.refetch;
+  useEffect(() => {
+    let generation = 0;
+    const unlisten = onExternalSessionChange(() => {
+      const current = ++generation;
+      setCheckingSession(true);
+      void client.cancelQueries({ queryKey: sessionKey, exact: true }).then(() => refreshSession()).finally(() => {
+        if (current === generation) setCheckingSession(false);
+      });
+    });
+    return () => { generation++; unlisten(); };
+  }, [refreshSession]);
+  const viewer = session.data;
+  const child = viewer?.role === "child";
+  const kidsRoute = /^\/kids(?:\/|$)/iu.test(loc.pathname);
+  const kids = useQuery({
+    queryKey: [parentalLogin],
+    queryFn: ({ signal }) => api<KidsLoginStatus>(parentalLogin, { cache: "no-store", signal }),
+    enabled: session.isSuccess && (!session.data || child || kidsRoute),
+    staleTime: 0,
+    retry: false,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    refetchInterval: child || kidsRoute ? 8_000 : false,
+  });
+  if (session.isPending || checkingSession) return <Startup />;
   if (session.isError)
     return (
       <Problem retry={() => session.refetch()}>
         {message(session.error)}
       </Problem>
     );
-  if (!session.data) return <Auth site={site.data || {}} />;
+  const config = site.data ?? {};
+  const status = kids.data;
+  const returnTo = destination(loc.pathname, loc.search, loc.hash);
+  const adultUrl = query("/login", {
+    mode: "adult", method: "local",
+    redirect: returnTo === "/" || /^\/kids(?:[/?#]|$)/iu.test(returnTo) ? undefined : returnTo,
+  });
+  if (child) {
+    const target = kidsDestination(loc.pathname, loc.search, loc.hash);
+    if (target !== loc.pathname + loc.search + loc.hash) return <Navigate to={target} state={loc.state} replace />;
+    if (kids.isPending) return <Startup />;
+    if (kids.isError || status?.enabled !== true) return <KidsGate site={config}
+      mode={kids.isError ? "failed" : "closed"} retry={() => void kids.refetch()} account="child" adultUrl={adultUrl} />;
+    return <ChildProviderRouteSettings key={viewer.username} username={viewer.username}>
+      <ScreenBoundary><Suspense fallback={<Waiting />}>
+        <KidsArea user={viewer} site={config} player={<Player />} />
+      </Suspense></ScreenBoundary>
+    </ChildProviderRouteSettings>;
+  }
+  if (kidsRoute && viewer) {
+    if (kids.isPending) return <Startup />;
+    return <KidsGate site={config} mode={kids.isError ? "failed" : status?.enabled ? "adult" : "closed"}
+      account={viewer.role === "owner" ? "owner" : "adult"} retry={() => void kids.refetch()} adultUrl={adultUrl} />;
+  }
+  if (!session.data) {
+    const params = new URLSearchParams(loc.search);
+    const needsAdult = loc.pathname === "/register" || (loc.pathname === "/login" && (
+      params.get("mode") === "adult" || params.has("federation") || loc.hash.startsWith("#telegram=") ||
+      (params.get("method") === "local" && !loc.state?.signedOut)
+    ));
+    if (kids.isPending && !needsAdult) return <Startup />;
+    const kidsEnabled = !kids.isError && status?.enabled === true;
+    if (kidsRoute && !kidsEnabled) return <KidsGate site={config} mode={kids.isError ? "failed" : "closed"}
+      retry={() => void kids.refetch()} account="guest" adultUrl={adultUrl} />;
+    if (kidsEnabled && !needsAdult) {
+      if (!kidsRoute) return <Navigate to={query("/kids", { redirect: returnTo === "/" ? undefined : returnTo })} replace />;
+      return <Suspense fallback={<Startup />}><KidsLogin site={config} profiles={status?.children ?? []} redirect={returnTo} adultUrl={adultUrl} /></Suspense>;
+    }
+    return <Auth site={config} kidsEnabled={kidsEnabled} key={needsAdult ? "adult" : "regular"} />;
+  }
   return (
     <ProviderRouteSettings
       key={session.data.username}
@@ -455,6 +557,9 @@ function App() {
               />
               <Route path="/play" element={<Player />} />
               <Route path="/plugins" element={<Plugins />} />
+              <Route path="/parental-control" element={session.data.role === "owner" ? <ParentalControl /> : (
+                <Problem>{t("仅站长可以管理家长控制。", "Only the site owner can manage parental controls.")}</Problem>
+              )} />
               <Route
                 path="/playback-sources"
                 element={session.data.admin ? (
@@ -500,6 +605,8 @@ function App() {
               <Route path="/nas" element={<NasLibrary />} />
               <Route path="/openlist" element={<CloudLibrary kind="openlist" />} />
               <Route path="/xiaoya" element={<CloudLibrary kind="xiaoya" />} />
+              <Route path="/dropbox" element={<CloudLibrary kind="dropbox" />} />
+              <Route path="/pan123" element={<CloudLibrary kind="pan123" />} />
               <Route path="/emby" element={<Integrations />} />
               <Route path="/tvbox" element={<Integrations />} />
               <Route

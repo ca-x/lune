@@ -18,6 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useLang } from './preferences';
+import { ListSkeleton } from './ListSkeleton';
 
 const base = '/api/watch-room';
 const roomPath = (id: string) => `${base}/rooms/${encodeURIComponent(id)}`;
@@ -1411,7 +1412,7 @@ function Lobby({ settings, enter }: { settings: Settings; enter: (id: string) =>
               </button>
             </div>
             {!directory ? (
-              loadingList && <p role="status">{t('正在载入房间…', 'Loading rooms…')}</p>
+              loadingList && <ListSkeleton count={3} label={t('正在载入房间…', 'Loading rooms…')} />
             ) : directory.length ? (
               <ul className="wr-directory">
                 {directory.map((room) => (

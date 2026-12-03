@@ -148,12 +148,6 @@ impl TrackerHealth {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Scope {
-    expected_user: String,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
     magnet: String,
@@ -163,12 +157,10 @@ pub(super) async fn check(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     headers: HeaderMap,
-    Query(scope): Query<Scope>,
+    Query(scope): Query<ViewerScope>,
     Json(body): Json<Request>,
 ) -> Result<Json<Health>, Error> {
-    if scope.expected_user != user.username {
-        return Err(Error(StatusCode::CONFLICT, "Active account changed".into()));
-    }
+    verify_user(&scope.expected_user, &user)?;
     let session = account::session_digest(&headers)?;
     authorize(&state, &user.username, &session).await?;
     let hash =

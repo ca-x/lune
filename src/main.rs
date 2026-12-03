@@ -2,6 +2,7 @@
 mod account;
 mod assets;
 mod catalog;
+mod cloud_drives;
 mod config;
 mod discovery;
 mod downloads;

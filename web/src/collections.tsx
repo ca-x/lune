@@ -4,9 +4,10 @@ import { usePlugins } from "./plugins";
 import { dataRoute, useProviderRoutes } from "./providerRoutes";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { message, query, useApi, type Site } from "./api";
+import { ApiError, message, query, useApi, type Site } from "./api";
+import { ListSkeleton } from "./ListSkeleton";
 import { useText } from "./preferences";
-import { Button, Empty, Poster, Problem, Waiting } from "./ui";
+import { Button, Empty, Poster, Problem } from "./ui";
 
 type Category = NonNullable<Site["custom_category"]>[number];
 type Listing = {
@@ -116,9 +117,10 @@ export function CustomCollection({
   };
   if (params.get("type") !== "custom")
     return <Navigate replace to="/discover?provider=douban" />;
-  if (!permissions) return plugins.isError ? <Problem retry={plugins.refetch}>{message(plugins.error)}</Problem> : <Waiting/>;
+  const skeleton = <ListSkeleton variant="posters" label={t("正在加载分类影片…", "Loading collection titles…")} />;
+  if (!permissions) return plugins.isError ? <Problem retry={plugins.refetch}>{message(plugins.error)}</Problem> : skeleton;
   if (!douban) return <Empty title={t('豆瓣片单未启用', 'Douban catalog is off')} action={<Link className="text-action" to="/plugins">{t('打开插件页', 'Open plugins')}</Link>}/>;
-  if (loading) return <Waiting />;
+  if (loading) return skeleton;
   if (!category)
     return (
       <>
@@ -133,6 +135,7 @@ export function CustomCollection({
         <CategoryLinks site={site} />
       </>
     );
+  const listing = list.error instanceof ApiError && list.error.status < 500 ? undefined : list.data;
   return (
     <>
       <Link to="/" className="back">
@@ -163,37 +166,40 @@ export function CustomCollection({
           )}
         </Problem>
       ) : list.isPending ? (
-        <Waiting />
-      ) : list.isError ? (
-        <Problem retry={() => list.refetch()}>{message(list.error)}</Problem>
-      ) : list.data.items.length ? (
-        <div className="poster-grid">
-          {list.data.items.map((item) => (
-            <Link
-              key={item.id}
-              className="film-card"
-              to={query("/play", {
-                title: item.title,
-                year: item.date?.match(/\d{4}/)?.[0],
-              })}
-            >
-              <Poster film={{ poster: item.image || "", title: item.title }} provider="douban" />
-              <strong>{item.title}</strong>
-              <small>
-                {[
-                  item.date,
-                  item.rating && `${t("评分", "Rating")} ${item.rating}`,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </small>
-            </Link>
-          ))}
-        </div>
+        skeleton
       ) : (
-        <Empty title={t("暂无影片", "No titles yet")} />
+        <>
+          {listing && (listing.items.length ? (
+            <div className="poster-grid">
+              {listing.items.map((item) => (
+                <Link
+                  key={item.id}
+                  className="film-card"
+                  to={query("/play", {
+                    title: item.title,
+                    year: item.date?.match(/\d{4}/)?.[0],
+                  })}
+                >
+                  <Poster film={{ poster: item.image || "", title: item.title }} provider="douban" />
+                  <strong>{item.title}</strong>
+                  <small>
+                    {[
+                      item.date,
+                      item.rating && `${t("评分", "Rating")} ${item.rating}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </small>
+                </Link>
+              ))}
+            </div>
+          ) : (
+            <Empty title={t("暂无影片", "No titles yet")} />
+          ))}
+          {list.isError && <Problem retry={() => list.refetch()}>{message(list.error)}</Problem>}
+        </>
       )}
-      {(page > 1 || !!list.data?.next) && (
+      {(page > 1 || !!listing?.next) && (
         <div className="pagination">
           <Button
             className="secondary"
@@ -206,7 +212,7 @@ export function CustomCollection({
           <span>{page}</span>
           <Button
             className="secondary"
-            disabled={!list.data?.next}
+            disabled={!listing?.next}
             onPress={() => paginate(page + 1)}
           >
             {t("下一页", "Next")}

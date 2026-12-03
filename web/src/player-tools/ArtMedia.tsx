@@ -21,7 +21,8 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>) {
   const play = controls.playAndPause;
   const volume = controls.volume;
   const progress = controls.progress;
-  for (const control of [play, volume]) {
+  const fullscreen = controls.fullscreen;
+  for (const control of [play, volume, fullscreen]) {
     if (!control) continue;
     control.setAttribute("role", "button");
     control.tabIndex = 0;
@@ -30,12 +31,14 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>) {
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
       if (control === play) void art.toggle();
-      else video.muted = !video.muted;
+      else if (control === volume) video.muted = !video.muted;
+      else control.click();
     });
   }
   function update() {
     play?.setAttribute("aria-label", video.paused ? t("播放", "Play") : t("暂停", "Pause"));
     volume?.setAttribute("aria-label", video.muted ? t("取消静音", "Unmute") : t("静音", "Mute"));
+    fullscreen?.setAttribute("aria-label", art.fullscreen ? t("退出全屏", "Exit fullscreen") : t("全屏", "Fullscreen"));
     if (progress) {
       const duration = Number.isFinite(video.duration) ? Math.floor(video.duration) : 0;
       progress.tabIndex = duration ? 0 : -1;
@@ -63,16 +66,18 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>) {
   for (const event of ["play", "pause", "volumechange", "durationchange", "timeupdate", "emptied"]) {
     art.proxy(video, event, update);
   }
+  if (fullscreen) art.on("fullscreen", update);
   update();
 }
 
-export default function ArtMedia({ onVideo, title, cover, preload, children }: MediaPlayerProps & {
+export default function ArtMedia({ onVideo, title, cover, preload, childStatus, children }: MediaPlayerProps & {
   children: (controls: ArtControls) => ReactNode;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const [controls, setControls] = useState<ArtControls>();
   const t = useText();
   const lang = t("zh-cn", "en");
+  const child = !!childStatus;
   useEffect(() => {
     if (!container.current) return;
     const buttons = document.createElement("div");
@@ -89,10 +94,16 @@ export default function ArtMedia({ onVideo, title, cover, preload, children }: M
       hotkey: false,
       mutex: false,
       fastForward: false,
+      fullscreen: child,
       icons: { loading },
       moreVideoAttr: { playsInline: true },
       controls: [{ name: "lune", position: "right", index: 10, html: buttons }],
     });
+    if (child) {
+      art.video.disablePictureInPicture = true;
+      art.video.disableRemotePlayback = true;
+      art.video.setAttribute("controlslist", "nodownload noremoteplayback");
+    }
     // Let Media handle recovery and the signed relay. ArtPlayer does not own the URL.
     art.off("video:error");
     art.on("video:error", () => { art.loading.show = false; });
@@ -104,7 +115,7 @@ export default function ArtMedia({ onVideo, title, cover, preload, children }: M
       onVideo(null);
       art.destroy();
     };
-  }, [lang, onVideo]);
+  }, [child, lang, onVideo]);
   useEffect(() => {
     if (!controls || controls.art.isDestroy) return;
     const { video } = controls.art;
@@ -115,8 +126,12 @@ export default function ArtMedia({ onVideo, title, cover, preload, children }: M
   }, [controls, cover, preload, title]);
   return (
     <>
-      <div className="art-media" ref={container} />
+      <div className="art-media" ref={container} onContextMenuCapture={child ? (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      } : undefined} />
       {controls && createPortal(<LoadingMascot size="large" />, controls.loading)}
+      {controls && childStatus && createPortal(childStatus, controls.art.template.$player)}
       {controls && children(controls)}
     </>
   );

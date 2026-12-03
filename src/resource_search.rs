@@ -4,6 +4,8 @@ mod health;
 mod magnet;
 mod movie;
 mod music;
+mod peach;
+pub(crate) mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +32,7 @@ use crate::{
 const MAX_BODY: usize = 1024 * 1024;
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const PLUGIN_ID: &str = "resource-search";
 
 #[derive(Clone)]
 pub(crate) struct ResourceSearch {
@@ -38,6 +41,7 @@ pub(crate) struct ResourceSearch {
     magnets: Option<Url>,
     music: Option<Url>,
     feeds: [Option<Url>; 4],
+    peach: peach::Endpoints,
     health: health::TrackerHealth,
     slots: Arc<Semaphore>,
     request_timeout: Duration,
@@ -65,6 +69,7 @@ impl Default for ResourceSearch {
                 endpoint("MAGNET_ACGRIP_BASE_URL", "https://acg.rip"),
                 endpoint("MAGNET_DMHY_BASE_URL", "https://share.dmhy.org"),
             ],
+            peach: peach::Endpoints::default(),
             health: health::TrackerHealth::default(),
             slots: Arc::new(Semaphore::new(6)),
             request_timeout: REQUEST_TIMEOUT,
@@ -123,6 +128,7 @@ struct Search {
     limit: Option<usize>,
     quality: Option<String>,
     provider: Option<feeds::Provider>,
+    settings_revision: Option<String>,
 }
 
 impl Search {
@@ -135,7 +141,9 @@ impl Search {
         if !(1..=20).contains(&self.limit()) {
             return Err(Error::bad("Invalid result limit"));
         }
-        if self.provider.is_some() && self.kind != Kind::Magnet {
+        if (self.provider.is_some() || self.settings_revision.is_some())
+            && self.kind != Kind::Magnet
+        {
             return Err(Error::bad("Invalid magnet provider"));
         }
         if let Some(value) = &self.quality
@@ -299,8 +307,7 @@ impl ResourceSearch {
         Ok(body)
     }
 
-    async fn search(&self, search: &Search) -> Result<Results, Error> {
-        search.validate()?;
+    async fn search(&self, search: &Search, engines: &[feeds::Provider]) -> Result<Results, Error> {
         let _slot = self.slots.try_acquire().map_err(|_| {
             Error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -311,7 +318,7 @@ impl ResourceSearch {
         let (results, partial) = match search.kind {
             Kind::Movie => (self.movie(search, deadline).await?, false),
             Kind::Music => (self.music(search, deadline).await?, false),
-            Kind::Magnet => self.magnets(search, deadline).await?,
+            Kind::Magnet => self.magnets(search, deadline, engines).await?,
         };
         Ok(Results {
             kind: search.kind,
@@ -326,8 +333,21 @@ async fn authorize(state: &AppState, username: &str, digest: &str) -> Result<(),
     if viewer.username != username {
         return Err(Error::unauthorized());
     }
-    if !plugins::enabled(state, username, "resource-search").await? {
+    if !plugins::enabled(state, username, PLUGIN_ID).await? {
         return Err(Error::forbidden());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewerScope {
+    expected_user: String,
+}
+
+fn verify_user(expected_user: &str, user: &User) -> Result<(), Error> {
+    if expected_user != user.username {
+        return Err(Error(StatusCode::CONFLICT, "Active account changed".into()));
     }
     Ok(())
 }
@@ -338,17 +358,35 @@ async fn search(
     headers: HeaderMap,
     Query(search): Query<Search>,
 ) -> Result<Json<Results>, Error> {
-    if search.expected_user != user.username {
-        return Err(Error(StatusCode::CONFLICT, "Active account changed".into()));
-    }
+    verify_user(&search.expected_user, &user)?;
     let digest = account::session_digest(&headers)?;
     authorize(&state, &user.username, &digest).await?;
-    let result = state
-        .plugins
-        .service::<ResourceSearch>()?
-        .search(&search)
-        .await;
+    search.validate()?;
+    let service = state.plugins.service::<ResourceSearch>()?;
+    let selection = if search.kind == Kind::Magnet {
+        let settings = settings::load(&state.db, &user.username).await?;
+        if search
+            .settings_revision
+            .as_deref()
+            .is_some_and(|rev| rev != settings.revision)
+        {
+            return Err(settings::changed());
+        }
+        let engines = settings.engines(&service, search.provider)?;
+        Some((settings.revision, engines))
+    } else {
+        None
+    };
+    let engines = selection
+        .as_ref()
+        .map_or(&[][..], |(_, engines)| engines.as_slice());
+    let result = service.search(&search, engines).await;
     authorize(&state, &user.username, &digest).await?;
+    if let Some((revision, _)) = selection
+        && revision != settings::load(&state.db, &user.username).await?.revision
+    {
+        return Err(settings::changed());
+    }
     result.map(Json)
 }
 
@@ -356,5 +394,6 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/resource-search", get(search))
         .route("/api/resource-search/health", post(health::check))
+        .merge(settings::routes())
         .layer(DefaultBodyLimit::max(12 * 1024))
 }

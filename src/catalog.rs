@@ -17,7 +17,7 @@ pub(crate) use self::diagnostics::playback_options;
 pub(crate) use self::plugins::{
     CmsProviders, IptvProviders, cms_for_user, device_sites, plugin_entries, smart_weights,
 };
-use crate::AppState;
+use crate::{AppState, account::parental};
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -130,6 +130,9 @@ impl Source {
     fn summary(&self) -> Value {
         json!({"key":self.key,"name":self.name})
     }
+    fn child_allowed(&self) -> bool {
+        !self.adult && !adult_category(&self.name) && !adult_category(&self.key)
+    }
     fn endpoint(&self, params: &[(&str, &str)]) -> Result<Url> {
         let mut endpoint = url(&self.address)?;
         if endpoint
@@ -165,16 +168,27 @@ pub(crate) fn adult_category(name: &str) -> bool {
         "有碼",
         "色情片",
         "成人片",
+        "成人电影",
+        "成人電影",
         "成人影视",
         "成人影視",
+        "成人专区",
+        "成人專區",
         "港台三级",
         "港台三級",
         "自拍偷拍",
         "swag",
         "18+",
+        "18＋",
+        "18禁",
+        "限制级",
+        "限制級",
     ];
     let label = name.to_ascii_lowercase();
-    LABELS.iter().any(|keyword| label.contains(keyword)) || matches!(label.trim(), "adult" | "xxx")
+    LABELS.iter().any(|keyword| label.contains(keyword))
+        || label
+            .split([',', '，', '/', '、', '|'])
+            .any(|part| matches!(part.trim(), "adult" | "xxx" | "nsfw" | "成人"))
 }
 
 pub(crate) fn mixed_adult_categories(value: &Value) -> bool {
@@ -184,6 +198,18 @@ pub(crate) fn mixed_adult_categories(value: &Value) -> bool {
         .unwrap_or_else(|| {
             std::env::var("NEXT_PUBLIC_DISABLE_YELLOW_FILTER").is_ok_and(|value| value == "true")
         })
+}
+
+pub(crate) async fn child_source_keys(
+    state: &AppState,
+    user: &str,
+) -> std::result::Result<HashSet<String>, crate::Error> {
+    Ok(cms_for_user(state, &state.config().await?, user)
+        .await?
+        .into_iter()
+        .filter(Source::child_allowed)
+        .map(|source| source.key)
+        .collect())
 }
 
 /// Viewer-level permissions take precedence over user groups and then the site defaults.
@@ -259,6 +285,12 @@ struct Sources {
     ttl: Duration,
     pages: usize,
     include_filtered: bool,
+    child: Option<ChildCatalog>,
+}
+
+struct ChildCatalog {
+    rules: parental::SearchRules,
+    session: String,
 }
 impl Sources {
     #[cfg(test)]
@@ -334,10 +366,41 @@ impl Sources {
             ),
             pages,
             include_filtered,
+            child: None,
         }
     }
     fn include_adult_categories(&self, source: &Source) -> bool {
         self.include_filtered || source.adult
+    }
+    fn permits_item(&self, source: &Source, row: &Value) -> bool {
+        (self.include_adult_categories(source) || !cms::adult_item(row))
+            && self.child.as_ref().is_none_or(|child| {
+                let title = row["title"].as_str().or_else(|| row["vod_name"].as_str());
+                title.is_none_or(|title| !child.rules.blocks(title))
+                    && row["class"]
+                        .as_str()
+                        .or_else(|| row["vod_class"].as_str())
+                        .is_none_or(|category| !adult_category(category))
+            })
+    }
+    fn check_search(&self, term: &str) -> Result<()> {
+        if let Some(child) = &self.child
+            && cms::variants(term)
+                .iter()
+                .any(|value| child.rules.blocks(value))
+        {
+            return Err(Failure(StatusCode::FORBIDDEN, parental::SEARCH_DENIED));
+        }
+        Ok(())
+    }
+    fn redact_result(&self, row: &mut Value) {
+        if self.child.is_some()
+            && let Some(fields) = row.as_object_mut()
+        {
+            fields.remove("episodes");
+            fields.remove("episodes_titles");
+            fields.remove("desc");
+        }
     }
     fn site(&self, key: &str) -> Result<&Source> {
         self.sites.iter().find(|s| s.key == key).ok_or(BAD_SOURCE)
@@ -360,7 +423,7 @@ impl axum::extract::FromRequestParts<AppState> for Sources {
             .extensions
             .get::<crate::account::User>()
             .ok_or(Failure(StatusCode::UNAUTHORIZED, "Unauthorized"))?;
-        Self::for_user(
+        let mut sources = Self::for_user(
             state,
             &state
                 .config()
@@ -369,7 +432,19 @@ impl axum::extract::FromRequestParts<AppState> for Sources {
             &user.username,
         )
         .await
-        .map_err(|err| Failure(err.0, "读取片源设置失败"))
+        .map_err(|err| Failure(err.0, "读取片源设置失败"))?;
+        if user.role == "child" {
+            let session = crate::account::session_digest(&parts.headers)
+                .map_err(|error| Failure(error.0, "Unauthorized"))?;
+            let rules = parental::SearchRules::load(state, &user.username)
+                .await
+                .map_err(|error| Failure(error.0, "读取搜索规则失败"))?;
+            sources.child = Some(ChildCatalog { rules, session });
+            sources.include_filtered = false;
+            sources.lives.clear();
+            sources.sites.retain(Source::child_allowed);
+        }
+        Ok(sources)
     }
 }
 #[derive(Clone)]

@@ -1,0 +1,32 @@
+.media-block[data-child-playback] {
+  position: relative;
+}
+.child-playback-time {
+  position: absolute;
+  z-index: 45;
+  inset-block-start: 0.7rem;
+  inset-inline-end: 0.7rem;
+  max-inline-size: min(20rem, calc(100% - 1.4rem));
+  display: grid;
+  justify-items: end;
+  gap: 0.35rem;
+  pointer-events: none;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+.child-playback-clock,
+.child-playback-message:not(:empty) {
+  color: #f6f7f9;
+  background: #20242b;
+  border: 1px solid #5e6874;
+  padding: 0.3rem 0.55rem;
+  border-radius: 0.45rem;
+  text-shadow: none;
+}
+.child-playback-clock {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.child-playback-message {
+  overflow-wrap: anywhere;
+}

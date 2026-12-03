@@ -1,8 +1,12 @@
-use super::*;
+use super::{
+    Error, Instant, Metadata, Resource, ResourceSearch, Search, StatusCode, Url, Variant, invalid,
+    magnet, peach, provider_url,
+};
 use futures_util::{StreamExt, stream};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Provider {
     Cilisousuo,
@@ -10,28 +14,81 @@ pub(super) enum Provider {
     Nyaa,
     Acgrip,
     Dmhy,
+    Manko,
+    Javdb,
+    Sukebei,
 }
 
 impl Provider {
-    const ALL: [Self; 5] = [
+    pub(super) const ALL: &[Self] = &[
         Self::Cilisousuo,
         Self::Mikan,
         Self::Nyaa,
         Self::Acgrip,
         Self::Dmhy,
+        Self::Manko,
+        Self::Javdb,
+        Self::Sukebei,
     ];
 
-    fn feed(
-        self,
-        service: &ResourceSearch,
-    ) -> Option<(&Option<Url>, &'static str, &'static str, &'static str)> {
-        Some(match self {
-            Self::Cilisousuo => return None,
-            Self::Mikan => (&service.feeds[0], "RSS/Search", "searchstr", "Mikan"),
-            Self::Nyaa => (&service.feeds[1], "", "q", "Nyaa"),
-            Self::Acgrip => (&service.feeds[2], "page/1.xml", "term", "ACG.RIP"),
-            Self::Dmhy => (&service.feeds[3], "topics/rss/rss.xml", "keyword", "DMHY"),
-        })
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Cilisousuo => "Cilisousuo",
+            Self::Mikan => "Mikan",
+            Self::Nyaa => "Nyaa",
+            Self::Acgrip => "ACG.RIP",
+            Self::Dmhy => "DMHY",
+            Self::Manko => "manko.fun",
+            Self::Javdb => "JavDB",
+            Self::Sukebei => "Sukebei",
+        }
+    }
+
+    pub(super) fn adult(self) -> bool {
+        matches!(
+            self,
+            Self::Cilisousuo | Self::Manko | Self::Javdb | Self::Sukebei
+        )
+    }
+
+    pub(super) fn available(self, service: &ResourceSearch) -> bool {
+        let Some(base) = self.base(service).as_ref() else {
+            return false;
+        };
+        service.http.is_some()
+            && !(self == Self::Nyaa
+                && base
+                    .domain()
+                    .is_some_and(|domain| domain.trim_end_matches('.') == "sukebei.nyaa.si"))
+    }
+
+    fn base(self, service: &ResourceSearch) -> &Option<Url> {
+        match self {
+            Self::Cilisousuo => &service.magnets,
+            Self::Mikan => &service.feeds[0],
+            Self::Nyaa => &service.feeds[1],
+            Self::Acgrip => &service.feeds[2],
+            Self::Dmhy => &service.feeds[3],
+            Self::Manko => &service.peach.manko,
+            Self::Javdb => &service.peach.javdb,
+            Self::Sukebei => &service.peach.sukebei,
+        }
+    }
+}
+
+pub(super) fn magnet_resource(
+    provider: Provider,
+    hash: String,
+    title: String,
+    mut variant: Variant,
+) -> Resource {
+    variant.magnet = magnet::uri(&hash, &title);
+    Resource {
+        id: hash,
+        title,
+        provider: provider.name(),
+        variants: vec![variant],
+        metadata: Metadata::Magnet { sources: vec![] },
     }
 }
 
@@ -122,11 +179,17 @@ impl ResourceSearch {
         search: &Search,
         deadline: Instant,
     ) -> Result<(Vec<Resource>, bool), Error> {
-        let Some((base, path, parameter, name)) = provider.feed(self) else {
-            return self.cilisousuo(search, deadline).await;
+        let (path, parameter) = match provider {
+            Provider::Cilisousuo => return self.cilisousuo(search, deadline).await,
+            Provider::Manko => return peach::manko(self, search, deadline).await,
+            Provider::Javdb => return peach::javdb(self, search, deadline).await,
+            Provider::Mikan => ("RSS/Search", "searchstr"),
+            Provider::Nyaa | Provider::Sukebei => ("", "q"),
+            Provider::Acgrip => ("page/1.xml", "term"),
+            Provider::Dmhy => ("topics/rss/rss.xml", "keyword"),
         };
-        let mut endpoint = provider_url(base, path)?;
-        if provider == Provider::Nyaa {
+        let mut endpoint = provider_url(provider.base(self), path)?;
+        if matches!(provider, Provider::Nyaa | Provider::Sukebei) {
             endpoint.query_pairs_mut().append_pair("page", "rss");
         }
         endpoint
@@ -149,19 +212,12 @@ impl ResourceSearch {
                     }
                 };
                 let variant = Variant {
-                    magnet: magnet::uri(&hash, &item.title),
                     size: item.size,
                     seeds: item.seeds,
                     peers: item.peers,
                     ..Default::default()
                 };
-                Ok::<_, Error>(Resource {
-                    id: hash,
-                    title: item.title,
-                    provider: name,
-                    variants: vec![variant],
-                    metadata: Metadata::Magnet { sources: vec![] },
-                })
+                Ok::<_, Error>(magnet_resource(provider, hash, item.title, variant))
             })
             .buffered(4);
         let mut results = Vec::new();
@@ -187,21 +243,19 @@ impl ResourceSearch {
         &self,
         search: &Search,
         deadline: Instant,
+        selected: &[Provider],
     ) -> Result<(Vec<Resource>, bool), Error> {
-        let selected: Vec<_> = match search.provider {
-            Some(provider) => vec![provider],
-            None => Provider::ALL
-                .into_iter()
-                .filter(|provider| {
-                    provider
-                        .feed(self)
-                        .map_or(self.magnets.is_some(), |(base, ..)| base.is_some())
-                })
-                .collect(),
-        };
-        let mut pending = stream::iter(selected)
+        let enabled = selected
+            .iter()
+            .copied()
+            .enumerate()
+            .filter_map(|(index, provider)| {
+                (provider.available(self) && !selected[..index].contains(&provider))
+                    .then_some(provider)
+            });
+        let mut pending = stream::iter(enabled)
             .map(|provider| self.feed(provider, search, deadline))
-            .buffered(5);
+            .buffered(Provider::ALL.len());
         let (mut feeds, mut partial, mut failure) = (Vec::new(), false, None);
         while let Some(result) = pending.next().await {
             match result {

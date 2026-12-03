@@ -19,6 +19,7 @@ import Backup from "./Backup";
 import AdminEmby, { withEmbyTokens } from "./AdminEmby";
 import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
 import OidcDiagnostics from "./OidcDiagnostics";
+import { ListSkeleton } from "./ListSkeleton";
 import { Archive, Check, Clapperboard, Compass, Info, List, Plus, Radio, RotateCcw, Save, Settings2, ShieldCheck, Trash2, TvMinimalPlay, UsersRound } from "lucide-react";
 import {
   ApiError,
@@ -575,7 +576,7 @@ function Accounts() {
             {message(users.error)}
           </Problem>
         ) : !users.data ? (
-          <Waiting />
+          <ListSkeleton count={4} label={t("正在读取用户账号…", "Loading members…")} />
         ) : (
           <ul className="identity-records">
             {users.data.users.map((u) => (
@@ -631,7 +632,7 @@ function Accounts() {
             {message(invites.error)}
           </Problem>
         ) : !invites.data ? (
-          <Waiting />
+          <ListSkeleton count={2} label={t("正在读取邀请码…", "Loading invitation codes…")} />
         ) : invites.data.codes.length ? (
           <ul className="identity-records">
             {invites.data.codes.map((v) => (
@@ -1069,9 +1070,11 @@ export default function Admin() {
   const section = items.find(({ id }) => id === params.get("section"))?.id ?? items[0].id;
   const sourceTab = owner && params.get("sourcesTab") === "add" ? "add" : "mine";
   const sourceDraft = readDraft(draft);
-  function sourceEditor(children: ReactNode) {
+  function sourceEditor(children: ReactNode, listLabel?: string) {
     if (config.isError) return <Problem retry={config.refetch}>{message(config.error)}</Problem>;
-    if (config.isPending || !draft) return <Waiting />;
+    if (config.isPending || !draft) {
+      return listLabel ? <ListSkeleton count={3} label={listLabel} /> : <Waiting />;
+    }
     return (
       <section className="admin-section identity-config">
         {children}
@@ -1111,15 +1114,15 @@ export default function Admin() {
                     </div>
                   </SourceListDisclosure>
                 </fieldset>
-              </>) : <DelegatedSourceMaintenance key={operator.username} user={operator.username} />}
+              </>, t("正在读取站点播放源…", "Loading site playback sources…")) : <DelegatedSourceMaintenance key={operator.username} user={operator.username} />}
               <div className="source-list-tools">
                 <SourceListDisclosure label={t("为用户分配播放源", "Assign sources to a user")}>
-                  <Suspense fallback={<Waiting />}>
+                  <Suspense fallback={<ListSkeleton count={2} label={t("正在读取用户权限…", "Loading member permissions…")} />}>
                     <Permissions sourcesOnly />
                   </Suspense>
                 </SourceListDisclosure>
                 <SourceListDisclosure label={t("检查播放源", "Check playback sources")}>
-                  <Suspense fallback={<Waiting />}>
+                  <Suspense fallback={<ListSkeleton variant="cards" count={2} label={t("正在读取播放源诊断…", "Loading playback source diagnostics…")} />}>
                     <SourceDiagnostics />
                   </Suspense>
                 </SourceListDisclosure>
@@ -1144,7 +1147,10 @@ export default function Admin() {
               <div className="source-list-tools">
                 {owner && (
                   <SourceListDisclosure label={t("管理站点直播源", "Manage site live TV sources")}>
-                    {sourceEditor(<LiveSourceSetup mode="manage" config={sourceDraft} edit={editDraft} saved={saved} />)}
+                    {sourceEditor(
+                      <LiveSourceSetup mode="manage" config={sourceDraft} edit={editDraft} saved={saved} />,
+                      t("正在读取站点直播源…", "Loading site live TV sources…"),
+                    )}
                   </SourceListDisclosure>
                 )}
                 <SourceListDisclosure label={t("检查直播源", "Check live TV sources")}>
@@ -1162,7 +1168,7 @@ export default function Admin() {
           <Accounts />
         </TabPanel>
         <TabPanel id="access">
-          <Suspense fallback={<Waiting />}>
+          <Suspense fallback={<ListSkeleton count={3} label={t("正在读取用户权限…", "Loading member permissions…")} />}>
             <Permissions />
           </Suspense>
         </TabPanel>

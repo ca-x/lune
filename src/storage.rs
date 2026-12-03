@@ -2,6 +2,7 @@
 
 pub(crate) mod entities;
 pub(crate) mod nas;
+pub(crate) mod parental;
 use entities::{entry, invite, session, setting, viewer};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
@@ -55,7 +56,7 @@ async fn migrate(tx: &DatabaseTransaction) -> Result<(), DbErr> {
         .await?;
     if let Some(version) = &current {
         if version.value == 2 {
-            return Ok(());
+            return parental::migrate(tx, &schema).await;
         }
         if version.value != 1 {
             return Err(DbErr::Custom("数据库版本不兼容".into()));
@@ -87,6 +88,7 @@ async fn migrate(tx: &DatabaseTransaction) -> Result<(), DbErr> {
         ),
     )
     .await?;
+    parental::migrate(tx, &schema).await?;
     save_setting(tx, "schema_version", &2.into()).await
 }
 

@@ -48,6 +48,8 @@ struct Snapshot {
     invites: Vec<invite::Model>,
     #[serde(default, skip_serializing_if = "crate::nas::index::Archive::is_empty")]
     nas: crate::nas::index::Archive,
+    #[serde(default, skip_serializing_if = "super::parental::Archive::is_empty")]
+    children: super::parental::Archive,
 }
 
 pub(super) fn routes() -> Router<AppState> {
@@ -100,6 +102,7 @@ async fn snapshot(db: &DatabaseConnection, owner: String) -> Result<Snapshot, Er
             .await?,
         invites: invite::Entity::find().all(&tx).await?,
         nas: crate::nas::index::export(&tx).await?,
+        children: super::parental::Archive::export(&tx).await?,
     };
     tx.commit().await?;
     Ok(result)
@@ -261,7 +264,7 @@ async fn finish_import(
     ))
 }
 
-fn valid_hash(hash: &str) -> bool {
+pub(super) fn valid_hash(hash: &str) -> bool {
     if let Some(s) = hash.strip_prefix("lunatv-scrypt:") {
         return legacy_scrypt(s);
     }
@@ -305,6 +308,7 @@ async fn restore_checked(
         return Err(Error::bad("备份版本或站长账号冲突"));
     }
     super::federation::validate_backup(&data.entries, &data.owner, owner)?;
+    let children = data.children.validate(&data.users, &data.owner, owner)?;
     crate::config::validate(&data.config)?;
     crate::openlist::validate(&data.config)?;
     data = tokio::task::spawn_blocking(move || {
@@ -317,7 +321,7 @@ async fn restore_checked(
     use sea_orm::{ConnectionTrait, DbBackend};
     if tx.get_database_backend() == DbBackend::Postgres {
         tx.execute_unprepared(
-            "LOCK TABLE viewers, library_entries, sessions, invites, settings, nas_sources, nas_items IN EXCLUSIVE MODE",
+            "LOCK TABLE viewers, library_entries, sessions, invites, settings, nas_sources, nas_items, child_profiles, child_watch, child_heartbeats IN EXCLUSIVE MODE",
         )
         .await?;
     }
@@ -353,7 +357,10 @@ async fn restore_checked(
             u.hash = owner_model.hash.clone();
             u.admin = false;
             u.banned = false;
-        } else if u.username.is_empty() || u.username.len() > 256 || !valid_hash(&u.hash) {
+        } else if u.username.is_empty()
+            || u.username.len() > 256
+            || (!children.contains(&u.username) && !valid_hash(&u.hash))
+        {
             return Err(Error::bad("无效的用户凭证"));
         }
         if !names.insert(u.username.clone()) {
@@ -361,6 +368,7 @@ async fn restore_checked(
         }
         u.into_active_model().reset_all().insert(&tx).await?;
     }
+    data.children.restore(&tx).await?;
     for mut item in data.entries {
         if item.kind == crate::player_tools::ARCHIVE_KIND {
             continue;
@@ -380,6 +388,12 @@ async fn restore_checked(
             }
             crate::plugins::preferences::KIND | crate::plugins::preferences::OPT_IN => {
                 crate::plugins::preferences::valid_backup_entry(&item.kind, &item.key, &item.value)
+            }
+            crate::resource_search::settings::KIND => {
+                crate::resource_search::settings::valid_backup(&item.key, &item.value)
+            }
+            crate::cloud_drives::ENTRY_KIND => {
+                crate::cloud_drives::valid_backup_entry(&item.key, &item.value)
             }
             "stats" | "favorite" | "record" | "skip" | "episode_skip" | "reminder" => {
                 item.value.is_object()
@@ -584,6 +598,7 @@ async fn legacy_snapshot(value: Value, owner: &str) -> Result<Snapshot, Error> {
         entries,
         invites: Vec::new(),
         nas: Default::default(),
+        children: Default::default(),
     })
 }
 

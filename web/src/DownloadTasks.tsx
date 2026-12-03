@@ -5,8 +5,9 @@ import { useSearchParams } from "react-router-dom";
 import { query } from "./api";
 import { downloadApi } from "./DownloadAction";
 import IdentityDialog from "./IdentityDialog";
+import { ListSkeleton } from "./ListSkeleton";
 import { useLang, useText } from "./preferences";
-import { Button, Problem, Waiting } from "./ui";
+import { Button, Problem } from "./ui";
 import { TaskFeedback } from "./player-tools/OfflinePanel";
 import { ServerJobStatus, serverProblem, serverRunning, serverVideo, useServerVideoDownloads, type ServerJob } from "./player-tools/serverVideoDownloads";
 import { cancelVideoTask, removeVideoTask, useVideoTasks } from "./player-tools/videoDownloadTasks";
@@ -14,7 +15,7 @@ import { cancelVideoTask, removeVideoTask, useVideoTasks } from "./player-tools/
 type Receipt = { id: string; provider: string; tool: string; instance: string; title: string | null; status: "submitted" | "unknown"; at: number };
 export const downloadIcons = { qbittorrent: Network, openlist: CloudDownload };
 
-export default function DownloadTasks({ user, serverEnabled }: { user: string; serverEnabled: boolean }) {
+export default function DownloadTasks({ user, serverEnabled }: { user: string; serverEnabled: boolean | undefined }) {
   const t = useText(), lang = useLang();
   const [params, setParams] = useSearchParams();
   const filter = params.get("status") || "active";
@@ -26,7 +27,7 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
   const selected = tabs.find(({ id }) => id === filter)?.id ?? "active";
   const [playing, play] = useState<string>();
   const [removing, remove] = useState<ServerJob>();
-  const server = useServerVideoDownloads(user, serverEnabled);
+  const server = useServerVideoDownloads(user, serverEnabled === true);
   const receipts = useQuery({
     queryKey: ["download-history", user],
     queryFn: ({ signal }) => downloadApi<{ tasks: Receipt[] }>(user, query("/api/downloads/tasks", { expectedUser: user }), { signal }),
@@ -36,6 +37,8 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
   });
   const browserRows = useVideoTasks(user).filter((job) => (job.status === "done") === (selected === "done"));
   const serverRows = serverEnabled && !server.jobs.isError ? server.jobs.data?.jobs.filter((job) => (job.status === "ready") === (selected === "done")) ?? [] : [];
+  const hasTasks = serverRows.length > 0 || browserRows.length > 0;
+  const tasksPending = serverEnabled === undefined || serverEnabled && server.jobs.isPending;
   const recent = receipts.data?.tasks ?? [];
   const player = selected === "done" ? serverRows.find((row) => row.id === playing) : undefined;
   const date = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short" });
@@ -50,7 +53,8 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
       }}>{label}</button>)}
     </div>
     {player && "title" in player && <video className="download-player" controls playsInline preload="metadata" aria-label={player.title} src={serverVideo(user, player.id)} />}
-    {selected === "remote" ? receipts.isPending ? <Waiting /> : receipts.isError ? <Problem retry={receipts.refetch}>{t("无法读取远程投递回执。", "Could not load remote submission receipts.")}</Problem>
+    {selected === "remote" ? receipts.isPending ? <ListSkeleton label={t("正在加载远程投递回执…", "Loading remote submission receipts…")} />
+      : receipts.isError ? <Problem retry={receipts.refetch}>{t("无法读取远程投递回执。", "Could not load remote submission receipts.")}</Problem>
       : recent.length ? <ul className="download-task-list" role="list">
         {recent.map((task) => {
           const Icon = Object.hasOwn(downloadIcons, task.provider) ? downloadIcons[task.provider as keyof typeof downloadIcons] : Download;
@@ -62,9 +66,9 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
           </li>;
         })}
       </ul> : <p className="download-empty">{t("暂无远程投递。", "No remote submissions yet.")}</p> : <>
-      {serverEnabled && server.jobs.isPending && <Waiting />}
+      {!hasTasks && tasksPending && <ListSkeleton label={t("正在加载下载任务…", "Loading download tasks…")} />}
       {serverEnabled && server.jobs.isError && <Problem retry={server.jobs.refetch}>{serverProblem(server.jobs.error, t)}</Problem>}
-      {serverRows.length || browserRows.length ? <ul className="download-task-list" role="list">
+      {hasTasks ? <ul className="download-task-list" role="list">
         {serverRows.map((job) => <li key={job.id}>
           <span className="download-tool-icon"><Server size={20} aria-hidden /></span>
           <div className="download-task-name"><strong dir="auto">{"title" in job ? job.title : t("服务器下载", "Server download")}</strong><small>{t("服务器", "Server")}{"episode" in job && t(` · 第 ${job.episode} 集`, ` · Episode ${job.episode}`)}</small></div>
@@ -83,7 +87,7 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
           {job.status === "saving" ? <Button className="secondary" onPress={() => cancelVideoTask(job)}>{t("取消下载", "Cancel download")}</Button>
             : job.status !== "finishing" && <Button className="secondary" onPress={() => removeVideoTask(job)}>{t("移除记录", "Remove entry")}</Button>}
         </li>)}
-      </ul> : (!serverEnabled || server.jobs.isSuccess) && <p className="download-empty">{selected === "done" ? t("暂无已完成的下载。", "No completed downloads yet.") : t("暂无进行中的下载。", "No downloads in progress.")}</p>}
+      </ul> : !tasksPending && (!serverEnabled || server.jobs.isSuccess) && <p className="download-empty">{selected === "done" ? t("暂无已完成的下载。", "No completed downloads yet.") : t("暂无进行中的下载。", "No downloads in progress.")}</p>}
     </>}
     {server.error != null && !removing && <Problem>{serverProblem(server.error, t)}</Problem>}
     {removing && <IdentityDialog title={t("删除服务器下载", "Delete server download")} busy={server.busy} onDismiss={() => remove(undefined)}>

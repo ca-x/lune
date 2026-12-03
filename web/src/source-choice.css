@@ -126,6 +126,20 @@
   color: var(--text);
   border-radius: 9px;
 }
+.picker-episodes-loading .list-skeleton-entry {
+  grid-template-columns: minmax(0, 1fr);
+  inline-size: 4.5rem;
+  min-block-size: 44px;
+  padding: 4px 12px;
+}
+.picker-episodes-loading .list-skeleton-copy {
+  justify-items: center;
+}
+.picker-episodes-loading .list-skeleton-entry .list-skeleton-mark,
+.picker-episodes-loading .list-skeleton-entry .list-skeleton-action,
+.picker-episodes-loading .list-skeleton-entry .list-skeleton-detail {
+  display: none;
+}
 @keyframes source-enter {
   from {
     opacity: 0;

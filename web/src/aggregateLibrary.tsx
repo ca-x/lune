@@ -40,6 +40,7 @@ export function useCatalogPages(
   category: string,
   term: string,
   search = false,
+  order: "arrival" | "source" = "arrival",
 ) {
   const [run] = useState(requestPool);
   const user = client.getQueryData<Session>(["/api/session"])?.username;
@@ -80,9 +81,18 @@ export function useCatalogPages(
       };
     }),
   });
-  const completed = pages
-    .filter((p) => p.data)
-    .sort((a, b) => a.dataUpdatedAt - b.dataUpdatedAt);
+  const inSourceOrder = order === "source";
+  // Publish the settled prefix so a late earlier source cannot displace cards already shown.
+  const firstUnresolved = inSourceOrder
+    ? pages.findIndex((page) => page.isPending && !page.isFetched)
+    : -1;
+  const completed = (firstUnresolved < 0 ? pages : pages.slice(0, firstUnresolved))
+    .filter((page) => page.data);
+  if (!inSourceOrder) completed.sort((a, b) => a.dataUpdatedAt - b.dataUpdatedAt);
+  const pending = pages.filter((page) => inSourceOrder
+    ? page.isPending && (!page.isFetched || completed.length === 0)
+    : page.isFetching || page.isPending,
+  ).length;
   const failures = pages.filter((p) => p.isError);
   return {
     films: completed.flatMap((p) => p.data!.films),
@@ -90,9 +100,10 @@ export function useCatalogPages(
       (max, p) => Math.max(max, p.data!.pageCount),
       1,
     ),
-    done: pages.filter((p) => !p.isFetching && !p.isPending).length,
+    done: pages.length - pending,
     total: pages.length,
-    pending: pages.some((p) => p.isFetching || p.isPending),
+    pending: pending > 0,
+    initialPending: inSourceOrder ? pending > 0 : pages.some((page) => page.isPending),
     failures: failures.length,
     retry: () => {
       for (const item of failures) void item.refetch();

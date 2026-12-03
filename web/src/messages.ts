@@ -25,6 +25,11 @@ const pairs: Message[] = [
   ["请选择完整的 PNG 或 JPEG 图片，最长边不超过 1024 像素", "Choose a valid PNG or JPEG up to 1024 × 1024 pixels"],
   ["图片处理中，请稍后重试", "Image processing is busy. Try again shortly."],
   ["用户名或密码无效", "Invalid username or password"],
+  ["这个关键词暂时不能搜索", "This keyword is blocked"],
+  ["这个账号名已被使用", "This username is already in use"],
+  ["这个昵称已被使用", "This display name is already in use"],
+  ["儿童账号不存在", "Child account not found"],
+  ["今天的观看时间用完了", "Today's viewing time is up"],
   [
     "用户名只能包含字母、数字和下划线，长度3-20位",
     "Use 3–20 letters, numbers or underscores for the username",

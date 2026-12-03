@@ -39,9 +39,10 @@ BUILTINS = {'openlist': 'tool', 'qbittorrent': 'tool',
             'resource-search': 'tool', 'remote-backup': 'tool', 'douban-catalog': 'metadata',
             'douban-data': 'metadata', 'douban-image': 'metadata', 'bangumi-data': 'metadata',
             'bangumi-image': 'metadata', 'smart-source': 'tool', 'server-video-download': 'tool', 'ai-recommend': 'tool', 'watch-together': 'tool',
-            'xiaoya': 'playback', 'bing-wallpaper': 'appearance'}
+            'parental-control': 'tool',
+            'xiaoya': 'playback', 'dropbox': 'playback', 'pan123': 'playback', 'bing-wallpaper': 'appearance'}
 DEFAULT_OFF = {'nas-library', 'magnet-player', 'watch-together', 'bing-wallpaper', 'ai-recommend',
-               'openlist', 'xiaoya', 'server-video-download'}
+               'openlist', 'xiaoya', 'dropbox', 'pan123', 'server-video-download', 'resource-search', 'parental-control'}
 LABELS = {'cms:slow': '南站 Archive', 'cms:fast': 'North·观测台', 'iptv:fast': '海岸 Coast',
           'iptv:slow': '南站 Live', 'emby:fast': '家庭 Cinema'}
 VIEWER = 'plugin_viewer'
@@ -164,7 +165,7 @@ def listing(client, name, disabled=(), hidden=(), labels=None, *, opted_in=()):
     by_id = {entry['id']: entry for entry in rows}
     labels = LABELS if labels is None else labels
     if client.json('/api/session')['role'] != 'owner':
-        hidden = (*hidden, 'remote-backup')
+        hidden = (*hidden, 'remote-backup', 'parental-control')
     expected = [key for key in (*labels, *BUILTINS) if key not in hidden]
     actual = [r['id'] for r in rows]
     check(actual == expected, f'{name}: expected registry {expected}, received {actual}')
@@ -301,7 +302,7 @@ def download_plugin_checks(app, member, viewer_secret):
         listing(client, name)
 
     def saved():
-        listing(owner, app.owner, disabled=('resource-search', 'remote-backup'), opted_in=('magnet-player',))
+        listing(owner, app.owner, disabled=('remote-backup',), opted_in=('magnet-player',))
         listing(member, VIEWER, disabled=('qbittorrent',))
         owner.open('/api/admin/remote-backups', status=403).close()
         check(owner.json(instances)['instances'] == [], 'enabled qBittorrent owner must see the empty inventory')
@@ -327,8 +328,8 @@ def download_plugin_checks(app, member, viewer_secret):
         toggle(client, name, 'magnet-player', client is member)
         toggle(client, name, 'resource-search', client is owner)
         toggle(client, name, 'qbittorrent', client is member)
-    listing(owner, app.owner, disabled=('qbittorrent',))
-    listing(member, VIEWER, disabled=('resource-search',), opted_in=('magnet-player',))
+    listing(owner, app.owner, disabled=('qbittorrent',), opted_in=('resource-search',))
+    listing(member, VIEWER, opted_in=('magnet-player',))
     owner.open(instances, status=403).close()
     owner.open(owner_jobs, status=403).close()
     check(member.json(viewer_jobs)['jobs'] == [], 'viewer opt-in did not enable the player')
@@ -341,7 +342,6 @@ def download_plugin_checks(app, member, viewer_secret):
     login_viewer(member, viewer_secret)
     saved()
     toggle(owner, app.owner, 'magnet-player', False)
-    toggle(owner, app.owner, 'resource-search', True)
     toggle(owner, app.owner, 'remote-backup', True)
     toggle(member, VIEWER, 'qbittorrent', True)
     for client, name in clients:

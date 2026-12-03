@@ -4,8 +4,9 @@ import { ArrowLeft, ArrowRight, Folder } from "lucide-react";
 import { query } from "./api";
 import { downloadApi, type useDownloadAction } from "./DownloadAction";
 import IdentityDialog from "./IdentityDialog";
+import { ListSkeleton } from "./ListSkeleton";
 import { useText } from "./preferences";
-import { Button, Problem, Waiting } from "./ui";
+import { Button, Problem } from "./ui";
 
 type DirectAction = ReturnType<typeof useDownloadAction>;
 type Directories = { supported: false } | { supported?: true; root: string; directories: string[]; next: boolean };
@@ -97,7 +98,8 @@ export default function DownloadTaskDialog({ user, action, dismiss, dispatched }
               <ArrowLeft size={16} aria-hidden />{t("上一级", "Up a folder")}
             </Button>
           </header>
-          {directories.isPending ? <Waiting /> : directories.isError ? <Problem retry={directories.refetch}>{t("无法读取该实例的目录。", "Could not read folders from this instance.")}</Problem> : folders && <>
+          {directories.isPending ? <ListSkeleton count={3} label={t("正在加载远程目录…", "Loading remote folders…")} />
+            : directories.isError ? <Problem retry={directories.refetch}>{t("无法读取该实例的目录。", "Could not read folders from this instance.")}</Problem> : folders && <>
             <p className="download-folder-current" role="status" dir="auto">{path ? `${folders.root.replace(/\/$/, "")}/${path}` : folders.root}</p>
             {folders.directories.length ? <ul role="list">
               {folders.directories.map((name) => <li key={name}>

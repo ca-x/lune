@@ -14,7 +14,7 @@ use tokio::sync::Mutex;
 
 pub(crate) mod index;
 mod metadata;
-mod transport;
+pub(crate) mod transport;
 
 type Result<T> = std::result::Result<T, Error>;
 type Reply = Result<Json<Value>>;

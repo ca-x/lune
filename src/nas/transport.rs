@@ -523,7 +523,7 @@ pub(super) async fn test(src: &Source) -> Result<()> {
 }
 
 #[derive(Clone, Copy)]
-enum ByteRange {
+pub(crate) enum ByteRange {
     From(u64, Option<u64>),
     Suffix(u64),
 }
@@ -555,7 +555,7 @@ impl ByteRange {
         }
     }
 }
-fn range_header(headers: &HeaderMap) -> std::result::Result<Option<ByteRange>, ()> {
+pub(crate) fn range_header(headers: &HeaderMap) -> std::result::Result<Option<ByteRange>, ()> {
     let mut values = headers.get_all(header::RANGE).iter();
     let Some(raw) = values.next() else {
         return Ok(None);
@@ -610,7 +610,7 @@ fn reply(status: StatusCode, mime: &str) -> axum::http::response::Builder {
             "default-src 'none'; sandbox",
         )
 }
-fn unsatisfiable(size: Option<u64>) -> Result<Response> {
+pub(crate) fn unsatisfiable(size: Option<u64>) -> Result<Response> {
     let mut builder = reply(
         StatusCode::RANGE_NOT_SATISFIABLE,
         "application/octet-stream",
@@ -708,13 +708,41 @@ async fn dav_media(
     let Ok(range) = range_header(headers) else {
         return unsatisfiable(None);
     };
-    let mut request = dav_request(src, method.clone(), dav_url(src, path, false)?)?;
+    let request = dav_request(src, method.clone(), dav_url(src, path, false)?)?;
+    let response = with_range_headers(request, headers)
+        .send()
+        .await
+        .map_err(remote_error)?;
+    if !matches!(
+        response.status(),
+        StatusCode::OK | StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE
+    ) {
+        return Err(check_status(response.status()));
+    }
+    remote_media_response(response, method, headers, range, mime, upstream)
+}
+
+pub(crate) fn with_range_headers(
+    mut request: reqwest::RequestBuilder,
+    headers: &HeaderMap,
+) -> reqwest::RequestBuilder {
     for key in [header::RANGE, header::IF_RANGE] {
         if let Some(v) = headers.get(&key) {
             request = request.header(key, v);
         }
     }
-    let response = request.send().await.map_err(remote_error)?;
+    request
+}
+
+// The HTTP transport supplies the upstream status policy and maintains authorization.
+pub(crate) fn remote_media_response(
+    response: reqwest::Response,
+    method: Method,
+    headers: &HeaderMap,
+    range: Option<ByteRange>,
+    mime: &str,
+    unavailable: fn() -> Error,
+) -> Result<Response> {
     let status = response.status();
     let h = response.headers();
     if status == StatusCode::RANGE_NOT_SATISFIABLE {
@@ -726,12 +754,12 @@ async fn dav_media(
         );
     }
     if !matches!(status, StatusCode::OK | StatusCode::PARTIAL_CONTENT) {
-        return Err(check_status(status));
+        return Err(unavailable());
     }
     if h.get(header::CONTENT_ENCODING)
         .is_some_and(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"))
     {
-        return Err(upstream());
+        return Err(unavailable());
     }
     let mut builder = reply(status, mime);
     let mut limit = h
@@ -740,27 +768,27 @@ async fn dav_media(
             v.to_str()
                 .ok()
                 .and_then(|s| s.parse::<u64>().ok())
-                .ok_or_else(upstream)
+                .ok_or_else(unavailable)
         })
         .transpose()?;
     if status == StatusCode::PARTIAL_CONTENT {
         let raw = h
             .get(header::CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())
-            .ok_or_else(upstream)?;
+            .ok_or_else(unavailable)?;
         let (span, total) = raw
             .strip_prefix("bytes ")
             .and_then(|s| s.split_once('/'))
-            .ok_or_else(upstream)?;
+            .ok_or_else(unavailable)?;
         let (start, end) = span
             .split_once('-')
             .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
-            .ok_or_else(upstream)?;
-        let size = total.parse::<u64>().map_err(|_| upstream())?;
+            .ok_or_else(unavailable)?;
+        let size = total.parse::<u64>().map_err(|_| unavailable())?;
         if range.and_then(|r| r.bounds(size)) != Some((start, end))
             || limit.is_some_and(|n| n != end - start + 1)
         {
-            return Err(upstream());
+            return Err(unavailable());
         }
         limit = Some(end - start + 1);
         builder = builder
@@ -771,14 +799,14 @@ async fn dav_media(
     {
         // Handle a prefix from a sequential server without downloading the remainder. Seeking
         // far into a NAS that ignores Range must not silently read through an entire movie.
-        let size = limit.ok_or_else(upstream)?;
+        let size = limit.ok_or_else(unavailable)?;
         let Some((start, end)) = range.bounds(size) else {
             return unsatisfiable(Some(size));
         };
         if start != 0 {
             return Err(Error(
                 StatusCode::BAD_GATEWAY,
-                "NAS server does not support seeking".into(),
+                "Media server does not support seeking".into(),
             ));
         }
         limit = Some(end + 1);
@@ -804,7 +832,7 @@ async fn dav_media(
         let mut remaining=limit;
         while remaining!=Some(0){
             let Some(chunk)=chunks.next().await else{if remaining.is_some(){Err(io::Error::from(io::ErrorKind::UnexpectedEof))?;}break;};
-            let chunk=chunk.map_err(|_|io::Error::other("NAS read interrupted"))?;
+            let chunk=chunk.map_err(|_|io::Error::other("Media read interrupted"))?;
             if let Some(n)=remaining.as_mut(){let count=(*n).min(chunk.len() as u64) as usize;*n-=count as u64;yield chunk.slice(..count);}else{yield chunk;}
         }
     };

@@ -1,10 +1,10 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, client, query } from "./api";
-import { CloudLibrarySettings } from "./CloudLibrarySettings";
+import { CloudLibraryInstancesSkeleton, CloudLibrarySettings } from "./CloudLibrarySettings";
 import { downloadApi, notifyDownloadChange } from "./DownloadAction";
 import { useText } from "./preferences";
-import { Button, Problem, Waiting } from "./ui";
+import { Button, Problem } from "./ui";
 
 type Settings = { config: Record<string, unknown>; revision: string };
 
@@ -16,7 +16,7 @@ export default function OpenListDownloadSettings({ user }: { user: string }) {
   const [draft, stage] = useState<Settings>();
   const [status, setStatus] = useState<"saving" | "saved" | "failed" | "conflict">();
   const locked = useRef(false);
-  if (settings.isPending) return <Waiting />;
+  if (settings.isPending) return <CloudLibraryInstancesSkeleton kind="openlist" />;
   if (settings.isError) return <Problem retry={settings.refetch}>{t("无法读取 OpenList 实例配置。", "Could not load OpenList instance settings.")}</Problem>;
   const current = draft ?? settings.data;
   async function save() {

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { client, query, useApi, type Session } from "./api";
 import IdentityDialog from "./IdentityDialog";
+import { ListSkeleton } from "./ListSkeleton";
 import Media from "./media";
 import { usePluginEnabled, usePlugins } from "./plugins";
 import { useLang, useText } from "./preferences";
@@ -265,7 +266,7 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
         </button>
       </div>
       {list.isPending ? (
-        <Waiting />
+        <ListSkeleton label={t("正在加载文件…", "Loading files…")} />
       ) : list.isError ? (
         <Problem retry={list.refetch}>{explain(list.error)}</Problem>
       ) : (
@@ -385,13 +386,14 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
 }
 
 function Library({ owner }: { owner: boolean }) {
-  const sources = useNasRead<{ sources: Source[] }>(
+  const t = useText(),
+    sources = useNasRead<{ sources: Source[] }>(
       "sources",
       "/api/nas/sources",
     ),
     explain = useNasError();
   return sources.isPending ? (
-    <Waiting />
+    <ListSkeleton label={t("正在加载存储来源…", "Loading storage sources…")} />
   ) : sources.isError ? (
     <Problem retry={sources.refetch}>{explain(sources.error)}</Problem>
   ) : (
@@ -440,7 +442,7 @@ export default function NasLibrary() {
             {t("无法确认插件状态。", "Could not confirm plugin access.")}
           </Problem>
         ) : (
-          <Waiting />
+          <ListSkeleton label={t("正在加载 NAS 片库…", "Loading NAS library…")} />
         )
       ) : !enabled ? (
         <Empty

@@ -15,16 +15,14 @@ use std::{
 
 async fn from_site(
     state: &AppState,
+    cfg: &Sources,
     site: &Source,
     terms: &[String],
-    ttl: Duration,
-    max_pages: usize,
-    include_filtered: bool,
 ) -> Result<Vec<Value>> {
     let first = stream::iter(
         terms
             .iter()
-            .map(|term| cms::page(state, site, ttl, term, 1))
+            .map(|term| cms::page(state, site, cfg.ttl, term, 1))
             .collect::<Vec<_>>(),
     )
     .buffered(2)
@@ -38,7 +36,7 @@ async fn from_site(
         match result {
             Ok((items, count)) => {
                 if index == 0 {
-                    pages = count.min(max_pages);
+                    pages = count.min(cfg.pages);
                 }
                 failed = false;
                 rows.extend(items);
@@ -51,7 +49,7 @@ async fn from_site(
     }
     if !rows.is_empty() && pages > 1 {
         let mut fetches = stream::iter(2..=pages)
-            .map(|page| cms::page(state, site, ttl, &terms[0], page))
+            .map(|page| cms::page(state, site, cfg.ttl, &terms[0], page))
             .buffered(3);
         // Keep successful pages even if another page stops responding.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -63,9 +61,12 @@ async fn from_site(
     }
     let mut seen = HashSet::new();
     rows.retain(|row| {
-        (include_filtered || !cms::adult_item(row))
+        cfg.permits_item(site, row)
             && seen.insert(row["id"].as_str().unwrap_or_default().to_owned())
     });
+    for row in &mut rows {
+        cfg.redact_result(row);
+    }
     Ok(rows)
 }
 pub(super) async fn search(
@@ -76,18 +77,11 @@ pub(super) async fn search(
     let Some(q) = query.get("q").filter(|s| !s.trim().is_empty()) else {
         return Ok(Json(json!({"results":[]})));
     };
+    cfg.check_search(q)?;
     let terms = cms::variants(q);
     if let Some(key) = query.get("source").filter(|key| !key.is_empty()) {
         let site = cfg.site(key)?;
-        let rows = from_site(
-            &state,
-            site,
-            &terms,
-            cfg.ttl,
-            cfg.pages,
-            cfg.include_adult_categories(site),
-        )
-        .await?;
+        let rows = from_site(&state, &cfg, site, &terms).await?;
         return Ok(Json(
             json!({"results": rows, "failures": 0, "failedSources": []}),
         ));
@@ -97,14 +91,7 @@ pub(super) async fn search(
         .iter()
         .enumerate()
         .map(|(i, site)| {
-            let task = from_site(
-                &state,
-                site,
-                &terms,
-                cfg.ttl,
-                cfg.pages,
-                cfg.include_adult_categories(site),
-            );
+            let task = from_site(&state, &cfg, site, &terms);
             async move { (i, task.await) }
         })
         .collect::<Vec<_>>();
@@ -139,6 +126,7 @@ pub(super) async fn one(
             Json(json!({"error":"缺少必要参数: q 或 resourceId","result":null})).into_response(),
         );
     };
+    cfg.check_search(q)?;
     let Ok(site) = cfg.site(key) else {
         return Ok((
             StatusCode::NOT_FOUND,
@@ -146,15 +134,7 @@ pub(super) async fn one(
         )
             .into_response());
     };
-    let mut rows = from_site(
-        &state,
-        site,
-        &cms::variants(q),
-        cfg.ttl,
-        cfg.pages,
-        cfg.include_adult_categories(site),
-    )
-    .await?;
+    let mut rows = from_site(&state, &cfg, site, &cms::variants(q)).await?;
     rows.retain(|v| v["title"] == q);
     if rows.is_empty() {
         Ok((
@@ -184,6 +164,7 @@ pub(super) async fn progressive(
     let query = field(&params, "q")
         .map_err(|_| Failure(StatusCode::BAD_REQUEST, "搜索关键词不能为空"))?
         .to_owned();
+    cfg.check_search(&query)?;
     let messages = async_stream::stream! {
         let total = cfg.sites.len();
         yield event(json!({"type":"start", "query":query, "totalSources":total}));
@@ -191,7 +172,7 @@ pub(super) async fn progressive(
         let mut completed = 0;
         let mut count = 0;
         let requests = cfg.sites.iter().map(|site| {
-            let response = from_site(&state, site, &terms, cfg.ttl, cfg.pages, cfg.include_adult_categories(site));
+            let response = from_site(&state, &cfg, site, &terms);
             async move { (site, response.await) }
         }).collect::<Vec<_>>();
         let mut tasks = stream::iter(requests).buffer_unordered(8);
@@ -230,17 +211,18 @@ pub(super) async fn suggestions(
     cfg: Sources,
     Query(query): Query<Params>,
 ) -> Result<Json<Value>> {
-    let (Ok(q), Some(site)) = (field(&query, "q"), cfg.sites.first()) else {
+    let Ok(q) = field(&query, "q") else {
+        return Ok(Json(json!({"suggestions":[]})));
+    };
+    cfg.check_search(q)?;
+    let Some(site) = cfg.sites.first() else {
         return Ok(Json(json!({"suggestions":[]})));
     };
     let term = q.trim().to_lowercase();
     let (rows, _) = cms::page(&state, site, cfg.ttl, q.trim(), 1).await?;
     let mut seen = HashSet::new();
     let mut suggestions = Vec::new();
-    for row in rows
-        .iter()
-        .filter(|r| cfg.include_adult_categories(site) || !cms::adult_item(r))
-    {
+    for row in rows.iter().filter(|r| cfg.permits_item(site, r)) {
         for text in row["title"]
             .as_str()
             .unwrap_or_default()

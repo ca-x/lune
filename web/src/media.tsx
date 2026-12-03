@@ -5,6 +5,7 @@ import { safeMedia } from "./api";
 import { useText } from "./preferences";
 import { Problem } from "./ui";
 import { bindHlsAudio } from "./player-tools/audio";
+import { ChildPlaybackStatus, useChildPlayback } from "./player-tools/childPlayback";
 import { readLocalVideo, type LocalVideo } from "./player-tools/localVideo";
 
 type Props = {
@@ -14,6 +15,7 @@ type Props = {
   preferMse?: boolean;
   poster?: string;
   title: string;
+  childUsername?: string;
   resume?: number;
   seek?: number;
   onSeekApplied?: () => void;
@@ -31,6 +33,7 @@ export type MediaPlayerProps = {
   title: string;
   cover: string;
   preload: "none" | "auto" | "metadata";
+  childStatus?: ReactNode;
 };
 export default function Media({
   url,
@@ -39,6 +42,7 @@ export default function Media({
   preferMse = false,
   poster,
   title,
+  childUsername,
   resume = 0,
   seek,
   onSeekApplied,
@@ -65,6 +69,7 @@ export default function Media({
     [attempt, retry] = useState(0),
     [forceRelay, useRelay] = useState("");
   const [local, setLocal] = useState<{ key: string; video?: LocalVideo }>();
+  const childTime = useChildPlayback(element, childUsername);
   const pendingLocal = !!localKey && local?.key !== localKey;
   const localFile = local?.key === localKey && local?.video ? local.video : undefined;
   const usingLocal = !!localFile && forceRelay !== localFile.url;
@@ -368,10 +373,18 @@ export default function Media({
     if (element) element.playbackRate = speed;
   }, [element, speed, url]);
   const preload = live ? "none" : startup ? "auto" : "metadata";
+  const childStatus = childUsername ? <ChildPlaybackStatus {...childTime} /> : undefined;
   return (
-    <div className="media-block" data-local-video={usingLocal || undefined}>
-      {renderPlayer ? renderPlayer({ onVideo: setElement, title, cover, preload }) : (
-        <video ref={setElement} aria-label={title} controls playsInline preload={preload} poster={cover || undefined} />
+    <div className="media-block" data-local-video={usingLocal || undefined} data-child-playback={!!childUsername || undefined}>
+      {renderPlayer ? renderPlayer({ onVideo: setElement, title, cover, preload, childStatus }) : (
+        <>
+          <video ref={setElement} aria-label={title} controls playsInline preload={preload} poster={cover || undefined}
+            controlsList={childUsername ? "nodownload noremoteplayback" : undefined}
+            disablePictureInPicture={childUsername ? true : undefined}
+            disableRemotePlayback={childUsername ? true : undefined}
+            onContextMenu={childUsername ? (event) => event.preventDefault() : undefined} />
+          {childStatus}
+        </>
       )}
       {failed && (
         <Problem retry={() => retry((n) => n + 1)}>

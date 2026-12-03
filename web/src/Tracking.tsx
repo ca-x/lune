@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { useLang, useText } from "./preferences";
 import { Problem, Waiting } from "./ui";
+import { ListSkeleton } from "./ListSkeleton";
 
 type Followed = {
   title: string;
@@ -108,18 +109,11 @@ function ActionFeedback({ action }: { action: ReturnType<typeof useAction> }) {
     </Problem>
   );
 }
-function Loading({ paused }: { paused: boolean }) {
+function Loading({ paused, count }: { paused: boolean; count?: number }) {
   const t = useText();
-  return (
-    <Waiting>
-      {paused
-        ? t(
-            "当前离线，联网后将继续加载。",
-            "Offline. Loading will resume when you reconnect.",
-          )
-        : undefined}
-    </Waiting>
-  );
+  return paused ? (
+    <Waiting>{t("当前离线，联网后将继续加载。", "Offline. Loading will resume when you reconnect.")}</Waiting>
+  ) : <ListSkeleton count={count} />;
 }
 function Cover({ src }: { src?: string }) {
   const url = useProviderPoster(safeMedia(src));
@@ -163,7 +157,7 @@ export function ContinueWatching() {
   const allowed = useEnabledSourceKeys("playback");
   const t = useText(),
     records = useApi<Collection>("/api/playrecords");
-  if (records.isPending) return <Loading paused={records.isPaused} />;
+  if (records.isPending) return <Loading paused={records.isPaused} count={1} />;
   if (!records.data)
     return (
       <Problem retry={records.refetch}>

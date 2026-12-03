@@ -43,6 +43,7 @@ function related(key: QueryKey, id: string, user: string) {
   if (id === "remote-backup") return group === "/api/admin/remote-backups" && second === user;
   if (id === "qbittorrent") return second === user && (group === "download-providers" || group === "download-instances");
   if (id === "openlist") return second === user && ["download-providers", "file-library", "openlist-settings"].includes(group);
+  if (id === "dropbox" || id === "pan123") return group === "file-library" && second === user && third === id;
   if (id === "server-video-download") return second === user && group === "server-video-downloads";
   if (id === "resource-search") return second === user && (group === "resource-search" || (group === "download-providers" && third === "resource-search"));
   if (id === "magnet-player") return second === user && group === "magnet-player";
@@ -109,7 +110,7 @@ function applyChange(user: string, change: Change, local: boolean) {
     related(q.queryKey, change.id, user);
   if (change.id === "ai-recommend")
     void client.resetQueries({ queryKey: ["/api/discovery/providers", user] });
-  if (["nas-library", "douban-catalog", "remote-backup", "qbittorrent", "resource-search", "magnet-player"].includes(change.id)) {
+  if (["nas-library", "douban-catalog", "remote-backup", "qbittorrent", "resource-search", "magnet-player", "dropbox", "pan123"].includes(change.id)) {
     void client.cancelQueries({ predicate }, { revert: false });
     client.removeQueries({ predicate });
     if (change.id === "douban-catalog") void client.resetQueries({queryKey: ["/api/discovery/providers"]});
@@ -128,14 +129,20 @@ function applyChange(user: string, change: Change, local: boolean) {
   void client.invalidateQueries({ queryKey });
 }
 
-function useCatalog(user: string) {
+function useCatalog(user: string, child: boolean) {
   const list = useQuery({
-    queryKey: listKey(user),
-    queryFn: ({ signal }) => fetchForUser<Catalog>(user, { signal }),
+    queryKey: child ? ["/api/sources", user, "child"] : listKey(user),
+    queryFn: async ({ signal }): Promise<Catalog> => {
+      if (!child) return fetchForUser<Catalog>(user, { signal });
+      // The child player needs CMS permissions, which the basic sources API already scopes.
+      const sources = await api<Source[]>("/api/sources", { signal, cache: "no-store" });
+      return { plugins: sources.map(({ key, name }) => ({ id: `cms:${key}`, name, kind: "playback", enabled: true })) };
+    },
     refetchOnWindowFocus: true,
     networkMode: "always",
   });
   useEffect(() => {
+    if (child) return;
     function receive(data: unknown) {
       if (
         !data ||
@@ -165,7 +172,7 @@ function useCatalog(user: string) {
       channel?.removeEventListener("message", broadcast);
       window.removeEventListener("storage", storage);
     };
-  }, [user]);
+  }, [user, child]);
   const catalog = list.isSuccess ? list.data.plugins : undefined;
   const permissions = useMemo(() => {
     if (!catalog) return;
@@ -198,12 +205,14 @@ function useCatalog(user: string) {
 const Context = createContext<ReturnType<typeof useCatalog> | null>(null);
 export function PluginSettings({
   username,
+  child = false,
   children,
 }: {
   username: string;
+  child?: boolean;
   children: ReactNode;
 }) {
-  const value = useCatalog(username);
+  const value = useCatalog(username, child);
   return createElement(Context.Provider, { value }, children);
 }
 export function usePlugins() {

@@ -3,9 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 import { Folder, HardDrive, Plus } from "lucide-react";
 import { api, client } from "../api";
 import IdentityDialog from "../IdentityDialog";
+import { ListSkeleton } from "../ListSkeleton";
 import { usePlugins } from "../plugins";
 import { useLang, useText } from "../preferences";
-import { Empty, Problem, Waiting } from "../ui";
+import { Empty, Problem } from "../ui";
 import {
   sourcePath,
   sourcesPath,
@@ -491,7 +492,9 @@ export default function Connections() {
   function saved() {
     setRemove(undefined);
     setEditor(undefined);
-    void client.resetQueries({ queryKey: ["nas-library", user] });
+    const queryKey = ["nas-library", user];
+    client.removeQueries({ queryKey, type: "inactive" });
+    void client.invalidateQueries({ queryKey });
   }
   return (
     <section className="nas-section">
@@ -503,7 +506,7 @@ export default function Connections() {
         </button>
       </div>
       {list.isPending ? (
-        <Waiting />
+        <ListSkeleton variant="cards" label={t("正在加载存储连接…", "Loading storage connections…")} />
       ) : list.isError ? (
         <Problem retry={list.refetch}>{explain(list.error)}</Problem>
       ) : !list.data.sources.length ? (

@@ -25,8 +25,12 @@ pub(super) fn default_enabled(id: &str) -> bool {
         "nas-library"
             | "magnet-player"
             | "bing-wallpaper"
+            | crate::resource_search::PLUGIN_ID
+            | crate::account::parental::PLUGIN_ID
             | crate::openlist::ID
             | crate::openlist::XIAOYA
+            | crate::cloud_drives::DROPBOX
+            | crate::cloud_drives::PAN123
             | crate::player_tools::ARCHIVE_PLUGIN
             | crate::rooms::PLUGIN_ID
             | crate::discovery::AI_PLUGIN_ID
@@ -49,9 +53,12 @@ pub(crate) fn key(id: &str) -> String {
 }
 
 pub(crate) fn valid_backup_entry(kind: &str, stored_key: &str, value: &Value) -> bool {
-    value
-        .as_str()
-        .is_some_and(|id| !id.is_empty() && kind == preference_kind(id) && key(id) == stored_key)
+    value.as_str().is_some_and(|id| {
+        !id.is_empty()
+            && (kind == preference_kind(id)
+                || (kind == KIND && id == crate::resource_search::PLUGIN_ID))
+            && key(id) == stored_key
+    })
 }
 
 fn stored_id(row: entry::Model) -> Result<String, DbErr> {
@@ -72,7 +79,14 @@ pub(super) async fn exceptions(
         .all(db)
         .await?
         .into_iter()
-        .map(stored_id)
+        .filter_map(|row| {
+            let opt_in = row.kind == OPT_IN;
+            match stored_id(row) {
+                Ok(id) if opt_in != default_enabled(&id) => Some(Ok(id)),
+                Ok(_) => None, // An old resource-search opt-out already matches the new default.
+                Err(error) => Some(Err(error)),
+            }
+        })
         .collect()
 }
 
@@ -95,8 +109,9 @@ pub(crate) async fn enabled(
         .all(db)
         .await?;
     let default_on = default_enabled(id);
-    let has_exception = !entries.is_empty();
+    let mut has_exception = false;
     for row in entries {
+        has_exception |= row.kind == preference_kind(id);
         if stored_id(row)? != id {
             return Err(DbErr::Custom("invalid stored plugin preference".into()));
         }
@@ -115,6 +130,12 @@ pub(super) async fn set_enabled(
         return Err(Error::bad("插件标识不能为空"));
     }
     let tx = db.begin().await?;
+    if tx.get_database_backend() == sea_orm::DbBackend::Sqlite
+        && id == crate::account::parental::PLUGIN_ID
+    {
+        tx.execute_unprepared("UPDATE viewers SET created=created WHERE 0")
+            .await?;
+    }
     // PostgreSQL coordinates this with account deletion and bans. SQLite serializes writes
     // on the application's one connection. Return success only after the commit.
     let banned: Option<bool> = viewer::Entity::find_by_id(user)
@@ -143,6 +164,9 @@ pub(super) async fn set_enabled(
     remove.exec(&tx).await?;
     if enabled != default_on {
         storage::put(&tx, user, kind, &key, Value::String(id.to_owned())).await?;
+    }
+    if id == crate::account::parental::PLUGIN_ID && !enabled {
+        crate::account::parental::revoke_all(&tx).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -179,6 +203,34 @@ mod tests {
         .await
         .unwrap();
         headers
+    }
+
+    #[tokio::test]
+    async fn search_defaults_off_even_with_a_legacy_opt_out() {
+        let db = storage::connect("sqlite::memory:").await.unwrap();
+        let legacy = user_with_session(&db, "legacy").await;
+        user_with_session(&db, "new").await;
+        let id = crate::resource_search::PLUGIN_ID;
+        let stored_key = key(id);
+        let value = Value::String(id.into());
+        assert!(valid_backup_entry(KIND, &stored_key, &value));
+        storage::put(&db, "legacy", KIND, &stored_key, value)
+            .await
+            .unwrap();
+        assert!(exceptions(&db, "legacy").await.unwrap().is_empty());
+        assert!(!enabled(&db, "legacy", id).await.unwrap());
+        assert!(!enabled(&db, "new", id).await.unwrap());
+
+        set_enabled(&db, "legacy", id, true, &legacy).await.unwrap();
+        assert!(enabled(&db, "legacy", id).await.unwrap());
+        assert!(exceptions(&db, "legacy").await.unwrap().contains(id));
+        assert!(
+            storage::item(&db, "legacy", KIND, &stored_key)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!enabled(&db, "new", id).await.unwrap());
     }
 
     #[tokio::test]
