@@ -37,14 +37,15 @@ import { useText } from "./preferences";
 import Media from "./media";
 import PlayerTools from "./PlayerTools";
 import { signedRelayUrl, useMirrorSupport } from "./smartSources";
-import { useEpisodeMirror } from "./player-tools/parallel";
+import { useEpisodeMirror, useStreamStrategy } from "./player-tools/parallel";
+import type { BufferStatus } from "./player-tools/streamPolicy";
 import { storeValue } from "./player-tools/playback";
 import PlayerStage from "./player-tools/PlayerStage";
 import { localVideoKey } from "./player-tools/localVideo";
 import AggregatePlayer, {
   type PlaybackSelection,
 } from "./AggregatePlayer";
-import type { PlaybackPosition } from "./sourceEpisodes";
+import { episodeIdentity, type PlaybackPosition } from "./sourceEpisodes";
 import { SwitchSource } from "./SourceChoice";
 import { EpisodePicker, episodeName } from "./player-tools/EpisodePicker";
 
@@ -179,8 +180,12 @@ function Watch({
     !child && canonical && signedRelayUrl(film.verified_mirror_urls?.[episode - 1]);
   const episodeUrl = child ? canonical : episodes[episode - 1];
   const mirrorSupport = useMirrorSupport();
+  const strategy = useStreamStrategy(user);
+  const systemSaving = mirrorSupport === "low-data";
+  const effectiveStrategy = systemSaving ? "saving" : strategy;
+  const [bufferStatus, setBufferStatus] = useState<BufferStatus>();
   const mirrorChoice = useEpisodeMirror(user, film.source, film.id, episode);
-  const mirror = mirrorUrl && mirrorUrl !== canonical && mirrorSupport !== "low-data"
+  const mirror = mirrorUrl && mirrorUrl !== canonical && effectiveStrategy !== "saving"
     ? { url: mirrorUrl, playbackAvailable: mirrorSupport === "available", ...mirrorChoice }
     : undefined;
   const [autoplayEpisode, setAutoplayEpisode] = useState(
@@ -356,6 +361,9 @@ function Watch({
                   episode={episode}
                   url={film.playback_urls?.[episode - 1] || episodes[episode - 1]}
                   speed={speed}
+                  strategy={strategy}
+                  systemSaving={systemSaving}
+                  bufferStatus={bufferStatus}
                   changeSpeed={(value) => {
                     storeValue("lune.speed", String(value));
                     setSpeed(value);
@@ -394,6 +402,11 @@ function Watch({
               resumeFrom={continuing ? target.position : undefined}
               resume={record?.index === episode ? record.play_time : 0}
               speed={child ? 1 : speed}
+              strategy={child ? undefined : effectiveStrategy}
+              streamId={child ? undefined : { account: user, source: film.source, id: film.id, episode }}
+              episodeLabel={child ? undefined : episodeIdentity(film, episode)}
+              verifiedStream={!!(mirror?.playbackAvailable && mirror.enabled)}
+              onBufferStatus={child ? undefined : setBufferStatus}
               onProgress={savePosition}
             />
           ) : (

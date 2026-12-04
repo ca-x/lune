@@ -2,6 +2,7 @@ import {
   lazy,
   Suspense,
   useEffect,
+  useId,
   useRef,
   useState,
   type FormEvent,
@@ -254,6 +255,15 @@ function SiteSettings({
     current = readDraft(draft),
     site = current?.SiteConfig as Config | undefined;
   const netdisk = current?.NetDiskConfig as Config | undefined;
+  const danmu = current?.DanmuApiConfig as Config | undefined;
+  const concurrencyId = useId();
+  const concurrencyProfiles = [
+    { id: "low", label: t("省资源", "Low resource") },
+    { id: "balanced", label: t("均衡", "Balanced") },
+    { id: "high", label: t("高并发", "Higher concurrency") },
+  ] as const;
+  const selectedProfile = concurrencyProfiles.findIndex(({ id }) => site?.VerifiedHlsConcurrency === id);
+  const concurrency = selectedProfile === -1 ? 1 : selectedProfile;
   const lang = useLang(),
     [typingIn, setTypingIn] = useState<Lang | null>(null);
   const name = typeof site?.SiteName === "string" ? site.SiteName : "";
@@ -327,6 +337,32 @@ function SiteSettings({
               onChange={(e) => change("DisableYellowFilter", e.target.checked)} />
             {t("向有权限的账号显示普通片源中的成人分类", "Show adult categories from general sources to permitted accounts")}
           </label>
+        </fieldset>
+        <fieldset disabled={!current}>
+          <legend>{t("视频播放", "Video playback")}</legend>
+          <label className="check-label">
+            <input type="checkbox" checked={danmu?.enabled === true} onChange={(event) => {
+              if (current) edit({ ...current, DanmuApiConfig: { ...danmu, enabled: event.target.checked } });
+            }} />
+            {t("启用弹幕", "Enable danmu")}
+          </label>
+          <small>{t("启用后，普通账号可在播放器查找弹幕，并自行决定是否显示。",
+            "Viewers can find comments in the player and choose whether to show them.")}</small>
+          <div className="site-playback-concurrency">
+            <label htmlFor={concurrencyId}>{t("已验证分段的回源并发", "Verified segment fetch concurrency")}</label>
+            <input id={concurrencyId} type="range" min={0} max={2} step={1} value={concurrency}
+              aria-valuetext={concurrencyProfiles[concurrency].label} aria-describedby={`${concurrencyId}-help`}
+              onChange={(event) => change("VerifiedHlsConcurrency", concurrencyProfiles[event.target.valueAsNumber].id)} />
+            <div className="site-playback-concurrency-labels" aria-hidden="true">
+              {concurrencyProfiles.map(({ id, label }, index) => (
+                <span key={id} data-current={index === concurrency || undefined}>{label}</span>
+              ))}
+            </div>
+            <small id={`${concurrencyId}-help`}>{t(
+              "默认均衡。实际并发随正在播放的分片而变，大分片会受内存预算约束。",
+              "Balanced by default. Actual concurrency follows playback demand and the memory budget for large segments.",
+            )}</small>
+          </div>
         </fieldset>
         <fieldset disabled={!current}>
           <legend>{t("网盘搜索", "Cloud drive search")}</legend>
@@ -1019,7 +1055,7 @@ export default function Admin() {
           (q.queryKey[0] === "integrations" && (q.queryKey[1] === "/api/tvbox/status" ||
             (typeof q.queryKey[1] === "string" && q.queryKey[1].startsWith("/api/emby/")))) ||
           (typeof q.queryKey[0] === "string" &&
-          /^\/api\/(admin\/playback-sources|server-config|sources|source-browser|live|detail|discovery\/providers|netdisk)/.test(
+          /^\/api\/(admin\/playback-sources|server-config|sources|source-browser|live|detail|discovery\/providers|netdisk|player-tools\/capabilities)/.test(
             q.queryKey[0],
           )),
       });

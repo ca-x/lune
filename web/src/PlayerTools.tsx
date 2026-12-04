@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MessageSquareText, Settings2, X } from "lucide-react";
-import { useApi } from "./api";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "./api";
 import { useText } from "./preferences";
 import { usePluginEnabled } from "./plugins";
 import type { ArtControls } from "./player-tools/ArtMedia";
@@ -10,6 +11,7 @@ import { SkipPanel } from "./player-tools/SkipPanel";
 import { OfflinePanel } from "./player-tools/OfflinePanel";
 import { PlaybackPanel } from "./player-tools/PlaybackPanel";
 import { savedValue, storeValue } from "./player-tools/playback";
+import type { BufferStatus, StreamStrategy } from "./player-tools/streamPolicy";
 import "./player-tools/tools.css";
 
 export type PlayerToolsProps = {
@@ -34,19 +36,30 @@ type Props = PlayerToolsProps & {
   controls: ArtControls;
   togglePlayback: (video: HTMLVideoElement) => void;
   speed: number;
+  strategy: StreamStrategy;
+  systemSaving: boolean;
+  bufferStatus?: BufferStatus;
   changeSpeed: (value: number) => void;
 };
 
-export default function PlayerTools({ account, controls, speed, changeSpeed, togglePlayback, ...props }: Props) {
+export default function PlayerTools({ account, controls, speed, changeSpeed, togglePlayback,
+  strategy, systemSaving, bufferStatus, ...props }: Props) {
   const t = useText();
   const id = useId();
   const [open, setOpen] = useState<SettingsPage>();
   const [pinned, setPinned] = useState(() => savedValue("lune.autoHidePlayerTools") === "false");
-  const capabilities = useApi<{ danmu: boolean; download: boolean }>("/api/player-tools/capabilities");
+  const capabilitiesPath = "/api/player-tools/capabilities";
+  const capabilities = useQuery({
+    queryKey: [capabilitiesPath],
+    queryFn: ({ signal }) => api<{ danmu: boolean; download: boolean }>(capabilitiesPath, { signal }),
+    refetchOnWindowFocus: "always",
+    refetchOnMount: "always",
+  });
   const serverDownload = usePluginEnabled("server-video-download") === true;
   const lastTrigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const panelOpen = open !== undefined;
+  const danmuEnabled = capabilities.data?.danmu === true;
+  const panelOpen = open !== undefined && (open !== "danmu" || danmuEnabled);
   const close = useCallback(() => {
     setOpen(undefined);
     lastTrigger.current?.focus();
@@ -87,7 +100,9 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
     { id: "skip", label: t("片头片尾", "Intro & outro") },
     ...(capabilities.data?.download ? [{ id: "offline" as const, label: t("视频下载", "Video downloads") }] : []),
   ];
-  const danmuEnabled = capabilities.data?.danmu === true;
+  useEffect(() => {
+    if (open === "danmu" && !danmuEnabled) setOpen(undefined);
+  }, [danmuEnabled, open]);
   return (
     <>
         {danmuEnabled && (
@@ -139,7 +154,8 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
               </label>
             </div>
           )}
-          <PlaybackPanel {...props} t={t} open={open === "playback"} togglePlayback={togglePlayback} />
+          <PlaybackPanel {...props} account={account} strategy={strategy} systemSaving={systemSaving}
+            bufferStatus={bufferStatus} t={t} open={open === "playback"} togglePlayback={togglePlayback} />
           <SkipPanel {...props} t={t} open={open === "skip"} />
           {danmuEnabled && <DanmuPanel key={account} {...props} account={account} t={t} art={controls.art} open={open === "danmu"} />}
           {capabilities.data?.download && <OfflinePanel key={JSON.stringify([props.url, props.mirror?.url])}

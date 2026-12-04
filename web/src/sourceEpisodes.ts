@@ -9,6 +9,14 @@ function episodeId(label = "") {
   if (number) return `e${Number(number[1])}`;
   return clean;
 }
+export function episodeIdentity(film: { episodes?: string[]; episodes_titles?: string[] }, index: number) {
+  const count = film.episodes?.length ?? 0;
+  if (!count || index < 1 || index > count) return;
+  if (count === 1) return "single";
+  const id = episodeId(film.episodes_titles?.[index - 1]);
+  if (id && film.episodes_titles?.slice(0, count).filter((label) => episodeId(label) === id).length === 1)
+    return `label:${id}`;
+}
 export function matchingEpisode(
   current: { episodes?: string[]; episodes_titles?: string[] },
   index: number,

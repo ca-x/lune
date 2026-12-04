@@ -101,6 +101,104 @@
   margin-top: 0.2rem;
   color: var(--muted);
 }
+.source-alternatives-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  margin-block-start: 0.65rem;
+}
+.picker-body .source-alternatives-head h3 {
+  margin: 0;
+}
+.source-measure-button {
+  min-block-size: 44px;
+}
+.source-measure-note {
+  margin: 0.25rem 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.source-measurements {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin: 0.3rem 0 0.55rem;
+}
+.source-played-sample {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.6rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.source-played-sample dd {
+  margin: 0;
+}
+.source-metric {
+  --source-meter-color: var(--muted);
+  --source-meter-pace: 640ms;
+  position: relative;
+  overflow: hidden;
+  padding: 0.4rem 0.55rem 0.55rem;
+  border-radius: 0.45rem;
+  border: 1px solid var(--line);
+  border-block-end-color: color-mix(in srgb, var(--source-meter-color) 54%, var(--line));
+}
+.source-metric[data-tone="fast"] {
+  --source-meter-color: light-dark(#11714a, #80dcb2);
+  --source-meter-pace: 260ms;
+}
+.source-metric[data-tone="fair"] {
+  --source-meter-color: light-dark(#8a5808, #f3ca76);
+  --source-meter-pace: 440ms;
+}
+.source-metric[data-tone="slow"] {
+  --source-meter-color: light-dark(#9b3840, #ffabb0);
+  --source-meter-pace: 780ms;
+}
+.source-metric dt,
+.source-metric dd span {
+  color: var(--muted);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.source-metric dd {
+  margin: 0.12rem 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.4rem;
+  color: var(--source-meter-color);
+  font-size: 0.85rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.source-metric[data-probing]::after,
+.source-metric[data-tone]::after {
+  position: absolute;
+  content: "";
+  inset: auto 0 0;
+  block-size: 2px;
+  background: linear-gradient(90deg, transparent, var(--source-meter-color), transparent);
+  animation: source-meter-read var(--source-meter-pace) linear both;
+}
+.source-metric[data-probing]::after {
+  animation-iteration-count: infinite;
+}
+@keyframes source-meter-read {
+  from { transform: translateX(-100%); opacity: 0.35; }
+  55% { opacity: 1; }
+  to { transform: translateX(100%); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .source-metric[data-tone]::after,
+  .source-metric[data-probing]::after {
+    animation: none;
+  }
+}
 .picker-note {
   padding: 12px 0 2px;
 }

@@ -145,6 +145,14 @@
 .pt-body select {
   max-width: 100%;
 }
+.pt-stream-strategy {
+  display: grid;
+  gap: 0.35rem;
+  inline-size: 100%;
+}
+.pt-stream-strategy select {
+  min-block-size: 44px;
+}
 .player-tools .pt-primary {
   border-color: var(--accent);
   color: var(--accent);

@@ -14,7 +14,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ListVideo,
-  PanelRightClose,
   PanelRightOpen,
   Play,
   Radio,
@@ -541,38 +540,18 @@ export default function Live() {
                   {t("收藏频道", "Favorite channel")}
                 </button>
               </header>
-              <div className="live-player-frame">
-                <PlayerStage title={t("直播播放", "Live playback")}>
-                  <Media
-                    key={`${source.key}/${current.favoriteKey}`}
-                    url={current.url}
-                    relay={current.playback_url}
-                    live
-                    title={current.name}
-                    autoplay={continueOn.current === current.favoriteKey}
-                    onElement={setMedia}
-                    onStarted={() => resume.remember({ source: source.key, channel: current.favoriteKey })}
-                  />
-                </PlayerStage>
-                {desktop && (
-                  <button
-                    ref={panelToggle}
-                    className="live-panel-edge"
-                    type="button"
-                    aria-label={presentation === "docked" ? collapseLabel : expandLabel}
-                    title={presentation === "docked" ? collapseLabel : expandLabel}
-                    aria-controls="live-channel-directory"
-                    aria-haspopup={presentation === "docked" ? undefined : "dialog"}
-                    aria-expanded={presentation !== "collapsed"}
-                    onClick={(event) => {
-                      if (presentation === "docked") setPanel("collapsed");
-                      else openFloating(event.currentTarget);
-                    }}
-                  >
-                    {presentation === "docked" ? <PanelRightClose size={17} aria-hidden /> : <PanelRightOpen size={17} aria-hidden />}
-                  </button>
-                )}
-              </div>
+              <PlayerStage title={t("直播播放", "Live playback")}>
+                <Media
+                  key={`${source.key}/${current.favoriteKey}`}
+                  url={current.url}
+                  relay={current.playback_url}
+                  live
+                  title={current.name}
+                  autoplay={continueOn.current === current.favoriteKey}
+                  onElement={setMedia}
+                  onStarted={() => resume.remember({ source: source.key, channel: current.favoriteKey })}
+                />
+              </PlayerStage>
               <nav
                 className="channel-controls"
                 aria-label={t("切换频道", "Channel controls")}
@@ -617,6 +596,22 @@ export default function Live() {
                 guideId={current.tvgId || current.name}
               />
             </section>
+          )}
+          {current && desktop && (
+            <div className="live-channel-divider">
+              <button
+                ref={panelToggle}
+                className="live-panel-edge"
+                type="button"
+                aria-label={presentation === "docked" ? collapseLabel : expandLabel}
+                title={presentation === "docked" ? collapseLabel : expandLabel}
+                aria-controls="live-channel-directory"
+                aria-expanded={presentation === "docked"}
+                onClick={() => setPanel(presentation === "docked" ? "collapsed" : "docked")}
+              >
+                {presentation === "docked" ? <ChevronRight size={18} aria-hidden /> : <ChevronLeft size={18} aria-hidden />}
+              </button>
+            </div>
           )}
           {presentation === "docked" && channelDirectory}
           {presentation === "floating" && (

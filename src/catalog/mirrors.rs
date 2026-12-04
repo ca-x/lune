@@ -1,17 +1,19 @@
 //! Whole-segment verification for operator-pinned VOD replicas. No client-supplied destinations.
-use super::{Failure, Result, UPSTREAM, relay::Relay};
+use super::{Failure, Result, Source, UPSTREAM, relay};
 use axum::{
     body::{Body, Bytes},
     http::{HeaderMap, StatusCode, header},
     response::Response,
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use moka::future::Cache;
+use relay::Relay;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::OwnedSemaphorePermit;
@@ -22,11 +24,94 @@ const MIN_STRIPE: usize = 128 * 1024;
 const MAX_LANES: usize = 8;
 const HEDGE: Duration = Duration::from_millis(250);
 const DEADLINE: Duration = Duration::from_secs(8);
-pub(super) const SLOTS: usize = 4;
+const TIMED_OUT: Failure = Failure(
+    StatusCode::GATEWAY_TIMEOUT,
+    "Verified segment deadline exceeded",
+);
+const FILL_BUDGET: usize = 32 * 1024 * 1024;
+pub(super) const READER_SLOTS: usize = 16;
 const BUSY: Failure = Failure(
     StatusCode::SERVICE_UNAVAILABLE,
     "Verified segment capacity exhausted",
 );
+
+#[derive(Clone, Copy)]
+pub(super) enum FillProfile {
+    Low,
+    Balanced,
+    High,
+}
+
+impl FillProfile {
+    pub(super) fn load(site: &Value) -> Self {
+        match site["VerifiedHlsConcurrency"].as_str() {
+            Some("low") => Self::Low,
+            Some("high") => Self::High,
+            _ => Self::Balanced,
+        }
+    }
+
+    fn ceiling(self) -> usize {
+        match self {
+            Self::Low => 2,
+            Self::Balanced => 4,
+            Self::High => 8,
+        }
+    }
+}
+
+#[derive(Hash, PartialEq, Eq, Clone)]
+pub(super) struct SegmentKey {
+    source: String,
+    revision: String,
+    playlist: String,
+    target: Url,
+    digest: [u8; 32],
+    length: usize,
+}
+
+pub(super) type SegmentCache = Cache<SegmentKey, Bytes>;
+
+pub(super) fn segment_cache() -> SegmentCache {
+    Cache::builder()
+        .max_capacity(32 * 1024 * 1024)
+        .weigher(|_: &SegmentKey, bytes: &Bytes| bytes.len() as u32)
+        .time_to_live(Duration::from_secs(120))
+        .build()
+}
+
+#[derive(Default)]
+pub(super) struct FillCapacity(Mutex<(usize, usize)>);
+
+struct FillPermit<'a> {
+    capacity: &'a FillCapacity,
+    reserved: usize,
+}
+
+impl FillCapacity {
+    fn acquire(&self, profile: FillProfile, length: usize) -> Result<FillPermit<'_>> {
+        // A fill can hold both the assembled segment and one segment's worth of lane buffers.
+        let reserved = 2 * length;
+        let mut active = self.0.lock().expect("fill capacity lock");
+        if active.0 >= profile.ceiling() || active.1 + reserved > FILL_BUDGET {
+            return Err(BUSY);
+        }
+        active.0 += 1;
+        active.1 += reserved;
+        Ok(FillPermit {
+            capacity: self,
+            reserved,
+        })
+    }
+}
+
+impl Drop for FillPermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self.capacity.0.lock().expect("fill capacity lock");
+        active.0 -= 1;
+        active.1 -= self.reserved;
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum Scope {
@@ -155,10 +240,25 @@ impl Policy {
             sha256: segment.hex.clone(),
         })
     }
+    fn segment(&self, playlist: &str, target: &Url, digest: &str) -> Option<&Segment> {
+        self.segments
+            .get(target.as_str())
+            .filter(|_| self.configured(playlist))
+            .filter(|plan| plan.hex == digest)
+    }
+    pub(super) fn segment_length(
+        &self,
+        playlist: &str,
+        target: &Url,
+        digest: &str,
+    ) -> Option<usize> {
+        self.segment(playlist, target, digest)
+            .map(|plan| plan.bytes)
+    }
 }
 
 struct VerifiedBody {
-    bytes: Vec<u8>,
+    bytes: Bytes,
     _slot: OwnedSemaphorePermit,
 }
 impl AsRef<[u8]> for VerifiedBody {
@@ -190,6 +290,19 @@ async fn read(relay: &Relay, lane: Lane<'_>, total: usize, span: Option<Span>) -
         .get_all(header::CONTENT_ENCODING)
         .iter()
         .any(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"))
+    {
+        return Err(UPSTREAM);
+    }
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap_or_default()
+        .trim();
+    if ["text/html", "application/xhtml+xml", "application/json"]
+        .iter()
+        .any(|value| content_type.eq_ignore_ascii_case(value))
     {
         return Err(UPSTREAM);
     }
@@ -347,43 +460,52 @@ fn conservative(headers: &HeaderMap) -> bool {
 
 pub(super) async fn serve(
     relay: &Relay,
-    policy: Option<&Policy>,
+    source: &Source,
     scope: (&str, &str),
     configured: &Url,
     target: &Url,
-    ua: &str,
     headers: &HeaderMap,
+    fill_profile: FillProfile,
 ) -> Result<Response> {
     let (playlist, sha256) = scope;
-    let plan = policy
-        .filter(|p| p.configured(playlist))
-        .and_then(|p| p.segments.get(target.as_str()))
-        .filter(|plan| plan.hex == sha256)
+    let plan = source
+        .mirrors
+        .as_deref()
+        .and_then(|policy| policy.segment(playlist, target, sha256))
         .ok_or(Failure(
             StatusCode::GONE,
             "Verified segment configuration changed",
         ))?;
-    let slot = relay
-        .segment_slots
+    let reader = relay
+        .segment_readers
         .clone()
         .try_acquire_owned()
         .map_err(|_| BUSY)?;
     let primary = Lane {
         allowed: configured,
         address: target,
-        ua,
+        ua: &source.ua,
     };
-    let bytes = tokio::time::timeout(
-        DEADLINE,
-        plan.transfer(relay, primary, conservative(headers)),
-    )
-    .await
-    .map_err(|_| {
-        Failure(
-            StatusCode::GATEWAY_TIMEOUT,
-            "Verified segment deadline exceeded",
-        )
-    })??;
+    let key = SegmentKey {
+        source: source.key.clone(),
+        revision: relay::fingerprint(source),
+        playlist: playlist.to_owned(),
+        target: target.clone(),
+        digest: plan.digest,
+        length: plan.bytes,
+    };
+    let fetch = async {
+        // Only the initializer uses a fill slot. Hits and coalesced waiters can still progress.
+        let _slot = relay.segment_fills.acquire(fill_profile, plan.bytes)?;
+        plan.transfer(relay, primary, conservative(headers))
+            .await
+            .map(Bytes::from)
+    };
+    // This also bounds the wait if the first reader disconnects and another takes over.
+    let bytes = tokio::time::timeout(DEADLINE, relay.verified_segments.try_get_with(key, fetch))
+        .await
+        .map_err(|_| TIMED_OUT)?
+        .map_err(|error| *error)?;
     let mime = if target.path().ends_with(".ts") {
         "video/mp2t"
     } else {
@@ -401,7 +523,7 @@ pub(super) async fn serve(
         )
         .body(Body::from(Bytes::from_owner(VerifiedBody {
             bytes,
-            _slot: slot,
+            _slot: reader,
         })))
         .map_err(|_| UPSTREAM)
 }
@@ -448,7 +570,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn response_bytes_own_the_writer_permit_until_the_last_reader_drops() {
+    async fn response_bytes_hold_only_the_reader_permit_until_dropped() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let calls = Arc::new(AtomicUsize::new(0));
@@ -465,22 +587,25 @@ mod tests {
         let target = Url::parse(&format!("{base}/s.ts")).unwrap();
         let hex = format!("{:x}", Sha256::digest(b"verified payload"));
         let config = json!({"enabled":true,"playlists":[root],"segments":{target.as_str():{"bytes":16,"sha256":hex,"mirrors":[]}}});
-        let policy = Policy::load(&config).unwrap();
+        let source = Source {
+            mirrors: Policy::load(&config),
+            ..Source::default()
+        };
         let relay = Relay::default();
         let headers = HeaderMap::new();
         let get = || {
             serve(
                 &relay,
-                Some(&policy),
+                &source,
                 (&root, &hex),
                 &target,
                 &target,
-                "",
                 &headers,
+                FillProfile::Balanced,
             )
         };
         let mut held = Vec::new();
-        for _ in 0..SLOTS {
+        for _ in 0..READER_SLOTS {
             held.push(
                 to_bytes(get().await.unwrap().into_body(), 1024)
                     .await
@@ -488,12 +613,13 @@ mod tests {
             );
         }
         assert_eq!(get().await.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(calls.load(Ordering::SeqCst), SLOTS);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(*relay.segment_fills.0.lock().unwrap(), (0, 0));
         let retained = held[0].clone();
         drop(held);
-        assert_eq!(relay.segment_slots.available_permits(), SLOTS - 1);
+        assert_eq!(relay.segment_readers.available_permits(), READER_SLOTS - 1);
         drop(retained);
-        assert_eq!(relay.segment_slots.available_permits(), SLOTS);
+        assert_eq!(relay.segment_readers.available_permits(), READER_SLOTS);
         assert_eq!(
             to_bytes(get().await.unwrap().into_body(), 1024)
                 .await
@@ -502,5 +628,24 @@ mod tests {
             b"verified payload"
         );
         upstream.abort();
+    }
+
+    #[test]
+    fn fill_limit_counts_cold_transfers_and_bounds_working_bytes() {
+        let capacity = FillCapacity::default();
+        let small = (0..8)
+            .map(|_| capacity.acquire(FillProfile::High, MAX_BYTES / 4).unwrap())
+            .collect::<Vec<_>>();
+        assert!(capacity.acquire(FillProfile::High, 1).is_err());
+        assert!(capacity.acquire(FillProfile::Low, 1).is_err());
+        drop(small);
+        let large = (0..4)
+            .map(|_| capacity.acquire(FillProfile::High, MAX_BYTES).unwrap())
+            .collect::<Vec<_>>();
+        assert!(capacity.acquire(FillProfile::High, 1).is_err());
+        drop(large);
+        let _small = capacity.acquire(FillProfile::Low, MAX_BYTES).unwrap();
+        let _second = capacity.acquire(FillProfile::Low, MAX_BYTES).unwrap();
+        assert!(capacity.acquire(FillProfile::Low, 1).is_err());
     }
 }

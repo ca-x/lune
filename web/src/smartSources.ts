@@ -1,21 +1,28 @@
 import { useSyncExternalStore } from "react";
 import { prepareCandidates } from "./player-tools/prepareCandidates";
+import { playbackRate, probeConcurrency, type StreamStrategy } from "./player-tools/streamPolicy";
+import { streamObservation } from "./player-tools/streamHistory";
 import { api, type Film } from "./api";
 import {
   candidateHints,
   candidateKey,
   type SourceCandidate,
 } from "./sourceCandidates";
+import { episodeIdentity, matchingEpisode } from "./sourceEpisodes";
 
 type Key = Pick<SourceCandidate, "source" | "id">;
 export type Measurement = {
   latencyMs?: number;
   bytesPerSecond?: number;
+  headersOnly?: boolean;
+  requiredBytesPerSecond?: number;
   height?: number;
+  lateFragments?: number;
+  observedFragments?: number;
   width?: number;
   failed?: boolean;
 };
-export type Probe = { film?: Film; sample: Measurement };
+export type Probe = { film?: Film; episode?: number; sample: Measurement };
 const root = "/api/plugins/smart-source/";
 const mediaBytes = 64 * 1024;
 export function signedRelayUrl(path?: string | null) {
@@ -76,6 +83,7 @@ async function prefix(
   limit: number,
   range: boolean,
   signal: AbortSignal,
+  onFirstByte?: (ms: number) => void,
 ) {
   const start = performance.now();
   const res = await fetch(url, {
@@ -83,30 +91,40 @@ async function prefix(
     cache: "no-store",
     headers: range ? { Range: `bytes=0-${limit - 1}` } : {},
   });
-  const latencyMs = Math.round(performance.now() - start);
   const reader = res.body?.getReader();
-  if (!res.ok || !reader) {
+  if (!res.ok || !reader || (range && /^(?:text\/html|application\/(?:json|xhtml\+xml))/i.test(res.headers.get("content-type") || ""))) {
     await reader?.cancel();
     throw Error("sample");
   }
   const buffer = new Uint8Array(limit);
   let length = 0;
+  let firstLength = 0;
+  let firstAt = 0, lastAt = 0;
+  let latencyMs = 0;
   try {
     while (length < limit) {
       const { done, value } = await reader.read();
       if (done) break;
       const take = Math.min(limit - length, value.length);
+      if (!take) continue;
+      lastAt = performance.now();
+      if (!length) {
+        firstAt = lastAt;
+        firstLength = take;
+        latencyMs = Math.max(1, Math.round(firstAt - start));
+        onFirstByte?.(latencyMs);
+      }
       buffer.set(value.subarray(0, take), length);
       length += take;
     }
     if (!length) throw Error("empty sample");
-    const elapsed = performance.now() - start;
+    const elapsed = lastAt - firstAt, bodyBytes = length - firstLength;
     return {
       bytes: buffer.subarray(0, length),
       latencyMs,
       bytesPerSecond:
-        elapsed > 0 && length >= 4096
-          ? Math.round((length * 1000) / elapsed)
+        elapsed >= 1 && bodyBytes >= 16 * 1024
+          ? Math.round((bodyBytes * 1000) / elapsed)
           : undefined,
     };
   } finally {
@@ -117,9 +135,11 @@ async function observe(
   film: Film,
   episode: number,
   mobile: boolean,
+  rate: number,
   signal: AbortSignal,
+  onLatency?: (sample: Measurement, measureBody: boolean) => void,
 ): Promise<Measurement> {
-  const index = Math.min(episode, film.episodes?.length || 1) - 1;
+  const index = episode - 1;
   const url = signedRelayUrl(film.playback_urls?.[index]);
   if (!url) return {};
   if (mobile) {
@@ -135,7 +155,10 @@ async function observe(
         cache: "no-store",
         signal,
       });
-      return res.ok ? { latencyMs: Math.round(performance.now() - start) } : {};
+      if (!res.ok) return {};
+      const sample = { latencyMs: Math.max(1, Math.round(performance.now() - start)), headersOnly: true };
+      onLatency?.(sample, false);
+      return sample;
     } catch {
       return {};
     }
@@ -148,15 +171,17 @@ async function observe(
       playlist.matchAll(/^#EXT-X-STREAM-INF:([^\r\n]*)\r?\n([^#\r\n]+)/gim),
       (m) => {
         const size = /RESOLUTION=(\d+)x(\d+)/i.exec(m[1]);
+        const bitrate = Number(/(?:^|,)BANDWIDTH=(\d+)/i.exec(m[1])?.[1]);
         return {
           url: signedRelayUrl(m[2].trim()),
+          bitrate,
           width: Number(size?.[1]) || undefined,
           height: Number(size?.[2]) || undefined,
         };
       },
     )
       .filter((v) => v.url)
-      .sort((a, b) => (b.width ?? 0) - (a.width ?? 0));
+      .sort((a, b) => (a.bitrate || Infinity) - (b.bitrate || Infinity));
     const variant = variants[0];
     const lines = variant?.url
       ? new TextDecoder().decode(
@@ -168,24 +193,33 @@ async function observe(
       .find((line) => line && !line.startsWith("#"));
     const media = signedRelayUrl(segment);
     const metadata = {
-      latencyMs: head.latencyMs,
       width: variant?.width,
       height: variant?.height,
     };
     if (!media || !/\.(ts|m4s|mp4)(?:$|\?)/i.test(media)) return metadata;
-    const sample = await prefix(media, 16 * 1024, true, signal);
+    const sample = await prefix(media, mediaBytes, true, signal, (latencyMs) => onLatency?.({ latencyMs }, true));
+    const bitrate = variant?.bitrate;
     return {
       ...metadata,
       latencyMs: sample.latencyMs,
       bytesPerSecond: sample.bytesPerSecond,
+      requiredBytesPerSecond: bitrate && Number.isSafeInteger(bitrate) ?
+        Math.ceil(bitrate * rate / 8) : undefined,
     };
   }
-  const sample = await prefix(url, mediaBytes, true, signal);
+  const sample = await prefix(url, mediaBytes, true, signal, (latencyMs) => onLatency?.({ latencyMs }, true));
   return {
     latencyMs: sample.latencyMs,
     bytesPerSecond: sample.bytesPerSecond,
     ...mp4Size(sample.bytes),
   };
+}
+function savedRate() {
+  try {
+    return Number(localStorage.getItem("lune.speed"));
+  } catch {
+    return 1;
+  }
 }
 function connection() {
   return (
@@ -217,7 +251,7 @@ export function probeMode(): "weight" | "mobile" | "desktop" {
   const appleTouch =
     /iP(?:ad|hone|od)/.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  if (net?.saveData || appleTouch) return "weight";
+  if (needsConservativeMedia() || appleTouch) return "weight";
   return /Android|Mobile/i.test(navigator.userAgent) ||
     ["slow-2g", "2g", "3g"].includes(net?.effectiveType || "")
     ? "mobile"
@@ -232,6 +266,8 @@ export function probeBudget() {
   return mode === "desktop" ? 8 : mode === "mobile" ? 2 : 0;
 }
 
+type ProbeProgress = (candidate: SourceCandidate, sample: Measurement, phase: "latency" | "body" | "done") => void;
+
 // One decision window per automatic choice. The host returns permitted identifiers in ranked order.
 export async function selectSmart(
   batch: SourceCandidate[],
@@ -239,11 +275,38 @@ export async function selectSmart(
   samples: Map<string, Probe>,
   budget: { remaining: number },
   signal: AbortSignal,
-  parallel: boolean,
+  options: {
+    account: string;
+    parallel: boolean;
+    strategy: StreamStrategy;
+    reference?: Film;
+    rate?: number;
+    report?: ProbeProgress;
+    rankOnly?: boolean;
+  },
 ) {
   const rows = batch.slice(0, 32);
   const byKey = new Map(rows.map((c) => [candidateKey(c), c]));
-  const mode = probeMode();
+  const mode = options.strategy === "saving" ? "weight" : probeMode();
+  const rate = playbackRate(options.rate ?? savedRate());
+  const referenceKey = options.reference && candidateKey(options.reference);
+  const label = options.reference && episodeIdentity(options.reference, episode);
+  const observation = (c: SourceCandidate) => {
+    const key = candidateKey(c);
+    const sampled = options.rankOnly ? undefined : samples.get(key)?.sample;
+    const watchedEpisode = !referenceKey || key === referenceKey ? episode : label;
+    const recent = watchedEpisode !== undefined && streamObservation({
+      account: options.account, source: c.source, id: c.id, episode: watchedEpisode,
+    }, rate);
+    if (recent) return {
+      ...recent.sample,
+      bytesPerSecond: Math.round(recent.estimate / 8),
+    };
+    if (sampled) {
+      const { headersOnly: _headersOnly, ...metrics } = sampled;
+      return metrics;
+    }
+  };
   async function rank() {
     const res = await request<{ order: Key[] }>(
       "rank",
@@ -251,7 +314,7 @@ export async function selectSmart(
         mode,
         candidates: rows.map((c) => ({
           ...ids(c),
-          ...samples.get(candidateKey(c))?.sample,
+          ...(mode === "weight" ? undefined : observation(c)),
         })),
       },
       signal,
@@ -260,11 +323,17 @@ export async function selectSmart(
   }
   const initial = await rank();
   const mobile = mode === "mobile";
+  const sources = new Set<string>();
   const group = initial
-    .filter((c) => !samples.has(candidateKey(c)))
+    .filter((c) => {
+      if (sources.has(c.source) || samples.has(candidateKey(c))) return false;
+      sources.add(c.source);
+      return true;
+    })
     .slice(0, mobile ? Math.min(2, budget.remaining) : budget.remaining);
-  if (mode === "weight" || initial.length < 2 || !group.length) return initial;
-  const desktopConcurrency = 4;
+  if (mode === "weight" || options.rankOnly || (!options.report && !options.parallel) ||
+      !group.length || (!options.report && initial.length < 2)) return initial;
+  const concurrency = Math.min(group.length, probeConcurrency(options.strategy, options.parallel));
   async function probe(c: SourceCandidate, batchSignal: AbortSignal) {
     budget.remaining--;
     const controller = new AbortController();
@@ -272,18 +341,31 @@ export async function selectSmart(
     batchSignal.addEventListener("abort", abort, { once: true });
     const timer = window.setTimeout(abort, mobile ? 850 : 1600);
     let film: Film | undefined;
+    let index: number | undefined;
+    let first: Measurement | undefined;
+    const publish = (sample: Measurement, phase: Parameters<ProbeProgress>[2]) => {
+      if (!batchSignal.aborted) options.report?.(c, sample, phase);
+    };
     try {
+      publish({}, "latency");
       film = await request<Film>("probe", ids(c), controller.signal);
-      const sample = await observe(film, episode, mobile, controller.signal);
+      index = options.reference && referenceKey !== candidateKey(c)
+        ? matchingEpisode(options.reference, episode, film) : episode;
+      const sample = index === undefined ? {} : await observe(film, index, mobile, rate, controller.signal,
+        (result, measureBody) => { first = result; publish(result, measureBody ? "body" : "done"); });
       if (batchSignal.aborted) return false;
-      samples.set(candidateKey(c), { film, sample });
+      samples.set(candidateKey(c), { film, episode: index, sample });
+      publish(sample, "done");
       return (
         !sample.failed &&
         (sample.latencyMs !== undefined || sample.bytesPerSecond !== undefined)
       );
     } catch {
-      if (!batchSignal.aborted)
-        samples.set(candidateKey(c), { film, sample: { failed: true } });
+      if (!batchSignal.aborted) {
+        const sample = first ?? { failed: true };
+        samples.set(candidateKey(c), { film, episode: index, sample });
+        publish(sample, "done");
+      }
       return false;
     } finally {
       window.clearTimeout(timer);
@@ -296,8 +378,14 @@ export async function selectSmart(
       signal.throwIfAborted();
       await probe(item, signal);
     }
+  } else if (options.report) {
+    // An explicit comparison publishes each result. The batch stays small and shares the same probes.
+    for (let i = 0; i < group.length; i += concurrency) {
+      signal.throwIfAborted();
+      await Promise.all(group.slice(i, i + concurrency).map((item) => probe(item, signal)));
+    }
   } else {
-    await prepareCandidates(group, parallel ? desktopConcurrency : 1, signal, probe);
+    await prepareCandidates(group, concurrency, signal, probe, options.strategy === "auto" ? 300 : 100);
   }
   signal.throwIfAborted();
   return rank();
@@ -343,7 +431,8 @@ export function sampleLabel(
   const values = [];
   if (sample.latencyMs !== undefined)
     values.push(
-      t(`响应 ${sample.latencyMs} 毫秒`, `${sample.latencyMs} ms response`),
+      sample.headersOnly ? t(`响应头 ${sample.latencyMs} 毫秒`, `${sample.latencyMs} ms to response headers`)
+        : t(`首包 ${sample.latencyMs} 毫秒`, `${sample.latencyMs} ms to first byte`),
     );
   if (sample.bytesPerSecond !== undefined)
     values.push(

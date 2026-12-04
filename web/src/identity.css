@@ -167,6 +167,33 @@
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
 }
+.site-playback-concurrency {
+  display: grid;
+  gap: 0.35rem;
+  max-inline-size: 27rem;
+  margin-block-start: 0.7rem;
+}
+.site-playback-concurrency input[type="range"] {
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.site-playback-concurrency-labels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.site-playback-concurrency-labels span:nth-child(2) { text-align: center; }
+.site-playback-concurrency-labels span:last-child { text-align: end; }
+.site-playback-concurrency-labels [data-current] {
+  color: var(--text);
+  font-weight: 700;
+}
 .identity-config .config-tools > details {
   border-block-start: 1px solid var(--line);
 }

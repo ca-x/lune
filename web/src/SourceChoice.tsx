@@ -11,14 +11,52 @@ import { ArrowLeft, Check, ChevronRight, ListVideo, X } from "lucide-react";
 import { client, message, query, useApi, type Film, type Site, type Session } from "./api";
 import { candidateHints, candidateKey, matchingCandidates, type SourceCandidate } from "./sourceCandidates";
 import { useEnabledSourceKeys, usePluginEnabled } from "./plugins";
-import { rememberSource, sampleLabel } from "./smartSources";
-import { matchingEpisode } from "./sourceEpisodes";
+import { rememberSource, selectSmart, useProbeMode, type Measurement, type Probe } from "./smartSources";
+import { useParallelSources, useStreamStrategy } from "./player-tools/parallel";
+import { deliveryGrade, latencyGrade } from "./player-tools/streamPolicy";
+import { streamObservation } from "./player-tools/streamHistory";
+import { episodeIdentity, matchingEpisode } from "./sourceEpisodes";
 import { useSourceSearch } from "./useSourceSearch";
 import { useText } from "./preferences";
 import { Button, Problem, Waiting } from "./ui";
 import { ListSkeleton } from "./ListSkeleton";
 import type { AggregateMatches } from "./AggregatePlayer";
 import "./source-choice.css";
+
+type SampleState = { sample: Measurement; phase: "latency" | "body" | "done" };
+
+function SourceMeasurements({ sample, phase }: SampleState) {
+  const t = useText();
+  const { latencyMs, headersOnly, bytesPerSecond, requiredBytesPerSecond, failed } = sample;
+  const latency = latencyMs === undefined ? undefined : latencyGrade(latencyMs);
+  const capacity = bytesPerSecond === undefined ? undefined : deliveryGrade(bytesPerSecond, requiredBytesPerSecond);
+  const latencyText = latency === "fast" ? t("低", "Low") : latency === "fair" ? t("中", "Medium") : t("高", "High");
+  const capacityText = capacity === "fast" ? t("余量充足", "Headroom") : capacity === "fair" ? t("接近所需", "Near demand") : t("低于所需", "Below demand");
+  const missing = failed ? t("未测得", "Unavailable") : "—";
+  return (
+    <dl className="source-measurements">
+      <div className="source-metric" data-tone={latency} data-probing={phase === "latency" || undefined}>
+        <dt>{headersOnly ? t("响应头延迟", "Response header latency") : t("首包延迟", "First-byte latency")}</dt>
+        <dd>{latencyMs === undefined ? (phase === "latency" ? t("等待响应", "Waiting") : missing) : `${latencyMs} ms`}
+          {latency && <span>{latencyText}</span>}
+        </dd>
+      </div>
+      <div className="source-metric" data-tone={capacity} data-probing={phase === "body" || undefined}>
+        <dt>{t("有效吞吐", "Effective throughput")}</dt>
+        <dd>{bytesPerSecond === undefined ? (phase === "body" ? t("取样中", "Reading") : missing) : `${Math.round(bytesPerSecond / 1024)} KiB/s`}
+          {capacity && <span>{capacityText}</span>}
+        </dd>
+      </div>
+      {!!sample.observedFragments && (
+        <div className="source-played-sample">
+          <dt>{t("近期实播", "Recent playback")}</dt>
+          <dd>{t(`${sample.lateFragments ?? 0}/${sample.observedFragments} 段到达偏慢`,
+            `${sample.lateFragments ?? 0}/${sample.observedFragments} segments delivered late`)}</dd>
+        </div>
+      )}
+    </dl>
+  );
+}
 
 function useMatches(term: string) {
   const site = client.getQueryData<Site>(["/api/server-config"]);
@@ -50,7 +88,28 @@ function SourceList({
   const { progress, retry, findMore } = matches;
   useEffect(() => { findMore?.(); }, [findMore]);
   const permitted = useEnabledSourceKeys("playback");
+  const account = client.getQueryData<Session>(["/api/session"])?.username ?? "";
+  const smart = usePluginEnabled("smart-source") === true;
+  const strategy = useStreamStrategy(account);
+  const parallel = useParallelSources();
+  const probeMode = useProbeMode();
+  const canMeasure = smart && strategy !== "saving" && probeMode !== "weight";
+  const probe = useRef<AbortController | undefined>(undefined);
+  const list = useRef<HTMLUListElement>(null);
+  const deferredOrder = useRef<string[] | undefined>(undefined);
+  const [ranked, setRanked] = useState<string[]>([]);
+  const [samples, setSamples] = useState<Record<string, SampleState>>({});
+  const [checking, setChecking] = useState(false);
+  const [measureStatus, setMeasureStatus] = useState<"sorted" | "error">();
   const [selected, select] = useState<SourceCandidate>();
+  useEffect(() => {
+    setChecking(false);
+    setSamples({});
+    setRanked([]);
+    setMeasureStatus(undefined);
+    deferredOrder.current = undefined;
+    return () => probe.current?.abort();
+  }, [account, canMeasure, probeMode, strategy, parallel, episode, film.source, film.id, selected]);
   const detail = useApi<Film>(
     query("/api/detail", { source: selected?.source, id: selected?.id }),
     !!selected && !!permitted?.has(selected.source),
@@ -90,7 +149,51 @@ function SourceList({
   useEffect(() => {
     if (episodeToPlay) play(episodeToPlay);
   }, [episodeToPlay, selected, video]);
-  const options = matches.candidates.filter((f) => permitted?.has(f.source) && candidateKey(f) !== candidateKey(film));
+  const candidates = matches.candidates.filter((f) => permitted?.has(f.source) && candidateKey(f) !== candidateKey(film));
+  const positions = new Map(ranked.map((key, index) => [key, index]));
+  const options = [...candidates].sort((a, b) =>
+    (positions.get(candidateKey(a)) ?? ranked.length) - (positions.get(candidateKey(b)) ?? ranked.length));
+  async function measure() {
+    probe.current?.abort();
+    const controller = new AbortController();
+    probe.current = controller;
+    const measured = new Map<string, Probe>();
+    deferredOrder.current = undefined;
+    setSamples({});
+    setChecking(true);
+    setMeasureStatus(undefined);
+    try {
+      const ordered = await selectSmart([film, ...options], episode, measured, { remaining: 4 }, controller.signal, {
+        account, parallel, strategy, reference: film, rate: video?.playbackRate,
+        report: (candidate, sample, phase) => {
+          if (!controller.signal.aborted)
+            setSamples((values) => ({ ...values, [candidateKey(candidate)]: { sample, phase } }));
+        },
+      });
+      if (controller.signal.aborted) return;
+      const order = ordered.map(candidateKey);
+      if (list.current?.contains(document.activeElement)) deferredOrder.current = order;
+      else setRanked(order);
+      setMeasureStatus([...measured.values()].some(({ sample }) => sample.latencyMs !== undefined) ? "sorted" : "error");
+    } catch {
+      if (!controller.signal.aborted) setMeasureStatus("error");
+    } finally {
+      if (!controller.signal.aborted) setChecking(false);
+    }
+  }
+  function metrics(candidate: SourceCandidate) {
+    const key = candidateKey(candidate);
+    const isCurrent = key === candidateKey(film);
+    const identity = isCurrent ? episode : episodeIdentity(film, episode);
+    const history = identity === undefined ? undefined : streamObservation({
+      account, source: candidate.source, id: candidate.id, episode: identity,
+    }, video?.playbackRate ?? 1)?.sample;
+    const previous = matches.samples?.get(key);
+    const tested = previous?.film && (isCurrent ? episode : matchingEpisode(film, episode, previous.film));
+    const saved = history ?? (tested !== undefined && tested === previous?.episode ? previous?.sample : undefined);
+    const value = samples[key] ?? (saved && { sample: saved, phase: "done" as const });
+    return value && <SourceMeasurements {...value} />;
+  }
   return (
     <>
       <header className="picker-head">
@@ -163,9 +266,26 @@ function SourceList({
             <dt>{t("当前片源", "Current source")}</dt>
             <dd><strong>{film.source_name}</strong><Check size={18} aria-hidden /></dd>
           </dl>
+          {metrics(film)}
           {options.length > 0 && <>
-            <h3 className="source-alternatives">{t("其他片源", "Other sources")}</h3>
-            <ul className="source-options">
+            <div className="source-alternatives-head">
+              <h3 className="source-alternatives">{t("其他片源", "Other sources")}</h3>
+              {canMeasure && <Button className="text-action source-measure-button" aria-disabled={checking}
+                onPress={() => { if (!checking) void measure(); }}>
+                {checking ? t("测速中…", "Measuring…") : t("测速并排序", "Measure and sort")}
+              </Button>}
+            </div>
+            {(checking || measureStatus) && <p className="source-measure-note" role="status">
+              {checking ? t("正在检测最多四条线路。", "Checking up to four sources.") :
+                measureStatus === "sorted" ? t("已完成测速。吞吐余量按当前倍速估算。", "Checks complete. Headroom is estimated at the current speed.") :
+                t("暂未测得可用样本。", "No usable sample was available.")}
+            </p>}
+            <ul className="source-options" ref={list} onBlur={(event) => {
+              if (deferredOrder.current && !event.currentTarget.contains(event.relatedTarget)) {
+                setRanked(deferredOrder.current);
+                deferredOrder.current = undefined;
+              }
+            }}>
               {options.map((f) => (
                 <li key={`${f.source}+${f.id}`}>
                   <Button
@@ -180,17 +300,11 @@ function SourceList({
                     </span>
                     <ChevronRight size={17} />
                   </Button>
+                  {metrics(f)}
                 </li>
               ))}
             </ul>
           </>}
-          {matches.samples && options.some(item => matches.samples!.has(candidateKey(item))) && <details className="aggregate-measurements"><summary>{t("本次实测", "Measured this session")}</summary>
-            <dl>{options.map(item => {
-              const sample = matches.samples?.get(candidateKey(item))?.sample;
-              if (!sample) return null;
-              return <div key={candidateKey(item)}><dt>{item.source_name}</dt><dd>{sampleLabel(sample,t)}</dd></div>;
-            })}</dl>
-          </details>}
           {!progress.finished && (options.length === 0 ? (
             <ListSkeleton count={3} label={t("正在查找其他片源…", "Looking for other sources…")} />
           ) : (

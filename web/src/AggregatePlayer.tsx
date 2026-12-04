@@ -23,6 +23,7 @@ import {
 import {
   setParallelSources,
   useParallelSources,
+  useStreamStrategy,
 } from "./player-tools/parallel";
 import { useText } from "./preferences";
 import {
@@ -139,12 +140,14 @@ export default function AggregatePlayer({
   const loc = useLocation();
   const [params, setParams] = useSearchParams();
   const mode = useProbeMode();
-  const parallel = useParallelSources() && mode === "desktop";
+  const parallelPreference = useParallelSources();
   const smart = usePluginEnabled("smart-source") === true;
   const permitted = useEnabledSourceKeys("playback");
   const [manualSearch, setManualSearch] = useState(false);
   const findMore = useCallback(() => setManualSearch(true), []);
   const user = client.getQueryData<Session>(["/api/session"])!.username;
+  const strategy = useStreamStrategy(user);
+  const parallel = parallelPreference && mode === "desktop" && strategy !== "saving";
   const preferred = useMemo(() => preferredSources(user), [user]);
   const samples = useRef(new Map<string, Probe>());
   const budget = useRef({ remaining: probeBudget() });
@@ -219,35 +222,34 @@ export default function AggregatePlayer({
     if (recovery && !recovering) dispatch({ type: "restore", recovery });
   }, [recovery, recovering]);
   useEffect(() => {
+    samples.current.clear();
+    budget.current.remaining = probeBudget();
     if (!smart) {
-      samples.current.clear();
       setOrder([]);
-      budget.current.remaining = probeBudget();
     }
-  }, [smart]);
+  }, [smart, episode, user]);
   useEffect(() => {
     if (!automatic) return;
-    if (recovering) {
-      // Opening probes use a numeric index; recovery first resolves episode identity.
-      const candidate = pending.current[0];
-      if (candidate) dispatch({ type: "try", candidate });
-      return;
-    }
-    if (nextKnown) {
+    if (!recovering && nextKnown) {
       dispatch({ type: "try", candidate: nextKnown });
       return;
     }
     const controller = new AbortController();
+    const recoverFirst = () => {
+      const candidate = pending.current[0];
+      if (candidate) dispatch({ type: "try", candidate });
+    };
     const timer = window.setTimeout(
       () => {
         controller.abort();
-        setRankError(true);
+        if (recovering) recoverFirst();
+        else setRankError(true);
       },
-      parallel ? 5000 : 14500,
+      recovering ? 1500 : parallel ? 6500 : 14500,
     );
     async function choose() {
       const options = pending.current;
-      const pinned = (resolved ? [resolved, ...preferred] : preferred)
+      const pinned = (recovering ? [] : resolved ? [resolved, ...preferred] : preferred)
         .map((c) => options.find((o) => candidateKey(o) === candidateKey(c)))
         .find(Boolean);
       try {
@@ -255,20 +257,24 @@ export default function AggregatePlayer({
           ? [pinned]
           : await selectSmart(
               options,
-              episode,
+              recovery?.episode ?? episode,
               samples.current,
               budget.current,
               controller.signal,
-              parallel,
+              { account: user, parallel, strategy, rankOnly: recovering, reference: recovery?.film },
             );
         if (controller.signal.aborted) return;
         const selected = ranked[0];
         if (selected) {
           setOrder(ranked.map(candidateKey));
           dispatch({ type: "try", candidate: selected });
-        } else setRankError(true);
+        } else if (recovering) recoverFirst();
+        else setRankError(true);
       } catch {
-        if (!controller.signal.aborted) setRankError(true);
+        if (!controller.signal.aborted) {
+          if (recovering) recoverFirst();
+          else setRankError(true);
+        }
       } finally {
         window.clearTimeout(timer);
       }
@@ -282,8 +288,12 @@ export default function AggregatePlayer({
     automatic,
     recovering,
     parallel,
+    strategy,
+    mode,
     permitted,
     episode,
+    recovery,
+    user,
     preferred,
     resolved,
     nextKnown,
@@ -411,7 +421,7 @@ export default function AggregatePlayer({
     dispatch({ type: "retry" });
     search.retry();
   }
-  const showParallel = smart && !manual && mode === "desktop";
+  const showParallel = smart && !manual && mode === "desktop" && strategy !== "saving";
   const matches = !direct ? {
     ...search,
     candidates: presented,

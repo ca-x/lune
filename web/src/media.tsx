@@ -9,6 +9,11 @@ import ArtMedia, { type RenderPlayerTools } from "./player-tools/ArtMedia";
 import { ChildPlaybackStatus, useChildPlayback } from "./player-tools/childPlayback";
 import { readLocalVideo, type LocalVideo } from "./player-tools/localVideo";
 import { canResumeAt, type PlaybackPosition } from "./sourceEpisodes";
+import {
+  bufferWindow, playbackRate, streamDelivery,
+  type BufferStatus, type StreamStrategy,
+} from "./player-tools/streamPolicy";
+import { rememberStream, streamObservation, type StreamIdentity } from "./player-tools/streamHistory";
 
 type Props = {
   url: string;
@@ -23,6 +28,11 @@ type Props = {
   seek?: number;
   onSeekApplied?: () => void;
   speed?: number;
+  strategy?: StreamStrategy;
+  streamId?: StreamIdentity;
+  episodeLabel?: string;
+  verifiedStream?: boolean;
+  onBufferStatus?: (status: BufferStatus | undefined) => void;
   live?: boolean;
   autoplay?: boolean;
   onProgress?: (position: number, duration: number) => void;
@@ -46,6 +56,11 @@ export default function Media({
   seek,
   onSeekApplied,
   speed = 1,
+  strategy,
+  streamId,
+  episodeLabel,
+  verifiedStream = false,
+  onBufferStatus,
   live = false,
   autoplay = false,
   onProgress,
@@ -75,6 +90,12 @@ export default function Media({
     [failed, setFailed] = useState(false),
     [attempt, retry] = useState(0),
     [forceRelay, useRelay] = useState("");
+  const strategyRef = useRef(strategy), reportBuffer = useRef(onBufferStatus);
+  const identity = useRef({ streamId, episodeLabel });
+  const applyBuffer = useRef<() => void>(undefined);
+  strategyRef.current = strategy;
+  identity.current = { streamId, episodeLabel };
+  reportBuffer.current = onBufferStatus;
   const [local, setLocal] = useState<{ key: string; video?: LocalVideo }>();
   const childTime = useChildPlayback(element, childUsername);
   const pendingLocal = !!localKey && local?.key !== localKey;
@@ -152,6 +173,45 @@ export default function Media({
       ready = false,
       stopping = false,
       lastSave = 0;
+    let measured = false;
+    const recentBitrates: number[] = [];
+    const downloadRatios: number[] = [];
+    let shownBuffer: BufferStatus | undefined;
+    let stallTimer: number | undefined;
+    const compact = matchMedia("(max-width: 700px), (pointer: coarse)");
+    reportBuffer.current?.(undefined);
+    function updateBuffer() {
+      if (!el || !engine || !strategyRef.current || live || usingLocal) return;
+      const rate = playbackRate(el.playbackRate);
+      const bitrate = recentBitrates.length ? Math.max(...recentBitrates) : engine.loadLevelObj?.maxBitrate ?? 0;
+      const delivery = measured ? streamDelivery(engine.bandwidthEstimate, bitrate * rate,
+        engine.config.abrBandWidthFactor, engine.config.abrBandWidthUpFactor) : "unknown";
+      const limits = bufferWindow(strategyRef.current, rate, compact.matches, hasPlayed.current,
+        delivery, bitrate);
+      Object.assign(engine.config, limits);
+      const mediaSeconds = limits.maxBufferLength;
+      const playoutSeconds = Math.round(mediaSeconds / rate);
+      if (shownBuffer?.delivery !== delivery || shownBuffer.mediaSeconds !== mediaSeconds ||
+          shownBuffer.playoutSeconds !== playoutSeconds) {
+        shownBuffer = { delivery, mediaSeconds, playoutSeconds };
+        reportBuffer.current?.(shownBuffer);
+      }
+    }
+    function clearStall() {
+      window.clearTimeout(stallTimer);
+      stallTimer = undefined;
+    }
+    function waiting() {
+      if (!el || !strategyRef.current || usingLocal || !interrupted.current ||
+          !hasPlayed.current || el.seeking || el.paused || document.hidden || stallTimer !== undefined) return;
+      const position = el.currentTime;
+      stallTimer = window.setTimeout(() => {
+        stallTimer = undefined;
+        if (active && el && !el.paused && !el.ended && !el.seeking && !document.hidden &&
+            interrupted.current && Math.abs(el.currentTime - position) < 0.1 &&
+            el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) error();
+      }, 8000);
+    }
     blocked.current = false;
     setFailed(false);
     el.autoplay = playIntent.current;
@@ -222,14 +282,17 @@ export default function Media({
     };
     const started = () => {
       if (stopping) return;
+      clearStall();
       if (!hasPlayed.current) {
         hasPlayed.current = true;
         playbackStarted.current?.();
       }
+      updateBuffer();
       resumeFromRef.current = undefined;
       trackPosition();
     };
     const pause = () => {
+      clearStall();
       if (
         !el.error &&
         el.paused &&
@@ -241,6 +304,7 @@ export default function Media({
     const pageHide = () => save(true);
     const error = () => {
       if (!active || stopping) return;
+      clearStall();
       stopping = true;
       trackPosition();
       if ((usingLocal && remote) || (fallback && src !== fallback)) {
@@ -267,13 +331,19 @@ export default function Media({
           }, 4200)
         : undefined;
     const hide = () => {
-      if (document.hidden) save(true);
+      if (document.hidden) {
+        clearStall();
+        save(true);
+      } else if (!el.paused && !el.seeking && el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) waiting();
     };
     el.addEventListener("timeupdate", timeUpdate);
     el.addEventListener("loadedmetadata", loaded);
     el.addEventListener("play", playing);
     el.addEventListener("playing", started);
     el.addEventListener("pause", pause);
+    el.addEventListener("waiting", waiting);
+    el.addEventListener("seeking", clearStall);
+    el.addEventListener("ratechange", updateBuffer);
     el.addEventListener("error", error);
     window.addEventListener("pagehide", pageHide);
     document.addEventListener("visibilitychange", hide);
@@ -287,13 +357,50 @@ export default function Media({
             else error();
             return;
           }
+          const { streamId: currentId, episodeLabel: label } = identity.current;
+          const viaRelay = new URL(src).origin === location.origin;
+          const previous = currentId && !usingLocal && !verifiedStream
+            ? streamObservation(currentId, el.playbackRate) : undefined;
           engine = new Hls({
             capLevelToPlayerSize: true,
             startLevel: -1,
-            abrEwmaDefaultEstimate: 500000,
+            abrEwmaDefaultEstimate: previous?.viaRelay === viaRelay
+              ? Math.min(previous.estimate, Hls.DefaultConfig.abrEwmaDefaultEstimateMax) : 500000,
             maxBufferLength: 30,
             backBufferLength: 30,
             lowLatencyMode: false,
+          });
+          applyBuffer.current = updateBuffer;
+          compact.addEventListener("change", updateBuffer);
+          updateBuffer();
+          engine.on(Hls.Events.LEVEL_SWITCHED, () => {
+            recentBitrates.length = 0;
+            downloadRatios.length = 0;
+            updateBuffer();
+          });
+          engine.on(Hls.Events.FRAG_BUFFERED, (_, { frag, stats }) => {
+            if (!strategyRef.current || live || usingLocal || frag.type !== "main" ||
+                typeof frag.sn !== "number" || !(frag.duration > 0) ||
+                !(stats.loaded > 0) || !engine) return;
+            recentBitrates.push(stats.loaded * 8 / frag.duration);
+            if (recentBitrates.length > 5) recentBitrates.shift();
+            const { start, first, end } = stats.loading;
+            if (end > first && first >= start && stats.loaded >= 16 * 1024) {
+              measured = true;
+              downloadRatios.push((end - start) / (1000 * frag.duration));
+              if (downloadRatios.length > 8) downloadRatios.shift();
+              if (currentId && !verifiedStream) rememberStream(currentId, label, {
+                estimate: engine.bandwidthEstimate, viaRelay,
+                bitrate: Math.max(...recentBitrates), downloadRatios: [...downloadRatios],
+                sample: {
+                  latencyMs: Math.max(1, Math.round(first - start)),
+                  bytesPerSecond: Math.round(stats.loaded * 1000 / (end - first)),
+                  width: el.videoWidth || undefined,
+                  height: el.videoHeight || undefined,
+                },
+              });
+            }
+            updateBuffer();
           });
           bindHlsAudio(el, engine);
           engine.on(Hls.Events.ERROR, (_, data) => {
@@ -361,6 +468,9 @@ export default function Media({
     } else el.src = src;
     return () => {
       window.clearTimeout(directDeadline);
+      clearStall();
+      applyBuffer.current = undefined;
+      compact.removeEventListener("change", updateBuffer);
       save(true);
       active = false;
       el.removeEventListener("timeupdate", timeUpdate);
@@ -368,6 +478,9 @@ export default function Media({
       el.removeEventListener("play", playing);
       el.removeEventListener("playing", started);
       el.removeEventListener("pause", pause);
+      el.removeEventListener("waiting", waiting);
+      el.removeEventListener("seeking", clearStall);
+      el.removeEventListener("ratechange", updateBuffer);
       el.removeEventListener("error", error);
       window.removeEventListener("pagehide", pageHide);
       document.removeEventListener("visibilitychange", hide);
@@ -378,7 +491,8 @@ export default function Media({
       el.removeAttribute("src");
       el.load();
     };
-  }, [element, url, relay, forceRelay, attempt, live, preferMse, localFile, pendingLocal, usingLocal]);
+  }, [element, url, relay, forceRelay, attempt, live, preferMse, localFile, pendingLocal, usingLocal, verifiedStream]);
+  useEffect(() => { applyBuffer.current?.(); }, [strategy]);
   useEffect(() => {
     if (failed) probe.current?.onFailure();
   }, [failed]);

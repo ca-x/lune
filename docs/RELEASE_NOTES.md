@@ -1,4 +1,18 @@
-# 月白 0.3.20 · LUNE 0.3.20
+# 月白 0.3.21 · LUNE 0.3.21
+
+- 播放器新增自动、省流和稳播策略，HLS 缓冲随倍速、码率和带宽调整。
+- 切换片源时可测速并排序，查看首包延迟、有效吞吐和近期分片表现。
+- 视频播放新增已验证分段缓存，合并同时回源的同一分片请求。站点设置提供回源档位滑块，实际并发随需求和内存预算调整。
+- 站长可在视频播放设置里启用弹幕。
+- 直播频道栏在侧边分隔线上提供展开和收起按钮，也可从「选台」打开浮动频道列表。
+
+- Choose Automatic, Data saver, or Smooth playback. HLS buffering adapts to playback speed, bitrate, and bandwidth.
+- Measure and sort sources by first-byte latency, effective throughput, and recent segment delivery.
+- Verified segments share one origin fetch and can be reused from memory. Site owners can adjust the fetch profile with a slider. Actual concurrency follows demand and the memory budget.
+- Enable danmu in the site's video playback settings.
+- Use the divider button to expand or collapse the Live TV channel sidebar. Open the floating channel list from the player controls.
+
+## 月白 0.3.20 · LUNE 0.3.20
 
 - 改进手机横竖屏的视频播放。点播、直播和儿童模式共用「适应」和「铺满」控制，直播频道栏可从播放器右侧展开或收起。
 - 站点管理支持配置多个登录提供商，含 Google、GitHub 和自定义 OIDC。可按部署设置允许站长通过 OIDC 初始化或绑定账号。首次设密可跳过，站内会提醒站长补设。

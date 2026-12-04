@@ -21,10 +21,11 @@ def assert_aligned(*controls):
     centers = [box['y'] + box['height'] / 2 for box in boxes]
     assert max(centers) - min(centers) < 1, boxes
 
-def assert_player_handle(stage, handle):
-    video, button = stage.locator('.art-media').bounding_box(), handle.bounding_box()
-    assert abs(video['y'] + video['height'] / 2 - button['y'] - button['height'] / 2) < 1, (video, button)
-    assert abs(video['x'] + video['width'] - button['x']) < 1 and button['width'] >= 44, (video, button)
+def assert_player_handle(divider, handle, viewport_height):
+    boundary, button = divider.bounding_box(), handle.bounding_box()
+    assert abs(viewport_height / 2 - button['y'] - button['height'] / 2) < 1, button
+    assert abs(boundary['x'] + boundary['width'] / 2 - button['x'] - button['width'] / 2) < 1, (boundary, button)
+    assert button['width'] >= 44 and button['height'] >= 44, button
 
 class Upstream(FixtureHandler):
     def do_GET(self):
@@ -196,8 +197,12 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     collapse = other.get_by_role('button', name='Collapse channel list', exact=True)
     rail = other.get_by_role('button', name='Expand channel list', exact=True)
     stage = other.locator('.live-player .cinema-stage')
+    divider = other.locator('.live-channel-divider')
+    directory_button = other.get_by_role('button', name='Channel list', exact=True)
     expect(collapse).to_be_visible()
-    assert_player_handle(stage, collapse)
+    assert_player_handle(divider, collapse, other.viewport_size['height'])
+    expect(collapse).to_have_attribute('aria-expanded', 'true')
+    collapse.evaluate('element => { window.originalLiveToggle = element; }')
     assert_aligned(other.get_by_role('button', name='Back to channels', exact=True),
                    other.get_by_role('link', name='Manage sources'),
                    other.get_by_role('combobox', name='Live source', exact=True))
@@ -207,12 +212,19 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     collapse.press('Enter')
     expect(rail).to_be_focused()
     expect(rail).to_have_attribute('aria-expanded', 'false')
-    assert_player_handle(stage, rail)
+    assert_player_handle(divider, rail, other.viewport_size['height'])
+    assert rail.evaluate('element => element === window.originalLiveToggle')
     expect(other.get_by_role('region', name='Channels', exact=True)).to_have_count(0)
     assert stage.bounding_box()['width'] > docked_width + 100
     if evidence:
         other.screenshot(path=output/'live-player-collapsed.png', animations='disabled')
     rail.press('Enter')
+    expect(collapse).to_be_focused()
+    expect(other.get_by_role('region', name='Channels', exact=True)).to_be_visible()
+    assert_player_handle(divider, collapse, other.viewport_size['height'])
+    assert abs(stage.bounding_box()['width'] - docked_width) < 1
+    collapse.click()
+    directory_button.press('Enter')
     modal = other.get_by_role('dialog', name='Channels', exact=True)
     expect(modal).to_be_visible()
     other.wait_for_function('''() => document.querySelector('.live-channel-dialog')
@@ -237,8 +249,8 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     search.fill('Fixture')
     show_favorites.press('Escape')
     expect(modal).to_have_count(0)
-    expect(rail).to_be_focused()
-    rail.press('Enter')
+    expect(directory_button).to_be_focused()
+    directory_button.press('Enter')
     expect(search).to_have_value('Fixture')
     expect(group).to_have_value('A')
     expect(show_favorites).to_have_attribute('aria-pressed', 'true')
@@ -250,16 +262,16 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     modal.get_by_role('button', name='Fixture Music B', exact=True).press('Enter')
     expect(modal).to_have_count(0)
     expect(other.get_by_role('heading', name='Fixture Music', exact=True)).to_be_focused()
-    other.get_by_role('button', name='Channel list', exact=True).press('Enter')
+    directory_button.press('Enter')
     expect(modal.get_by_role('button', name='Fixture Music B', exact=True)).to_have_attribute('aria-pressed', 'true')
     dismiss.click()
     expect(modal).to_have_count(0)
-    expect(other.get_by_role('button', name='Channel list', exact=True)).to_be_focused()
-    rail.press('Enter')
+    expect(directory_button).to_be_focused()
+    directory_button.press('Enter')
     other.mouse.click(20, bounds['height'] / 2)
     expect(modal).to_have_count(0)
-    expect(rail).to_be_focused()
-    rail.press('Enter')
+    expect(directory_button).to_be_focused()
+    directory_button.press('Enter')
     dock.press('Enter')
     expect(modal).to_have_count(0)
     expect(collapse).to_be_focused()
@@ -289,7 +301,7 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     expect(fullscreen).to_be_focused()
     expect(collapse).to_be_visible()
     assert not collapse.evaluate('element => Boolean(element.closest("[inert]"))')
-    print('PASS docked, collapsed and floating channel list, retained filters, keyboard focus, and web/native fullscreen', flush=True)
+    print('PASS same divider handle when docked and collapsed, explicit floating list, retained filters, keyboard focus, and web/native fullscreen', flush=True)
 
     owner.open(endpoints+app.owner, method='PUT', status=204, data={'key': key, 'saved': True}).close()
     p.goto('/admin?section=live')

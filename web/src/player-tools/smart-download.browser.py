@@ -25,9 +25,10 @@ class MediaOrigins(shared["FixtureHandler"]):
         lane, _, name = path[1:].partition("/")
         if lane == "cms":
             base = self.server.origin + "/primary/"
+            master = "master.m3u8" + self.server.mirror_revision
             row = {"vod_id": 71, "vod_name": "Lunar Orbit", "vod_year": "2026",
                    "vod_play_url": "#".join(label + "$" + base + filename for label, filename in [
-                       ("01", "master.m3u8"), ("02", "film.mp4"), ("03", "partial.m3u8")])}
+                       ("01", master), ("02", "film.mp4"), ("03", "partial.m3u8")])}
             self.reply(json.dumps({"list": [row], "page": 1, "pagecount": 1}).encode(), "application/json")
         elif lane in {"primary", "replica"}:
             if name.endswith(".ts"):
@@ -45,6 +46,7 @@ class MediaOrigins(shared["FixtureHandler"]):
 
 
 def configure(app, upstream):
+    upstream.mirror_revision = ""
     primary = upstream.media_dir / "primary"
     replica = upstream.media_dir / "replica"
     primary.mkdir()
@@ -70,7 +72,10 @@ def configure(app, upstream):
     config["api_site"] = {"verified": {"name": "Verified", "api": origin + "/cms/verified"}}
     config["VerifiedHlsMirrors"] = {"verified": {
         "enabled": True,
-        "playlists": [origin + "/primary/" + name for name in ("master.m3u8", "partial.m3u8")],
+        "playlists": [origin + "/primary/partial.m3u8", *[
+            origin + "/primary/master.m3u8" + revision
+            for revision in ("", "?test=replica", "?test=both", "?test=playback")
+        ]],
         "segments": {origin + "/primary/" + name: {
             "mirrors": [origin + "/replica/" + name], "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
         } for name, data in chunks.items()},
@@ -160,8 +165,16 @@ def run(app, upstream, browser, options, chunks):
         print(f"PASS browser saved matching ZIP, SHA-256 {digest}", flush=True)
 
         upstream.reads.clear()
+        with page.expect_download() as warm:
+            save.click()
+        assert check_zip(warm.value, chunks) == digest and not upstream.reads, upstream.reads
+        print("PASS a warm export reads verified bytes without segment requests to either origin", flush=True)
+
+        # Each failure case starts with a fresh signed playlist scope and cold segment keys.
         name, data = next(iter(chunks.items()))
         (upstream.media_dir / "replica" / name).write_bytes(bytes(b ^ 0xff for b in data))
+        upstream.mirror_revision = "?test=replica"
+        open_download(app, page, 1, labels)
         with page.expect_download() as fallback:
             save.click()
         assert check_zip(fallback.value, chunks) == digest
@@ -170,6 +183,8 @@ def run(app, upstream, browser, options, chunks):
 
         primary_file = upstream.media_dir / "primary" / name
         published = []
+        upstream.mirror_revision = "?test=both"
+        open_download(app, page, 1, labels)
         page.on("download", lambda item: published.append(item.suggested_filename))
         try:
             primary_file.write_bytes((upstream.media_dir / "replica" / name).read_bytes())
@@ -207,6 +222,7 @@ def run(app, upstream, browser, options, chunks):
         (upstream.media_dir / "replica" / name).write_bytes(data)
         ctx.unroute("**/*.ts", download_only)
         upstream.reads.clear()
+        upstream.mirror_revision = "?test=playback"
         page.goto(app.client.origin + "/play?source=verified&id=71&episode=1")
         page.wait_for_function("document.querySelector('video')?.readyState >= 2")
         video = page.locator("video")

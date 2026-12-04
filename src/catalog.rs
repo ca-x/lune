@@ -301,6 +301,7 @@ struct Sources {
     version: String,
     lives: Vec<Source>,
     ttl: Duration,
+    verified_fill_profile: mirrors::FillProfile,
     pages: usize,
     include_filtered: bool,
     child: Option<ChildCatalog>,
@@ -395,6 +396,7 @@ impl Sources {
                     .unwrap_or(7200)
                     .min(604800),
             ),
+            verified_fill_profile: mirrors::FillProfile::load(site),
             pages,
             include_filtered,
             child: None,

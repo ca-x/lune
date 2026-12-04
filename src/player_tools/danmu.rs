@@ -26,7 +26,7 @@ impl Provider {
         if cfg["enabled"] != true {
             return None;
         }
-        let (address, token) = match cfg["useCustomApi"].as_bool()? {
+        let (address, token) = match cfg["useCustomApi"].as_bool().unwrap_or(false) {
             true => (
                 cfg["customApiUrl"].as_str()?.trim(),
                 cfg["customToken"].as_str().unwrap_or("").trim(),

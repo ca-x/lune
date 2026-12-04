@@ -195,7 +195,9 @@ struct Clients {
     media: OriginClients,
 }
 pub(super) struct Relay {
-    pub(super) segment_slots: Arc<tokio::sync::Semaphore>,
+    pub(super) segment_fills: mirrors::FillCapacity,
+    pub(super) segment_readers: Arc<tokio::sync::Semaphore>,
+    pub(super) verified_segments: mirrors::SegmentCache,
     key: [u8; 32],
     sealed_key: [u8; 32],
     clients: std::sync::OnceLock<reqwest::Result<Clients>>,
@@ -203,7 +205,9 @@ pub(super) struct Relay {
 impl Default for Relay {
     fn default() -> Self {
         Self {
-            segment_slots: Arc::new(tokio::sync::Semaphore::new(mirrors::SLOTS)),
+            segment_fills: mirrors::FillCapacity::default(),
+            segment_readers: Arc::new(tokio::sync::Semaphore::new(mirrors::READER_SLOTS)),
+            verified_segments: mirrors::segment_cache(),
             key: rand::random(),
             sealed_key: rand::random(),
             clients: Default::default(),
@@ -614,16 +618,46 @@ pub(super) async fn serve(
         && !headers.contains_key(header::IF_RANGE)
         && let Some(mirrors::Scope::Segment { playlist, sha256 }) = &grant.mirror
     {
-        return mirrors::serve(
+        let target = url(&grant.a)?;
+        let response = mirrors::serve(
             relay,
-            source.mirrors.as_deref(),
+            source,
             (playlist, sha256),
             &configured,
-            &url(&grant.a)?,
-            &source.ua,
+            &target,
             &headers,
+            cfg.verified_fill_profile,
         )
-        .await;
+        .await?;
+        // A shared fill may finish after a waiting viewer signs out or an operator revokes access.
+        let session = crate::account::session_digest(&headers)
+            .map_err(|err| Failure(err.0, "Unauthorized"))?;
+        let current = crate::account::session_user(&state, &session)
+            .await
+            .map_err(|err| Failure(err.0, "Unauthorized"))?;
+        if current.username != grant.u || current.role == "child" {
+            return Err(DENIED);
+        }
+        if grant.e <= now() {
+            return Err(EXPIRED);
+        }
+        let fresh = state
+            .config()
+            .await
+            .map_err(|err| Failure(err.0, "读取配置失败"))?;
+        let fresh_scope = Sources::for_user(&state, &fresh, &current.username)
+            .await
+            .map_err(|err| Failure(err.0, "读取片源设置失败"))?;
+        let fresh_source = fresh_scope.site(&grant.s)?;
+        let length = |site: &Source| {
+            site.mirrors
+                .as_ref()?
+                .segment_length(playlist, &target, sha256)
+        };
+        if fingerprint(fresh_source) != grant.v || length(fresh_source) != length(source) {
+            return Err(EXPIRED);
+        }
+        return Ok(response);
     }
     let (mut target, mut origin) = relay
         .response(allowed_origin, &source.ua, url(&grant.a)?, Some(&headers))

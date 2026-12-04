@@ -53,6 +53,9 @@ struct Candidate {
     id: String,
     latency_ms: Option<u32>,
     bytes_per_second: Option<u64>,
+    required_bytes_per_second: Option<u64>,
+    late_fragments: Option<u8>,
+    observed_fragments: Option<u8>,
     width: Option<u32>,
     height: Option<u32>,
     #[serde(default)]
@@ -122,12 +125,30 @@ impl SmartSource {
                 || c.height.is_some()
                 || c.bytes_per_second.is_some()
                 || c.latency_ms.is_some();
-            let tier = if c.failed {
-                0
-            } else if observed {
-                2
-            } else {
+            let lacks_headroom = c
+                .bytes_per_second
+                .zip(c.required_bytes_per_second)
+                .is_some_and(|(measured, required)| {
+                    // The hls.js ABR factor for remaining on the current level is 0.95.
+                    u128::from(measured) * 95 < u128::from(required) * 100
+                });
+            let frequently_late =
+                c.late_fragments
+                    .zip(c.observed_fragments)
+                    .is_some_and(|(late, total)| {
+                        (3..=8).contains(&total) && late <= total && late * 2 > total
+                    });
+            let too_slow = matches!(mode, Mode::Desktop) && (lacks_headroom || frequently_late);
+            let tier = if matches!(mode, Mode::Weight) {
                 1
+            } else if c.failed {
+                0
+            } else if too_slow {
+                1
+            } else if observed {
+                3
+            } else {
+                2
             };
             let priority = match mode {
                 Mode::Desktop if observed => desktop_score(

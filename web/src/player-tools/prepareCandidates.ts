@@ -5,6 +5,7 @@ export function prepareCandidates<T>(
   concurrency: number,
   signal: AbortSignal,
   sample: (candidate: T, signal: AbortSignal) => Promise<boolean>,
+  admissionMs = 100,
 ) {
   return new Promise<void>((resolve) => {
     const work = new AbortController();
@@ -24,7 +25,7 @@ export function prepareCandidates<T>(
       if (!active && (found || next === candidates.length)) return finish();
       if (!found && next < candidates.length && active < concurrency) {
         if (!active) launch();
-        else admission = window.setTimeout(launch, 100);
+        else admission = window.setTimeout(launch, admissionMs);
       }
     }
     function launch() {

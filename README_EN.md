@@ -107,7 +107,15 @@ With Douban lists enabled, choose and reorder the movie, TV, animation and varie
 - Open **Remote downloads** to add qBittorrent Web UI instances. The owner can test each connection and share selected instances with members. Search discovers the download targets available to the signed-in account. With one target, Download submits the task immediately. With multiple targets, choose an instance before submitting. You can also paste a magnet directly on the downloads page.
 - The Docker image and Linux release archives include `lune-qbittorrent`. For a source build, run `cargo build --release --locked --manifest-path plugins/qbittorrent/Cargo.toml --target-dir target` and keep the adapter beside `lune`. The adapter and its modified `qbittorrent_api` dependency are distributed under AGPL-3.0-only with their corresponding source in the release archive.
 
-Go to **Plugins → Smart source selection → Settings** to enable **Prepare sources in parallel**. On desktop, a slow source can trigger preparation of up to four candidates. The player plays one selected source. To save the same HLS episode over multiple routes, open **Player settings → Video downloads → Check available formats** and select **Download via verified segment mirrors**. This option requires a complete mirror manifest with per-segment SHA-256 digests configured by the site owner. [Mirror configuration](docs/PLAYBACK-ACCESS.md#已验证的-hls-镜像)
+### Streaming strategies and segment caching
+
+Choose **Automatic**, **Data saver**, or **Smooth playback** under **Player settings → Playback**. The choice is saved for the current account and browser. Automatic adjusts HLS buffering to playback speed, bitrate, and bandwidth. Data saver reads less ahead and skips active probes and parallel mirrors. Smooth playback increases the forward buffer within its budget. The browser manages buffering for native HLS and MP4.
+
+With Smart Source enabled, **Switch source** can measure and sort available sources. It shows first-byte latency, effective throughput, and late segments from recent playback. Optional parallel preparation admits eligible candidates as the current choice slows down. Verified HLS mirrors require matching per-segment SHA-256 digests and can also be used under **Player settings → Video downloads**. [Mirror configuration](docs/PLAYBACK-ACCESS.md#已验证的-hls-镜像)
+
+Site owners can set the verified segment fetch profile and enable danmu under **Administration → Site settings → Video playback**. The three profiles adjust concurrency to current demand and the memory budget. Balanced is the default. In a loopback test with eight cold 192 KiB segments, the median batch finished in 442 ms on Balanced and 203 ms on Higher concurrency. With 4 MiB segments, both opened four concurrent origin requests and completed in about 490 ms. Twelve readers of the same cold segment shared one origin request. [Benchmark conditions and results](README.md#播放策略和分段缓存)
+
+Chromium decoded the first frame in 12 hls.js trials and 24 native HLS trials across three public subscription sources. The strategy comparison uses one cold run per cell and observes playback for 10 seconds after the first frame. [Public playback results](README.md#播放策略和分段缓存)
 
 ## Deployment settings
 

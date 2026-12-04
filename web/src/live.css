@@ -219,38 +219,38 @@
 .live-directory {
   scroll-margin-block-start: 6rem;
 }
-.live-player-frame {
-  position: relative;
-}
 .live-panel-edge {
-  position: absolute;
-  inset-block-start: 50%;
-  inset-inline-start: 100%;
-  transform: translateY(-50%);
+  position: sticky;
+  inset-block-start: calc(50dvh - 2rem);
   display: grid;
   place-items: center;
-  inline-size: var(--live-panel-gap);
-  block-size: 48px;
+  inline-size: 2.75rem;
+  block-size: 4rem;
+  margin-inline-start: calc(0.5px - 1.375rem);
   padding: 0;
-  color: var(--accent);
+  border-radius: 999px;
+  color: var(--text);
 }
 .live-panel-edge::before {
   position: absolute;
-  inset: 0 9px;
+  inset: 0 0.3rem;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--panel);
+  box-shadow: 0 0.2rem 0.85rem rgb(0 0 0 / 0.14);
   content: "";
 }
 .live-panel-edge svg {
   position: relative;
 }
-.live-panel-edge:is(:hover, :focus-visible, :active)::before {
+.live-panel-edge:is(:focus-visible, :active)::before {
   background: var(--soft);
 }
 .live-panel-edge:focus-visible {
-  outline-offset: -5px;
-  border-radius: 999px;
+  outline-offset: 2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .live-panel-edge:hover::before { background: var(--soft); }
 }
 .identity-dialog.live-channel-dialog[open] {
   display: flex;
@@ -486,18 +486,25 @@
 }
 @media (min-width: 60rem) {
   .live-layout.with-player {
-    --live-panel-gap: 3rem;
     grid-template-columns: minmax(0, 1fr) minmax(16rem, 27%);
-    column-gap: var(--live-panel-gap);
+    column-gap: 1.6rem;
   }
   .live-layout.with-player.live-channels-collapsed {
-    grid-template-columns: minmax(0, 1fr);
-    padding-inline-end: var(--live-panel-gap);
+    grid-template-columns: minmax(0, 1fr) 1.5rem;
   }
-  .with-player .live-directory {
-    position: relative;
-    padding-inline-start: clamp(1rem, 2vw, 1.75rem);
-    border-inline-start: 1px solid var(--line);
+  .live-channel-divider,
+  .with-player > .live-directory {
+    grid-area: 1 / 2;
+  }
+  .live-channel-divider {
+    align-self: stretch;
+    justify-self: start;
+    z-index: 1;
+    inline-size: 1px;
+    background: var(--line);
+  }
+  .with-player > .live-directory {
+    padding-inline-start: 1.65rem;
   }
   .with-player .channel-filters {
     flex-wrap: wrap;

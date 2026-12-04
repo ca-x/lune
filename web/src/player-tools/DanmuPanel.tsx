@@ -128,6 +128,9 @@ export function DanmuPanel({
     if (visible) renderer.show();
     else renderer.hide();
   }, [renderer, visible, opacity, fontSize, antiOverlap]);
+  useEffect(() => () => {
+    if (!art.isDestroy) renderer?.hide();
+  }, [art, renderer]);
   const trackName = t("弹幕", "Danmu");
   useEffect(() => {
     const video = art.video as HTMLVideoElement & { webkitDisplayingFullscreen?: boolean };

@@ -14,19 +14,32 @@ import {
 } from "./playback";
 import { usePluginEnabled } from "../plugins";
 import { useProbeMode } from "../smartSources";
-import { setParallelSources, useParallelSources } from "./parallel";
+import { setParallelSources, setStreamStrategy, useParallelSources } from "./parallel";
+import { streamStrategy, type BufferStatus, type StreamStrategy } from "./streamPolicy";
 import { audioChoices, selectAudio, watchAudio } from "./audio";
 import { PictureFit } from "./PlayerStage";
 export function PlaybackPanel({
   video,
   mirror,
+  account,
+  strategy,
+  systemSaving,
+  bufferStatus,
   id,
   source,
   episode,
   t,
   open,
   togglePlayback,
-}: PlayerToolsProps & { t: Text; open: boolean; togglePlayback: (video: HTMLVideoElement) => void }) {
+}: PlayerToolsProps & {
+  account: string;
+  strategy: StreamStrategy;
+  systemSaving: boolean;
+  bufferStatus?: BufferStatus;
+  t: Text;
+  open: boolean;
+  togglePlayback: (video: HTMLVideoElement) => void;
+}) {
   const [step, setStep] = useState(savedSeekStep);
   const parallel = useParallelSources();
   const smart = usePluginEnabled("smart-source");
@@ -72,8 +85,31 @@ export function PlaybackPanel({
       return watchAudio(video, () => setTracks(audioChoices(video)));
   }, [video, open]);
   if (!open || !video) return null;
+  const saving = systemSaving || strategy === "saving";
   return (
     <div className="pt-body">
+      <div className="pt-stream-strategy">
+        <label>
+          {t("播放策略", "Streaming strategy")}
+          <select value={strategy} aria-describedby={`${hints}-strategy`}
+            onChange={(e) => setStreamStrategy(account, streamStrategy(e.target.value))}>
+            <option value="auto">{t("自动", "Automatic")}</option>
+            <option value="saving">{t("省流", "Data saver")}</option>
+            <option value="steady">{t("稳播", "Smooth playback")}</option>
+          </select>
+        </label>
+        <p id={`${hints}-strategy`}>
+          {systemSaving ? t("当前网络优先省流。", "Data saver takes priority on this connection.") :
+            strategy === "saving" ? t("减少预读，暂停主动测速和并行镜像。", "Read less ahead and skip active probes and parallel mirrors.") :
+            strategy === "steady" ? t("多缓冲一些内容，适合倍速或网络波动时播放。", "Buffer further ahead for faster playback or an uneven connection.") :
+            t("按当前带宽、码率和倍速调整缓冲。", "Adjust buffering to bandwidth, bitrate and playback speed.")}
+        </p>
+        <p>
+          {bufferStatus
+            ? t(`缓冲目标约 ${bufferStatus.playoutSeconds} 秒播放时间`, `Buffer target about ${bufferStatus.playoutSeconds} seconds of playback`)
+            : t("缓冲由浏览器管理", "Buffering managed by the browser")}
+        </p>
+      </div>
       <div className="pt-row">
         <button
           type="button"
@@ -142,7 +178,7 @@ export function PlaybackPanel({
           </select>
         </label>
       )}
-      {smart === true && mode === "desktop" && (
+      {smart === true && mode === "desktop" && !saving && (
         <label className="pt-option">
           <span>
             <input
@@ -156,8 +192,8 @@ export function PlaybackPanel({
           </span>
           <small id={`${hints}-parallel`}>
             {t(
-              "前一片源较慢时，提前检测后续候选，可能多用流量。关闭后逐个检测。",
-              "Check other candidates when a source is slow. This can use more data. Turn off to check one at a time.",
+              "前一片源较慢时，提前检测后续候选，可能多用流量。关闭后参考近期实播和站点权重。",
+              "Check other candidates when a source is slow. This can use more data. With this off, use recent playback and site priorities.",
             )}
           </small>
         </label>
