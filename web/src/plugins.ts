@@ -19,7 +19,7 @@ export type Plugin = {
   adult?: boolean;
   enabled: boolean;
 };
-type Catalog = { plugins: Plugin[] };
+type Catalog = { plugins: Plugin[]; configVersion?: string; checkingCmsAccess?: boolean };
 type Change = Pick<Plugin, "id" | "enabled">;
 type SourceKind = "playback" | "iptv" | "emby";
 export function playbackSourceType(id: string) {
@@ -63,7 +63,7 @@ function related(key: QueryKey, id: string, user: string) {
       ].includes(group)
     )
       return true;
-    const path = group === "catalog-page" ? third :
+    const path = group === "catalog-page" ? key[3] :
       group === "discovery" || group === "integrations" ? second : group;
     if (typeof path !== "string" || !path.startsWith("/api/")) return false;
     const { pathname, searchParams } = new URL(path, location.origin);
@@ -101,6 +101,7 @@ function applyChange(user: string, change: Change, local: boolean) {
       queryKey,
       (previous) =>
         previous && {
+          ...previous,
           plugins: previous.plugins.map((p) =>
             p.id === change.id ? { ...p, enabled: change.enabled } : p,
           ),
@@ -129,6 +130,46 @@ function applyChange(user: string, change: Change, local: boolean) {
   void client.invalidateQueries({ queryKey });
 }
 
+function recheckCatalog() {
+  const queryKey = [endpoint];
+  void client.cancelQueries({ queryKey }, { revert: false });
+  client.removeQueries({ queryKey, type: "inactive" });
+  client.setQueriesData<Catalog>({ queryKey, type: "active" }, (previous) =>
+    previous && { ...previous, checkingCmsAccess: true },
+  );
+  return client.invalidateQueries({ queryKey });
+}
+
+function broadcast(data: object) {
+  if (channel) channel.postMessage(data);
+  else
+    try {
+      localStorage.setItem(syncKey, JSON.stringify(data));
+      localStorage.removeItem(syncKey);
+    } catch {
+      /* Optional when this browser disallows local storage. */
+    }
+}
+
+export function refreshPluginCatalog() {
+  const refreshed = recheckCatalog();
+  broadcast({ catalog: true });
+  return refreshed;
+}
+
+export async function fetchCatalogPage<T>(url: string, signal: AbortSignal, user: string, configVersion?: string) {
+  try {
+    return await api<T>(url, { signal, cache: "no-store" });
+  } catch (error) {
+    // A response under newer permissions must never populate this configuration's cache.
+    if (error instanceof ApiError && error.status === 412 && configVersion) {
+      const current = client.getQueryData<Catalog>(listKey(user));
+      if (current?.configVersion === configVersion && !current.checkingCmsAccess) void recheckCatalog();
+    }
+    throw error;
+  }
+}
+
 function useCatalog(user: string, child: boolean) {
   const list = useQuery({
     queryKey: child ? ["/api/sources", user, "child"] : listKey(user),
@@ -144,9 +185,12 @@ function useCatalog(user: string, child: boolean) {
   useEffect(() => {
     if (child) return;
     function receive(data: unknown) {
+      if (!data || typeof data !== "object") return;
+      if ("catalog" in data && data.catalog === true) {
+        void recheckCatalog();
+        return;
+      }
       if (
-        !data ||
-        typeof data !== "object" ||
         !("user" in data) ||
         data.user !== user ||
         !("id" in data) ||
@@ -157,7 +201,7 @@ function useCatalog(user: string, child: boolean) {
         return;
       applyChange(user, { id: data.id, enabled: data.enabled }, false);
     }
-    const broadcast = (event: MessageEvent) => receive(event.data);
+    const onMessage = (event: MessageEvent) => receive(event.data);
     function storage(event: StorageEvent) {
       if (event.key !== syncKey || !event.newValue) return;
       try {
@@ -166,19 +210,21 @@ function useCatalog(user: string, child: boolean) {
         /* Ignore malformed notifications. */
       }
     }
-    channel?.addEventListener("message", broadcast);
+    channel?.addEventListener("message", onMessage);
     window.addEventListener("storage", storage);
     return () => {
-      channel?.removeEventListener("message", broadcast);
+      channel?.removeEventListener("message", onMessage);
       window.removeEventListener("storage", storage);
     };
   }, [user, child]);
   const catalog = list.isSuccess ? list.data.plugins : undefined;
+  const checkingCmsAccess = list.isSuccess && list.data.checkingCmsAccess === true;
   const permissions = useMemo(() => {
     if (!catalog) return;
-    const enabled = new Set(catalog.filter((p) => p.enabled).map((p) => p.id));
+    const confirmed = checkingCmsAccess ? catalog.filter(({ id }) => !id.startsWith("cms:")) : catalog;
+    const enabled = new Set(confirmed.filter((p) => p.enabled).map((p) => p.id));
     const rows = (prefix: string) =>
-      catalog.filter((p) => p.id.startsWith(prefix));
+      confirmed.filter((p) => p.id.startsWith(prefix));
     const sourceGroup = (prefix: string) => {
       const plugins = rows(prefix);
       const sources: Source[] = plugins
@@ -199,8 +245,9 @@ function useCatalog(user: string, child: boolean) {
       iptv: sourceGroup("iptv:"),
       emby: sourceGroup("emby:"),
     };
-  }, [catalog]);
-  return { list, permissions, user };
+  }, [catalog, checkingCmsAccess]);
+  const configVersion = list.isSuccess && !checkingCmsAccess ? list.data.configVersion : undefined;
+  return { list, permissions, user, configVersion, checkingCmsAccess };
 }
 const Context = createContext<ReturnType<typeof useCatalog> | null>(null);
 export function PluginSettings({
@@ -226,15 +273,17 @@ export function usePluginEnabled(id: string): boolean | undefined {
 export function useEnabledSourceKeys(
   kind: SourceKind,
 ): ReadonlySet<string> | undefined {
-  return useContext(Context)?.permissions?.[kind].keys;
+  const context = useContext(Context);
+  return kind === "playback" && context?.checkingCmsAccess ? undefined : context?.permissions?.[kind].keys;
 }
 export function usePluginSources(kind: SourceKind) {
-  const { list, permissions } = usePlugins();
+  const { list, permissions, checkingCmsAccess } = usePlugins();
+  const checking = kind === "playback" && checkingCmsAccess;
   return {
     data: permissions?.[kind].sources,
     available: permissions?.[kind].available || 0,
-    isPending: list.isPending,
-    isSuccess: list.isSuccess,
+    isPending: list.isPending || checking,
+    isSuccess: list.isSuccess && !checking,
     isError: list.isError,
     error: list.error,
     refetch: list.refetch,
@@ -279,13 +328,5 @@ export async function setPluginEnabled(
   }
   if (change.id !== id || change.enabled !== enabled) throw new SyntaxError();
   applyChange(user, change, true);
-  const data = { user, ...change };
-  if (channel) channel.postMessage(data);
-  else
-    try {
-      localStorage.setItem(syncKey, JSON.stringify(data));
-      localStorage.removeItem(syncKey);
-    } catch {
-      /* Optional when this browser disallows local storage. */
-    }
+  broadcast({ user, ...change });
 }

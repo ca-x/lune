@@ -140,6 +140,15 @@ async fn search_serves_first_source_while_another_is_waiting_and_caches_success(
             .body(axum::body::Body::empty())
             .unwrap()
     };
+    let stale = router
+        .clone()
+        .oneshot(request(
+            "/api/source-browser/list?source=fast&expectedConfigVersion=stale",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(hits.load(Ordering::Relaxed), 0);
     let response = router
         .clone()
         .oneshot(request("/api/search/ws?q=one"))
@@ -193,6 +202,29 @@ fn applies_user_and_group_source_overrides_before_listing_or_playback() {
     cfg["UserConfig"]["Users"][0]["enabledApis"] = json!([]);
     assert_eq!(keys(&cfg, "u"), ["b", "c"]);
     assert_eq!(keys(&cfg, "other"), ["a", "c"]);
+}
+
+#[test]
+fn cms_subscription_age_labels_follow_the_viewers_source_permissions() {
+    let config = json!({
+        "api_site": {
+            "ordinary": {"name":"影片资料馆", "api":"https://films.test/"},
+            "labelled": {"name":"🔞片源", "api":"https://labelled.test/"},
+            "edited": {"name":"片源 🔞", "api":"https://edited.test/", "is_adult":false}
+        },
+        "UserConfig": {"Users":[{"username":"permitted","showAdultContent":true}]}
+    });
+    let hidden = Sources::new(&config, "other");
+    assert_eq!(hidden.sites.len(), 1);
+    assert!(hidden.site("ordinary").is_ok());
+
+    let allowed = Sources::new(&config, "permitted");
+    for key in ["labelled", "edited"] {
+        let site = allowed.site(key).unwrap();
+        assert!(site.adult);
+        assert!(allowed.include_adult_categories(site));
+        assert!(!site.child_allowed());
+    }
 }
 
 #[tokio::test]

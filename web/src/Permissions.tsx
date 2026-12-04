@@ -13,6 +13,7 @@ import {
   type Site,
 } from "./api";
 import { useText } from "./preferences";
+import { refreshPluginCatalog } from "./plugins";
 import { ListSkeleton } from "./ListSkeleton";
 import { Button, Problem, TextInput, Waiting } from "./ui";
 
@@ -1000,7 +1001,7 @@ function Panel({ me, sourcesOnly }: { me: Session; sourcesOnly: boolean }) {
       try {
         await Promise.all([
           client.invalidateQueries({ queryKey: [USERS] }),
-          client.invalidateQueries({ queryKey: ["/api/plugins"] }),
+          refreshPluginCatalog(),
           ...(owner
             ? [
                 client.invalidateQueries({ queryKey: [SITE] }),

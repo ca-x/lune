@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, client, message, query, type Film, type Session } from "./api";
+import { client, message, query, type Film, type Session } from "./api";
 
-import { useEnabledSourceKeys, usePlugins } from "./plugins";
+import { fetchCatalogPage, useEnabledSourceKeys, usePlugins } from "./plugins";
 import { text } from "./preferences";
 
 type Progress = {
@@ -27,11 +27,10 @@ function mergeResults(previous: Film[], incoming: Film[]) {
 }
 
 export function useSourceSearch(term: string, fluid: boolean) {
-  const user = client.getQueryData<Session>(["/api/session"])?.username;
-  const { list } = usePlugins();
+  const { list, user, configVersion } = usePlugins();
   const sources = useEnabledSourceKeys("playback");
   const scope = sources && JSON.stringify(Array.from(sources).sort());
-  const key = ["source-search", user, term, fluid, scope] as const;
+  const key = ["source-search", user, configVersion, term, fluid, scope] as const;
   const id = JSON.stringify(key);
   const [attempt, retry] = useState(0);
   const [view, render] = useState<{ id: string; progress: Progress }>();
@@ -40,7 +39,8 @@ export function useSourceSearch(term: string, fluid: boolean) {
     if (!term.trim() || !scope) return;
     const allowed = new Set<string>(JSON.parse(scope));
     if (!allowed.size) return;
-    const queryKey = ["source-search", user, term, fluid, scope];
+    const queryKey = ["source-search", user, configVersion, term, fluid, scope];
+    const params = { q: term, expectedUser: user, expectedConfigVersion: configVersion };
     const cached = client.getQueryState<Progress>(queryKey);
     if (
       attempt === 0 &&
@@ -84,9 +84,8 @@ export function useSourceSearch(term: string, fluid: boolean) {
     update({});
     async function basic() {
       try {
-        const data = await api<{ results: Film[]; failedSources?: string[] }>(
-          query("/api/search", { q: term }),
-          { signal: controller.signal },
+        const data = await fetchCatalogPage<{ results: Film[]; failedSources?: string[] }>(
+          query("/api/search", params), controller.signal, user, configVersion,
         );
         const failed = new Set(data.failedSources);
         update({
@@ -104,7 +103,7 @@ export function useSourceSearch(term: string, fluid: boolean) {
       }
     }
     if (fluid && typeof EventSource !== "undefined") {
-      stream = new EventSource(query("/api/search/ws", { q: term }));
+      stream = new EventSource(query("/api/search/ws", params));
       stream.onmessage = ({ data }) => {
         if (!active) return;
         let event;
@@ -151,7 +150,7 @@ export function useSourceSearch(term: string, fluid: boolean) {
       controller.abort();
       stream?.close();
     };
-  }, [id, user, term, fluid, scope, attempt]);
+  }, [id, user, configVersion, term, fluid, scope, attempt]);
   if (list.isError)
     return {
       progress: { ...empty, finished: true, error: message(list.error) },

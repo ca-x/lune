@@ -1,6 +1,7 @@
 import { useEnabledSourceKeys, usePluginEnabled } from "./plugins";
 import type { Catalogue } from "./providerRoutes";
 import { useProviderPoster } from "./useProviderPoster";
+import { useTabListLimit } from "./TabProgress";
 import { useState, type ReactNode, type ComponentProps } from "react";
 import { Link } from "react-router-dom";
 import { Button as AriaButton, Input } from "react-aria-components";
@@ -104,7 +105,7 @@ export function Grid({
   initialLimit?: number;
   searchFrom?: string;
 }) {
-  const [limit, setLimit] = useState(initialLimit),
+  const [limit, setLimit] = useTabListLimit(initialLimit),
     visible = Math.max(limit, initialLimit),
     t = useText();
   return (

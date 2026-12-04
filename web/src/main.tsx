@@ -4,7 +4,6 @@ import {
   lazy,
   Suspense,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
@@ -22,7 +21,6 @@ import {
   Route,
   Routes,
   useLocation,
-  useNavigationType,
   useNavigate,
 } from "react-router-dom";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -56,6 +54,7 @@ import { CustomCollection } from "./collections";
 import { Browse, Personal, SearchView } from "./library";
 import { QuickSearch } from "./QuickSearch";
 import { AccountMenu, Preferences } from "./AccountMenu";
+import { TabProgressContext, useTabProgress } from "./TabProgress";
 import { kidsDestination } from "./kidsRoutes";
 import type { KidsLoginStatus } from "./KidsLogin";
 import { onExternalSessionChange, parentalLogin, readSession, sessionKey, signIn, signOut } from "./sessionScope";
@@ -260,13 +259,7 @@ function Shell({
     nav = useNavigate(),
     loc = useLocation(),
     [err, setErr] = useState("");
-  const navigation = useNavigationType(),
-    previousPath = useRef(loc.pathname);
-  useLayoutEffect(() => {
-    if (loc.pathname !== previousPath.current && navigation !== "POP")
-      window.scrollTo({ top: 0, behavior: "instant" });
-    previousPath.current = loc.pathname;
-  }, [loc.pathname, navigation]);
+  const progress = useTabProgress();
   useEffect(() => {
     const sync = () => {
       void flush(user.username, true);
@@ -312,7 +305,7 @@ function Shell({
       <header className="top">
         <div className="nav-wrap">
           <Link
-            to="/"
+            {...progress.destination("/")}
             aria-label={t(
               `${localizedSiteName(site.SiteName)}首页`,
               `${localizedSiteName(site.SiteName)} home`,
@@ -328,7 +321,7 @@ function Shell({
           >
             <span ref={navGlint} className="primary-nav-glint" aria-hidden="true" />
             {tabs.map(([url, label, Icon]) => (
-              <NavLink key={url} to={url} end>
+              <NavLink key={url} {...progress.destination(url)} end>
                 <Icon size={17} />
                 {label}
               </NavLink>
@@ -347,15 +340,16 @@ function Shell({
           loc.pathname === "/play" ? "workspace watch-page" : "workspace"
         }
         key={loc.pathname}
+        ref={progress.main}
       >
-        {children}
+        <TabProgressContext.Provider value={progress.visit}>{children}</TabProgressContext.Provider>
       </main>
       <nav
         className="bottom-nav"
         aria-label={t("移动导航", "Mobile navigation")}
       >
         {tabs.map(([url, label, Icon]) => (
-          <NavLink key={url} to={url} end>
+          <NavLink key={url} {...progress.destination(url)} end>
             <Icon size={20} />
             {label}
           </NavLink>

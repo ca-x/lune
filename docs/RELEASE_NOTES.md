@@ -1,4 +1,12 @@
-# 月白 0.3.16 · LUNE 0.3.16
+# 月白 0.3.17 · LUNE 0.3.17
+
+- 修复从搜索返回片库时偶发的封面闪现。调整片源权限后，片库和搜索会按当前权限刷新。
+- 切换主导航标签时记住各页的浏览位置。返回时恢复页码、滚动位置和已展开的列表。
+
+- Fix a brief poster flash when returning from search to the library. The library and search refresh when source permissions change.
+- Main navigation tabs remember where you left off. Returning to a tab restores the page number, scroll position, and expanded list.
+
+## 月白 0.3.16 · LUNE 0.3.16
 
 - 对齐直播页的管理入口、直播源选择器和频道筛选控件。窄屏时将直播源操作放到标题下方。
 - 移除「发现 → 纪录片」中没有可选条件时的空白筛选栏。

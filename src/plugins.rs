@@ -285,7 +285,10 @@ async fn list(
     for entry in &mut entries {
         entry.enabled = preferences::default_enabled(&entry.id) != exceptions.contains(&entry.id);
     }
-    Ok(Json(json!({"plugins": entries})))
+    Ok(Json(json!({
+        "plugins": entries,
+        "configVersion": crate::config::version(&config),
+    })))
 }
 
 #[derive(Deserialize, Serialize)]

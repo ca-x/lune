@@ -99,14 +99,16 @@ impl Source {
                 return;
             };
             let attr = |k: &str| v[k].as_str().unwrap_or_default().trim().to_owned();
+            let name = v["name"].as_str().unwrap_or(key);
             sources.push(Source {
                 mirrors: None,
                 key: key.into(),
                 disabled: v["disabled"] == true,
-                adult: v["is_adult"] == true,
+                // CMS subscriptions can label whole sources in their names without a flag.
+                adult: v["is_adult"] == true || (address == "api" && name.contains('🔞')),
                 short_drama: v["type"] == "shortdrama",
                 weight: v["weight"].as_u64().unwrap_or(50).min(100),
-                name: v["name"].as_str().unwrap_or(key).to_string(),
+                name: name.to_owned(),
                 address: endpoint.trim().into(),
                 detail: attr("detail"),
                 epg: attr("epg"),
@@ -436,22 +438,31 @@ impl axum::extract::FromRequestParts<AppState> for Sources {
             .extensions
             .get::<crate::account::User>()
             .ok_or(Failure(StatusCode::UNAUTHORIZED, "Unauthorized"))?;
-        if let Some(query) = parts.uri.query()
-            && url::form_urlencoded::parse(query.as_bytes())
-                .any(|(key, name)| key == "expectedUser" && name != user.username)
+        let mut expected_version = None;
+        for (key, value) in
+            url::form_urlencoded::parse(parts.uri.query().unwrap_or_default().as_bytes())
         {
-            return Err(Failure(StatusCode::CONFLICT, "Active account changed"));
+            match key.as_ref() {
+                "expectedUser" if value != user.username => {
+                    return Err(Failure(StatusCode::CONFLICT, "Active account changed"));
+                }
+                "expectedConfigVersion" => expected_version = Some(value),
+                _ => {}
+            }
         }
-        let mut sources = Self::for_user(
-            state,
-            &state
-                .config()
-                .await
-                .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "读取配置失败"))?,
-            &user.username,
-        )
-        .await
-        .map_err(|err| Failure(err.0, "读取片源设置失败"))?;
+        let config = state
+            .config()
+            .await
+            .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "读取配置失败"))?;
+        if expected_version.is_some_and(|version| version != crate::config::version(&config)) {
+            return Err(Failure(
+                StatusCode::PRECONDITION_FAILED,
+                "Catalog configuration changed",
+            ));
+        }
+        let mut sources = Self::for_user(state, &config, &user.username)
+            .await
+            .map_err(|err| Failure(err.0, "读取片源设置失败"))?;
         if user.role == "child" {
             let session = crate::account::session_digest(&parts.headers)
                 .map_err(|error| Failure(error.0, "Unauthorized"))?;

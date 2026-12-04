@@ -2,14 +2,13 @@ import { useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import {
-  api,
-  client,
   query,
   type Film,
   type Listing,
-  type Session,
   type Source,
 } from "./api";
+import { fetchCatalogPage, usePlugins } from "./plugins";
+import { useTabListLimit } from "./TabProgress";
 import { Button, Poster } from "./ui";
 import { useText } from "./preferences";
 
@@ -44,11 +43,12 @@ export function useCatalogPages(
   child?: { mediaType: string; revision: string },
 ) {
   const [run] = useState(requestPool);
-  const user = client.getQueryData<Session>(["/api/session"])?.username;
+  const { user, configVersion } = usePlugins();
   const pages = useQueries({
     queries: sources.map((s) => {
+      const scope = { expectedUser: user, expectedConfigVersion: configVersion };
       const url = search
-        ? query("/api/search", { q: term, source: s.key })
+        ? query("/api/search", { q: term, source: s.key, ...scope })
         : query(
             term ? "/api/source-browser/search" : "/api/source-browser/list",
             {
@@ -56,19 +56,19 @@ export function useCatalogPages(
               page,
               ...(term ? { q: term } : { type_id: category }),
               mediaType: child?.mediaType,
-              expectedUser: child ? user : undefined,
+              ...scope,
             },
           );
       return {
-        queryKey: ["catalog-page", user, url, child?.revision],
+        queryKey: ["catalog-page", user, configVersion, url, child?.revision],
         retry: false,
         queryFn: ({ signal }: { signal: AbortSignal }) =>
           run(signal, async () => {
             if (search) {
-              const body = await api<{ results: Film[] }>(url, { signal });
+              const body = await fetchCatalogPage<{ results: Film[] }>(url, signal, user, configVersion);
               return { films: body.results, pageCount: 1 };
             }
-            const { items, meta } = await api<Listing>(url, { signal, cache: child ? "no-store" : undefined });
+            const { items, meta } = await fetchCatalogPage<Listing>(url, signal, user, configVersion);
             return {
               films:
                 page > meta.pagecount && page > 1
@@ -173,7 +173,7 @@ export function AggregateGrid({
   initialLimit?: number;
   fromCatalog?: boolean;
 }) {
-  const [limit, setLimit] = useState(48),
+  const [limit, setLimit] = useTabListLimit(48),
     t = useText();
   const visible = Math.max(initialLimit, limit);
   return (

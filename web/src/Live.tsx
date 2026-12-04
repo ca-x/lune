@@ -25,6 +25,7 @@ import { usePlugins, usePluginSources } from "./plugins";
 import { query, useApi, message, safeMedia, type Source } from "./api";
 import { Button, Empty, More, Problem } from "./ui";
 import { ListSkeleton } from "./ListSkeleton";
+import { useTabListLimit } from "./TabProgress";
 import { useText } from "./preferences";
 import IdentityDialog from "./IdentityDialog";
 import LiveViewport from "./LiveViewport";
@@ -79,7 +80,7 @@ export default function Live() {
     [term, setTerm] = useState(""),
     [group, setGroup] = useState(""),
     [favoritesOnly, setFavoritesOnly] = useState(false),
-    [limit, setLimit] = useState(60),
+    [limit, setLimit] = useTabListLimit(60),
     [panel, setPanel] = useState<ChannelPanel>("docked");
   const desktop = useSyncExternalStore(watchDesktopLayout, isDesktopLayout);
   const { user } = usePlugins();

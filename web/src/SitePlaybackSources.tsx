@@ -3,6 +3,7 @@ import { Save } from "lucide-react";
 import { api, ApiError, client, message, query, useApi } from "./api";
 import { useText } from "./preferences";
 import { ListSkeleton } from "./ListSkeleton";
+import { refreshPluginCatalog } from "./plugins";
 import { Button, Empty, Problem, TextInput } from "./ui";
 
 type Config = Record<string, unknown>;
@@ -194,13 +195,14 @@ export function DelegatedSourceMaintenance({ user }: { user: string }) {
         headers: { "If-Match": draft.base.revision },
         body: JSON.stringify([...draft.changes.values()]),
       });
+      void refreshPluginCatalog();
       await client.cancelQueries({ queryKey: [path], exact: true });
       client.setQueryData([path], updated);
       setDraft(undefined);
       setNotice(t("已保存", "Saved"));
       void client.invalidateQueries({ predicate: ({ queryKey: [key, endpoint] }) =>
         (key === "integrations" && typeof endpoint === "string" && /^\/api\/(emby\/|tvbox\/status)/.test(endpoint)) ||
-        (typeof key === "string" && key !== path && /^\/api\/(admin\/playback-sources|sources|source-browser|detail|plugins|discovery\/providers)/.test(key)),
+        (typeof key === "string" && key !== path && /^\/api\/(admin\/playback-sources|sources|source-browser|detail|discovery\/providers)/.test(key)),
       });
     } catch (failure) {
       setError(failure);

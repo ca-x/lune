@@ -15,7 +15,7 @@ const endpoint = "/api/search/quick";
 function QuickSearchDialog({ initial, onClose }: { initial: string; onClose: () => void }) {
   const t = useText();
   const navigate = useNavigate();
-  const { list, user } = usePlugins();
+  const { list, user, checkingCmsAccess } = usePlugins();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const titleId = useId();
@@ -29,7 +29,7 @@ function QuickSearchDialog({ initial, onClose }: { initial: string; onClose: () 
   const ordinarySources = useMemo(() => new Set(list.data?.plugins.flatMap((plugin) =>
     plugin.enabled && !plugin.adult && plugin.id.startsWith("cms:") ? [plugin.id.slice(4)] : [],
   )), [list.data]);
-  const ready = list.isSuccess && ordinarySources.size > 0;
+  const ready = list.isSuccess && !checkingCmsAccess && ordinarySources.size > 0;
   const suggestions = useQuery({
     queryKey: [endpoint, user, term],
     enabled: ready && !!term && term === debounced,

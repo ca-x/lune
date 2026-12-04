@@ -5,9 +5,8 @@ import {
   type Collection,
   type Film,
   type Saved,
-  type Session,
 } from "./api";
-import { useEnabledSourceKeys } from "./plugins";
+import { usePlugins } from "./plugins";
 
 type Artwork = { url: string; source: string };
 type Identity = Pick<Film, "id" | "source" | "title" | "year">;
@@ -39,10 +38,9 @@ function titleKey(film: Identity) {
 }
 
 // Only inspect material already received in this account. No searches or detail requests.
-function cachedArt(allowed: ReadonlySet<string> | undefined) {
+function cachedArt(allowed: ReadonlySet<string> | undefined, user: string, configVersion?: string) {
   const byId = new Map<string, Artwork>(),
     byTitle = new Map<string, Artwork>();
-  const user = client.getQueryData<Session>(["/api/session"])?.username;
   const add = (film: Film) => {
     if (!allowed?.has(film.source)) return;
     const art = artwork(
@@ -61,7 +59,7 @@ function cachedArt(allowed: ReadonlySet<string> | undefined) {
       for (const [, data] of client.getQueriesData<{
         films?: Film[];
         results?: Film[];
-      }>({ queryKey: [group, user] }))
+      }>({ queryKey: [group, user, configVersion] }))
         (data?.films || data?.results || []).forEach(add);
     }
     for (const collection of ["/api/playrecords", "/api/favorites"])
@@ -81,7 +79,8 @@ export function usePlaybackPoster(
   record?: Saved,
   favorite?: Saved,
 ) {
-  const allowed = useEnabledSourceKeys("playback");
+  const { user, configVersion, permissions } = usePlugins();
+  const allowed = permissions?.playback.keys;
   return useMemo(() => {
     if (!allowed?.has(film.source)) return;
     return (
@@ -96,20 +95,21 @@ export function usePlaybackPoster(
         favorite?.cover_source || film.source,
         allowed,
       ) ||
-      cachedArt(allowed)(film)
+      cachedArt(allowed, user, configVersion)(film)
     );
-  }, [film, record, favorite, allowed]);
+  }, [film, record, favorite, allowed, user, configVersion]);
 }
 
 export function useSavedFilms(collection?: Collection) {
-  const allowed = useEnabledSourceKeys("playback");
+  const { user, configVersion, permissions } = usePlugins();
+  const allowed = permissions?.playback.keys;
   return useMemo(() => {
     let lookup: ReturnType<typeof cachedArt> | undefined;
     return savedFilms(collection).map((film) => {
       if (!allowed?.has(film.source)) return { ...film, poster: "" };
       if (artwork(film.poster, film.poster_source || film.source, allowed))
         return film;
-      lookup ??= cachedArt(allowed);
+      lookup ??= cachedArt(allowed, user, configVersion);
       const known = lookup(film);
       return {
         ...film,
@@ -117,5 +117,5 @@ export function useSavedFilms(collection?: Collection) {
         poster_source: known?.source,
       };
     });
-  }, [collection, allowed]);
+  }, [collection, allowed, user, configVersion]);
 }

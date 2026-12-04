@@ -39,7 +39,7 @@ import IdentityDialog from "./IdentityDialog";
 import LoadingMascot from "./LoadingMascot";
 import SiteLicense from "./SiteLicense";
 import { CloudLibrarySettings } from "./CloudLibrarySettings";
-import { usePluginEnabled } from "./plugins";
+import { refreshPluginCatalog, usePluginEnabled } from "./plugins";
 import { notifyDownloadChange } from "./DownloadAction";
 const Permissions = lazy(() => import("./Permissions"));
 const SourceDiagnostics = lazy(() => import("./SourceDiagnostics"));
@@ -1004,7 +1004,7 @@ export default function Admin() {
         body: JSON.stringify(obj),
       });
       embyTokens.current.clear();
-      await config.refetch();
+      await Promise.all([config.refetch(), refreshPluginCatalog()]);
       setConflict(false);
       setChanged(false);
       setSaved(true);
@@ -1017,7 +1017,7 @@ export default function Admin() {
           (q.queryKey[0] === "integrations" && (q.queryKey[1] === "/api/tvbox/status" ||
             (typeof q.queryKey[1] === "string" && q.queryKey[1].startsWith("/api/emby/")))) ||
           (typeof q.queryKey[0] === "string" &&
-          /^\/api\/(admin\/playback-sources|server-config|sources|source-browser|live|detail|plugins|discovery\/providers|netdisk)/.test(
+          /^\/api\/(admin\/playback-sources|server-config|sources|source-browser|live|detail|discovery\/providers|netdisk)/.test(
             q.queryKey[0],
           )),
       });

@@ -39,12 +39,12 @@ import {
   type Collection,
   type Film,
   type Site,
-  type Session,
   type Saved,
   type Source,
 } from "./api";
 import { Button, Empty, Grid, More, Poster, Problem } from "./ui";
 import { ListSkeleton } from "./ListSkeleton";
+import { useTabListLimit } from "./TabProgress";
 
 import {
   AggregateGrid,
@@ -61,7 +61,7 @@ import { useSavedFilms } from "./catalogPosters";
 import { HomeDouban } from "./HomeDouban";
 import { defaultHomeLayout, HomeLayoutControls, useHomeLayout, type HomeSection } from "./HomeLayout";
 import { CategoryLinks } from "./collections";
-import { useEnabledSourceKeys, usePluginEnabled, usePluginSources } from "./plugins";
+import { useEnabledSourceKeys, usePluginEnabled, usePluginSources, usePlugins } from "./plugins";
 import { useSourceSearch } from "./useSourceSearch";
 import { useText } from "./preferences";
 import IdentityDialog from "./IdentityDialog";
@@ -642,11 +642,8 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
   );
 }
 type ReturnPosition = { scroll: number; href: string };
-function recentKey() {
-  return [
-    "viewed-search-titles",
-    client.getQueryData<Session>(["/api/session"])?.username,
-  ];
+function recentKey(user: string, configVersion?: string) {
+  return ["viewed-search-titles", user, configVersion];
 }
 function SearchResults({
   films,
@@ -665,6 +662,7 @@ function SearchResults({
     location = useLocation(),
     navigation = useNavigationType(),
     [params, setParams] = useSearchParams();
+  const { user, configVersion } = usePlugins();
   const source = params.get("source") || "";
   const [view, setView] = useState(() => {
     try {
@@ -677,7 +675,7 @@ function SearchResults({
   });
   const root = useRef<HTMLDivElement>(null),
     restored = useRef(false);
-  const returnKey = ["search-return", location.key];
+  const returnKey = ["search-return", user, configVersion, location.key];
   const position =
     navigation === "POP"
       ? client.getQueryData<ReturnPosition>(returnKey)
@@ -706,7 +704,7 @@ function SearchResults({
     const film = filtered.find((f) => hrefFor(f) === href);
     if (!film) return;
     client.setQueryData(returnKey, { scroll: window.scrollY, href });
-    client.setQueryData<Film[]>(recentKey(), (old) =>
+    client.setQueryData<Film[]>(recentKey(user, configVersion), (old) =>
       [film, ...(old || []).filter((f) => hrefFor(f) !== href)].slice(0, 8),
     );
   }
@@ -869,12 +867,13 @@ export function SearchView({ site }: { site: Site }) {
     t = useText();
   const history = useApi<string[]>("/api/searchhistory"),
     records = useApi<Collection>("/api/playrecords", !term);
+  const { user, configVersion } = usePlugins();
   const enabled = useEnabledSourceKeys("playback");
   const saved = useSavedFilms(records.data);
   const recent = Array.from(
     new Map(
       [
-        ...(client.getQueryData<Film[]>(recentKey()) || []),
+        ...(client.getQueryData<Film[]>(recentKey(user, configVersion)) || []),
         ...saved,
       ].map((f) => [filmLink(f), f]),
     ).values(),
@@ -957,7 +956,7 @@ function WatchHistory({
 }) {
   const t = useText();
   const available = useEnabledSourceKeys("playback");
-  const [limit, setLimit] = useState(48);
+  const [limit, setLimit] = useTabListLimit(48);
   const locale = t("zh-CN", "en-US");
   const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "full" });
   const timeFormat = new Intl.DateTimeFormat(locale, { timeStyle: "short", ...(!timeline && { dateStyle: "short" }) });
