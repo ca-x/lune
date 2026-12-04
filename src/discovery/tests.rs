@@ -119,6 +119,7 @@ async fn routes_gate_disabled_providers_and_reject_unknown_arguments() {
         owner: "owner".into(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let app = routes().with_state(state.clone());
@@ -216,6 +217,7 @@ async fn configured_services_call_only_the_configured_operations() {
         owner: "owner".into(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let app = routes()
@@ -337,6 +339,7 @@ async fn drama_sources_follow_the_viewers_catalog_permissions() {
         owner: "owner".into(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
     };
     for (user, expected) in [
         ("tagged", vec!["family"]),

@@ -1,5 +1,6 @@
 use crate::{
-    AppState, Error, account,
+    AppState, Error,
+    account::{self, login_name::ProviderNameSeed},
     storage::{
         self,
         entities::{entry, viewer},
@@ -77,6 +78,7 @@ pub(super) struct SignIn {
 
 pub(super) async fn sign_in(
     state: &AppState,
+    site: &account::licensing::RequestSite,
     identity: [&str; 3],
     profile: Option<Profile>,
     registration: impl Fn(&Value) -> Result<bool, Error>,
@@ -89,6 +91,11 @@ pub(super) async fn sign_in(
         && registration(&state.config().await?)?
     {
         Some(account::hash_secret(super::random()).await?)
+    } else {
+        None
+    };
+    let name_update = if profile.as_ref().is_some_and(|p| p.login_name.is_some()) {
+        Some(state.rooms.prepare_name_update().await)
     } else {
         None
     };
@@ -124,7 +131,10 @@ pub(super) async fn sign_in(
         }
         let admin = identity[0] == "oidc"
             && super::bootstrap::claim(&tx, &state.owner, identity[1]).await?;
-        account::login_name::lock_namespace(&tx).await?;
+        state
+            .licenses
+            .reserve_account(&tx, &state.owner, site)
+            .await?;
         if account::login_name::unavailable(&tx, name, None).await? {
             return Err(Error::forbidden());
         }
@@ -142,6 +152,7 @@ pub(super) async fn sign_in(
         account::permissions::new_viewer(&tx, name, None).await?;
     }
     let mut name_conflict = false;
+    let mut seeded_name = None;
     // A linked identity authenticates an existing local account. Import initial profile fields
     // only for an account originally created by this identity.
     if let Some(profile) = profile
@@ -153,7 +164,11 @@ pub(super) async fn sign_in(
                 .one(&tx)
                 .await?
                 .ok_or_else(Error::forbidden)?;
-            name_conflict = account::login_name::seed_from_provider(&tx, &row, &login_name).await?;
+            match account::login_name::seed_from_provider(&tx, &row, &login_name).await? {
+                ProviderNameSeed::Seeded => seeded_name = Some(login_name),
+                ProviderNameSeed::NewConflict => name_conflict = true,
+                ProviderNameSeed::Unchanged => {}
+            }
         }
         if let Some(nickname) = profile.nickname {
             account::profile::seed_provider_nickname(&tx, name, &nickname).await?;
@@ -162,6 +177,9 @@ pub(super) async fn sign_in(
     let token = account::issue_session(&tx, name, "f.").await?;
     account::stats::note_login(&tx, name, account::now()).await?;
     tx.commit().await?;
+    if let Some((name_update, login_name)) = name_update.zip(seeded_name) {
+        name_update.publish(name, &login_name);
+    }
     Ok(SignIn {
         response: account::with_cookie(json!({"ok":true}), &token, account::SESSION_SECONDS)?,
         name_conflict,

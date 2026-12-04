@@ -6,7 +6,7 @@ mod socket;
 mod tests;
 
 use crate::request_origin::websocket as same_origin;
-use crate::{AppState, Error, account::User};
+use crate::{AppState, Error, account::User, storage::entities::viewer};
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, State},
@@ -15,6 +15,7 @@ use axum::{
 };
 use protocol::Room;
 use rand::{RngCore, rngs::OsRng};
+use sea_orm::{DatabaseConnection, EntityTrait};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -22,6 +23,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
+use tokio::sync::{RwLock, RwLockWriteGuard};
 use url::Url;
 
 type Reply = Result<Json<Value>, Error>;
@@ -30,16 +32,54 @@ const EMPTY_TTL: Duration = Duration::from_secs(30 * 60);
 
 /// Shared room registry. The synchronous lock only protects bounded in-memory operations.
 #[derive(Clone, Default)]
-pub(crate) struct Rooms(Arc<Mutex<HashMap<String, Room>>>);
+pub(crate) struct Rooms {
+    registry: Arc<Mutex<HashMap<String, Room>>>,
+    login_names: Arc<RwLock<()>>,
+}
+
+/// Take before opening a rename transaction and publish after it commits. A room creation
+/// or join holds the read side through publishing its initial name from the database.
+pub(crate) struct LoginNameUpdate<'a> {
+    rooms: &'a Rooms,
+    _guard: RwLockWriteGuard<'a, ()>,
+}
+
+impl LoginNameUpdate<'_> {
+    pub(crate) fn publish(self, account: &str, name: &str) {
+        for room in self.rooms.lock().values_mut() {
+            room.rename(account, name);
+        }
+    }
+}
 
 impl Rooms {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Room>> {
-        self.0.lock().expect("watch room registry poisoned")
+        self.registry.lock().expect("watch room registry poisoned")
     }
-    pub(crate) fn disconnect(&self, username: &str) {
+    pub(crate) fn disconnect(&self, account: &str) {
         for room in self.lock().values() {
-            room.disconnect(username);
+            room.disconnect(account);
         }
+    }
+    pub(crate) async fn prepare_name_update(&self) -> LoginNameUpdate<'_> {
+        LoginNameUpdate {
+            rooms: self,
+            _guard: self.login_names.write().await,
+        }
+    }
+    async fn with_login_name<T>(
+        &self,
+        db: &DatabaseConnection,
+        account: &str,
+        use_name: impl FnOnce(&str) -> T,
+    ) -> Result<T, Error> {
+        let _guard = self.login_names.read().await;
+        let viewer = viewer::Entity::find_by_id(account)
+            .one(db)
+            .await?
+            .filter(|viewer| !viewer.banned)
+            .ok_or_else(Error::unauthorized)?;
+        Ok(use_name(viewer.login_name()))
     }
     fn prune(&self) -> MutexGuard<'_, HashMap<String, Room>> {
         let mut rooms = self.lock();
@@ -148,7 +188,7 @@ async fn owned(State(state): State<AppState>, Extension(user): Extension<User>) 
     let rooms = state.rooms.prune();
     let mut owned: Vec<_> = rooms
         .iter()
-        .filter(|(_, room)| room.host == user.username)
+        .filter(|(_, room)| room.host_account == user.username)
         .collect();
     owned.sort_unstable_by(|(a_id, a), (b_id, b)| a.name.cmp(&b.name).then(a_id.cmp(b_id)));
     Ok(Json(Value::Array(
@@ -165,7 +205,7 @@ async fn public_rooms(State(state): State<AppState>, Extension(user): Extension<
     let mut listed: Vec<_> = rooms.iter().filter(|(_, room)| room.listed).collect();
     listed.sort_unstable_by(|(a_id, a), (b_id, b)| a.name.cmp(&b.name).then(a_id.cmp(b_id)));
     Ok(Json(Value::Array(listed.into_iter().map(|(id, room)| {
-        json!({"id":id, "name":room.name, "host":room.host, "members":room.peers.len(), "locked":room.gate.is_some()})
+        json!({"id":id, "name":room.name, "host":room.host_name, "members":room.peers.len(), "locked":room.gate.is_some()})
     }).collect())))
 }
 
@@ -188,16 +228,27 @@ async fn create(
     if name.is_empty() || name.chars().count() > 80 {
         return Err(Error::bad("invalid_name"));
     }
-    let mut rooms = state.rooms.prune();
-    if rooms.len() >= 64 || rooms.values().filter(|r| r.host == user.username).count() >= 4 {
-        return Err(failure(StatusCode::TOO_MANY_REQUESTS, "room_limit"));
-    }
-    let id = identifier();
-    let mut room = Room::new(name.into(), user.username);
-    room.listed = body.is_public;
-    room.gate = admission::Gate::new(&id, &body.password)?;
-    rooms.insert(id.clone(), room);
-    Ok(Json(json!({"id":id})))
+    state
+        .rooms
+        .with_login_name(&state.db, &user.username, |host_name| {
+            let mut rooms = state.rooms.prune();
+            if rooms.len() >= 64
+                || rooms
+                    .values()
+                    .filter(|r| r.host_account == user.username)
+                    .count()
+                    >= 4
+            {
+                return Err(failure(StatusCode::TOO_MANY_REQUESTS, "room_limit"));
+            }
+            let id = identifier();
+            let mut room = Room::new(name.into(), &user.username, host_name);
+            room.listed = body.is_public;
+            room.gate = admission::Gate::new(&id, &body.password)?;
+            rooms.insert(id.clone(), room);
+            Ok(Json(json!({"id":id})))
+        })
+        .await?
 }
 #[derive(Deserialize)]
 struct Admission {
@@ -222,8 +273,8 @@ async fn admit(
     Ok(Json(json!({"admitted": true})))
 }
 
-fn require_admission(room: &Room, name: &str, session: &str) -> Result<(), Error> {
-    if room.allows(name, session) {
+fn require_admission(room: &Room, account: &str, session: &str) -> Result<(), Error> {
+    if room.allows(account, session) {
         Ok(())
     } else {
         Err(failure(StatusCode::LOCKED, "admission_required"))
@@ -244,7 +295,9 @@ async fn info(
         &user.username,
         &crate::account::session_digest(&headers)?,
     )?;
-    Ok(Json(json!({"id":id,"name":room.name,"host":room.host})))
+    Ok(Json(
+        json!({"id":id,"name":room.name,"host":room.host_name}),
+    ))
 }
 async fn close(
     State(state): State<AppState>,
@@ -254,7 +307,7 @@ async fn close(
     enabled(&state, &user.username).await?;
     let mut rooms = state.rooms.prune();
     let room = rooms.get(&id).ok_or_else(missing)?;
-    if room.host != user.username {
+    if room.host_account != user.username {
         return Err(Error::forbidden());
     }
     room.end("room_closed");

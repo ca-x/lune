@@ -258,7 +258,7 @@ async fn finish_import(
     let magnet = s.plugins.service::<crate::magnet::MagnetPlayer>()?;
     {
         let _cache_guard = s.catalog.fence_restore(&s.db).await?;
-        restore_checked(&s.db, &s.owner, data, Some((headers, target))).await?;
+        restore_checked(&s.db, &s.owner, data, Some((headers, target, &s.licenses))).await?;
     }
     if let Ok(archive) = s.plugins.service::<crate::player_tools::Archive>()
         && archive.prune(&s.db).await.is_err()
@@ -313,7 +313,11 @@ async fn restore(db: &DatabaseConnection, owner: &str, data: Snapshot) -> Result
     restore_checked(db, owner, data, None).await
 }
 
-type Authority<'a> = (&'a HeaderMap, Option<(&'a str, &'a str)>);
+type Authority<'a> = (
+    &'a HeaderMap,
+    Option<(&'a str, &'a str)>,
+    &'a super::licensing::Licenses,
+);
 async fn restore_checked(
     db: &DatabaseConnection,
     owner: &str,
@@ -356,7 +360,7 @@ async fn restore_checked(
         .one(&tx)
         .await?
         .ok_or_else(Error::unauthorized)?;
-    if let Some((headers, target)) = authority {
+    if let Some((headers, target, licenses)) = authority {
         if owner_model.banned {
             return Err(Error::forbidden());
         }
@@ -364,6 +368,9 @@ async fn restore_checked(
         if let Some((id, rev)) = target {
             super::remote_backup::authorize_restore(&tx, owner, id, rev).await?;
         }
+        licenses
+            .check_restore(&tx, owner, &data.users, &data.owner)
+            .await?;
     }
     super::federation::bootstrap::close(&tx).await?;
     crate::nas::index::restore(&tx, data.nas).await?;

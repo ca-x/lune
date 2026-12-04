@@ -91,6 +91,7 @@ async fn state() -> AppState {
         http: Default::default(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     crate::config::initialize(&state).await.unwrap();

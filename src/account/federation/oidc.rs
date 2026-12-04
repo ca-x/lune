@@ -480,6 +480,7 @@ pub(super) async fn callback(
     Extension(flows): Extension<Arc<Flows>>,
     path: Option<Path<String>>,
     Query(q): Query<Callback>,
+    site: crate::account::licensing::RequestSite,
     headers: HeaderMap,
 ) -> Response {
     let Some(mut grant) = browser(&headers)
@@ -532,14 +533,19 @@ pub(super) async fn callback(
             bindings::complete(&state, &headers, &p, sub.as_str(), target).await?;
             return Ok(Redirect::to(&format!("{}&oidc=linked", bindings::SETTINGS)).into_response());
         }
-        let mut session =
-            identity::sign_in(&state, ["oidc", &p.issuer, sub.as_str()], profile, |cfg| {
+        let mut session = identity::sign_in(
+            &state,
+            &site,
+            ["oidc", &p.issuer, sub.as_str()],
+            profile,
+            |cfg| {
                 if !providers(cfg).contains(&p) {
                     return Err(Error::forbidden());
                 }
                 Ok(registration(cfg, p.enable_registration))
-            })
-            .await?;
+            },
+        )
+        .await?;
         let destination = if session.name_conflict {
             "/play-stats?section=account&account=username"
         } else {

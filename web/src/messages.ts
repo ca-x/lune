@@ -17,6 +17,9 @@ export function localizedSiteName(name?: string, lang: Lang = currentLang()) {
 type Pair = readonly [zh: string, en: string];
 type Message = readonly [zh: string, en: string, ...aliases: string[]];
 const pairs: Message[] = [
+  ["当前版本的账号名额已满。", "This edition has reached its account limit.", "LICENSE_USER_LIMIT"],
+  ["当前版本的儿童账号名额已满。", "This edition has reached its child account limit.", "LICENSE_CHILD_LIMIT"],
+  ["授权与当前域名不匹配。", "The current hostname is outside the license.", "LICENSE_DOMAIN_MISMATCH"],
   ["请输入当前密码", "Enter your current password"],
   ["当前密码不正确", "Current password is incorrect"],
   ["新密码须与当前密码不同", "Choose a password different from your current one"],

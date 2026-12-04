@@ -173,7 +173,7 @@ jobs:
           docker cp lune-check:/usr/local/bin/lune ./lune
           docker cp lune-check:/usr/local/bin/lune-qbittorrent ./lune-qbittorrent
           docker cp lune-check:/usr/share/lune/qbittorrent-source ./qbittorrent-source
-          tar -czf "lune-linux-$ARCH.tar.gz" lune lune-qbittorrent qbittorrent-source
+          tar -czf "lune-linux-$ARCH.tar.gz" lune lune-qbittorrent qbittorrent-source LICENSE LICENSE-APACHE-2.0
       - uses: actions/upload-artifact@v4
         with:
           name: lune-linux-${{ matrix.arch }}

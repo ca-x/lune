@@ -4,6 +4,7 @@
 import json
 import os
 import re
+import secrets
 import sqlite3
 import sys
 from importlib import import_module
@@ -39,6 +40,21 @@ def capture(page, name):
         path = Path(folder)
         path.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=path / (name + '.png'))
+
+
+def seed_existing_child(app, policy_id):
+    # A site upgraded from older LUNE can already have more children than Selfhost can add.
+    with sqlite3.connect(app.cwd.parent / 'lune.sqlite3') as db:
+        db.execute('PRAGMA foreign_keys = ON')
+        db.execute('INSERT INTO viewers(username, hash, admin, banned, created) '
+                   'SELECT ?, hash, admin, banned, created FROM viewers WHERE username=?',
+                   ('star_reader', USERNAME))
+        db.execute('INSERT INTO child_profiles(username, hash, selection_id, display_name, daily_minutes, blocked_keywords) '
+                   'SELECT ?, hash, ?, ?, daily_minutes, ? FROM child_profiles WHERE username=?',
+                   ('star_reader', secrets.token_hex(16), 'Star Reader', '[]', USERNAME))
+        db.execute('INSERT INTO child_viewing_settings(username, time_policy_id, allowed_types, suggested_keywords, content_revision) '
+                   'VALUES (?, ?, ?, ?, ?)',
+                   ('star_reader', policy_id, '["series"]', '["Star map"]', secrets.token_hex(16)))
 
 
 def run(browser, app, upstream):
@@ -124,9 +140,11 @@ def run(browser, app, upstream):
     family = adult.request.get(origin + CHILDREN).json()
     second = next(p for p in family['timePolicies'] if p['name'] == 'Second plan')
     school = next(p for p in family['timePolicies'] if p['name'] == 'School plan')
-    assert adult.request.post(origin + CHILDREN, data={'username': 'star_reader', 'displayName': 'Star Reader',
-                              'password': PASSCODE, 'blockedKeywords': [], 'viewing': {'timePolicyId': second['id'],
-                              'allowedTypes': ['series'], 'suggestedKeywords': ['Star map']}}).ok
+    exceeded = adult.request.post(origin + CHILDREN, data={'username': 'star_reader', 'displayName': 'Star Reader',
+                                  'password': PASSCODE, 'blockedKeywords': [], 'viewing': {'timePolicyId': second['id'],
+                                  'allowedTypes': ['series'], 'suggestedKeywords': ['Star map']}})
+    assert exceeded.status == 409 and exceeded.json()['error'] == 'LICENSE_CHILD_LIMIT'
+    seed_existing_child(app, second['id'])
     parent.reload()
     expect(parent.get_by_role('heading', name='Star Reader')).to_be_visible()
     capture(parent, 'parental-settings-desktop')

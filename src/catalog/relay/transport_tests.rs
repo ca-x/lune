@@ -147,6 +147,7 @@ async fn native_playlist_probes_get_complete_local_lengths_and_extensionless_aud
         http: Client::new(),
         owner: "owner".into(),
         rooms: Default::default(),
+        licenses: Default::default(),
         catalog: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };

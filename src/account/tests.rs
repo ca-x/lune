@@ -113,6 +113,7 @@ async fn ordinary_user_cannot_read_admin_and_banned_or_revoked_sessions_lose_acc
         http: Default::default(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     create_fixture(&state.db, "viewer", "unused".into())
@@ -187,6 +188,7 @@ async fn http_register_login_group_scope_and_owner_rotation() {
         http: Default::default(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     initialize(&state, "first-secret")

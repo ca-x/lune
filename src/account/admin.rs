@@ -13,7 +13,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Reply, User, create, hash_secret, login_name, now, revoke, validate_name, validate_secret,
+    Reply, User, hash_secret, insert_viewer, licensing::RequestSite, login_name, now, revoke,
+    validate_name, validate_secret,
 };
 use crate::{
     AppState, Error,
@@ -109,6 +110,7 @@ struct AccountSnapshot {
 async fn manage(
     State(s): State<AppState>,
     Extension(operator): Extension<User>,
+    site: RequestSite,
     headers: axum::http::HeaderMap,
     Json(body): Json<Action>,
 ) -> Reply {
@@ -152,6 +154,11 @@ async fn manage(
     let magnet = matches!(action, "deleteUser" | "ban")
         .then(|| s.plugins.service::<crate::magnet::MagnetPlayer>())
         .transpose()?;
+    let name_update = if action == "renameUser" {
+        Some(s.rooms.prepare_name_update().await)
+    } else {
+        None
+    };
     let tx = s.db.begin().await?;
     if action == "renameUser" {
         let mut accounts = [operator.username.as_str(), name.as_str()];
@@ -194,13 +201,15 @@ async fn manage(
     {
         return Err(Error(StatusCode::CONFLICT, "Member account changed".into()));
     }
+    let mut result = json!({"ok":true,"success":true});
     if action == "add" {
         validate_name(&name)?;
         if target.is_some() {
             return Err(Error::bad("用户名已存在"));
         }
         storage::locked_config(&tx).await?;
-        create(&tx, &name, new_hash.ok_or_else(|| Error::bad("缺少密码"))?)
+        s.licenses.reserve_account(&tx, &s.owner, &site).await?;
+        insert_viewer(&tx, &name, new_hash.ok_or_else(|| Error::bad("缺少密码"))?)
             .await
             .map_err(|err| {
                 if login_name::is_conflict(&err) {
@@ -217,14 +226,18 @@ async fn manage(
         .await?;
     } else {
         let target = target.ok_or_else(|| Error::bad("用户不存在"))?;
-        if action == "renameUser" {
+        if let Some(name_update) = name_update {
             let new_name = body
                 .options
                 .get("newUsername")
                 .and_then(Value::as_str)
-                .ok_or_else(|| Error::bad("请输入新的登录用户名"))?;
+                .ok_or_else(|| Error::bad("请输入新的登录用户名"))?
+                .trim();
             login_name::lock_namespace(&tx).await?;
-            login_name::rename(&tx, &target, new_name.trim(), login_name::RenameBy::Admin).await?;
+            login_name::rename(&tx, &target, new_name, login_name::RenameBy::Admin).await?;
+            tx.commit().await?;
+            name_update.publish(&name, new_name);
+            return Ok(Json(result));
         } else if action == "deleteUser" {
             storage::remove_viewer(&tx, target).await?;
             super::permissions::delete_viewer(&tx, &name).await?;
@@ -250,7 +263,6 @@ async fn manage(
     {
         tracing::warn!("offline video cleanup will be retried at the next download");
     }
-    let mut result = json!({"ok":true,"success":true});
     if let Some(player) = magnet {
         let cleanup = tokio::time::timeout(
             std::time::Duration::from_secs(2),

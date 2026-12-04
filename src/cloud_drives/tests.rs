@@ -267,6 +267,7 @@ async fn server(bytes: Bytes) -> Server {
         http: Default::default(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: plugins::Runtime::start().await.unwrap(),
     };
     storage::seed_config(&state.db, json!({"UserConfig":{"AllowRegister":true}}))

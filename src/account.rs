@@ -10,6 +10,7 @@ mod home_douban;
 mod home_layout;
 mod library;
 mod library_revision;
+pub(crate) mod licensing;
 mod live_favorites;
 mod login_name;
 pub(crate) mod parental;
@@ -92,6 +93,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(live_favorites::routes())
         .merge(parental::routes())
         .merge(library::routes())
+        .merge(licensing::routes())
         .merge(admin::routes())
         .merge(backup::routes())
         .merge(remote_backup::routes())
@@ -197,6 +199,14 @@ async fn create(
     hash: String,
 ) -> Result<(), sea_orm::DbErr> {
     login_name::lock_namespace(tx).await?;
+    insert_viewer(tx, name, hash).await
+}
+
+async fn insert_viewer(
+    tx: &sea_orm::DatabaseTransaction,
+    name: &str,
+    hash: String,
+) -> Result<(), sea_orm::DbErr> {
     if login_name::unavailable(tx, name, None).await? {
         return Err(sea_orm::DbErr::RecordNotInserted);
     }
@@ -383,6 +393,10 @@ pub(crate) async fn guard_restore(
         return Ok(next.run(request).await);
     }
     if !request.method().is_safe() || path.starts_with("/api/auth/oidc/callback") {
+        // The license installer takes the shared guard in its detached commit task.
+        if request.method() == axum::http::Method::PUT && path == "/api/license" {
+            return Ok(next.run(request).await);
+        }
         let _writer = background_write().await;
         return Ok(next.run(request).await);
     }
@@ -455,6 +469,7 @@ fn registration(cfg: &Value, invitation: Option<&str>) -> Result<bool, Error> {
 }
 async fn register(
     State(state): State<AppState>,
+    site: licensing::RequestSite,
     Json(c): Json<Credentials>,
 ) -> Result<Response, Error> {
     let cfg = state.config().await?;
@@ -479,7 +494,11 @@ async fn register(
         )
         .await?;
     }
-    if let Err(e) = create(&tx, &c.username, hash).await {
+    state
+        .licenses
+        .reserve_account(&tx, &state.owner, &site)
+        .await?;
+    if let Err(e) = insert_viewer(&tx, &c.username, hash).await {
         if login_name::is_conflict(&e) {
             return Err(Error::bad("用户名已被注册"));
         }

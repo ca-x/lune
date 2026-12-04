@@ -31,6 +31,7 @@ async fn state(cfg: &Value) -> AppState {
         http: Default::default(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     }
 }
@@ -132,16 +133,17 @@ async fn binding_survives_login_and_refuses_collisions_bans_and_owner() {
     .await
     .unwrap();
     assert!(
-        identity::sign_in(&state, id, None, |_| Ok(false))
+        identity::sign_in(&state, &Default::default(), id, None, |_| Ok(false))
             .await
             .is_err()
     );
+    let local = Default::default();
     let (first, second) = tokio::join!(
-        identity::sign_in(&state, id, None, |_| Ok(true)),
-        identity::sign_in(&state, id, None, |_| Ok(true))
+        identity::sign_in(&state, &local, id, None, |_| Ok(true)),
+        identity::sign_in(&state, &local, id, None, |_| Ok(true))
     );
     assert!(first.is_ok() && second.is_ok());
-    let response = identity::sign_in(&state, id, None, |_| Ok(false))
+    let response = identity::sign_in(&state, &Default::default(), id, None, |_| Ok(false))
         .await
         .unwrap()
         .response;
@@ -170,12 +172,13 @@ async fn binding_survives_login_and_refuses_collisions_bans_and_owner() {
     banned.banned = Set(true);
     banned.update(&state.db).await.unwrap();
     assert!(
-        identity::sign_in(&state, id, None, |_| Ok(true))
+        identity::sign_in(&state, &Default::default(), id, None, |_| Ok(true))
             .await
             .is_err()
     );
     let other = identity::sign_in(
         &state,
+        &Default::default(),
         ["oidc", "https://second.example", "owner"],
         None,
         |_| Ok(true),
@@ -193,7 +196,7 @@ async fn binding_survives_login_and_refuses_collisions_bans_and_owner() {
     );
     state.owner = user.username.clone();
     assert!(
-        identity::sign_in(&state, id, None, |_| Ok(true))
+        identity::sign_in(&state, &Default::default(), id, None, |_| Ok(true))
             .await
             .is_err()
     );
@@ -208,7 +211,7 @@ async fn binding_survives_login_and_refuses_collisions_bans_and_owner() {
         .await
         .unwrap();
     assert!(
-        identity::sign_in(&state, id, None, |_| Ok(true))
+        identity::sign_in(&state, &Default::default(), id, None, |_| Ok(true))
             .await
             .is_err()
     );
@@ -738,7 +741,7 @@ fn expired_state_cannot_be_consumed() {
 async fn provider_session_can_set_a_local_secret_once_and_keep_its_binding() {
     let state = state(&json!({})).await;
     let id = ["oidc", ISSUER, "profile-fixture"];
-    let first = identity::sign_in(&state, id, None, |_| Ok(true))
+    let first = identity::sign_in(&state, &Default::default(), id, None, |_| Ok(true))
         .await
         .unwrap()
         .response;
@@ -788,7 +791,7 @@ async fn provider_session_can_set_a_local_secret_once_and_keep_its_binding() {
     )
     .await;
     assert_eq!(login.status(), StatusCode::OK);
-    let again = identity::sign_in(&state, id, None, |_| Ok(false))
+    let again = identity::sign_in(&state, &Default::default(), id, None, |_| Ok(false))
         .await
         .unwrap()
         .response;
@@ -829,9 +832,12 @@ async fn fresh_default_owner_bootstrap_is_single_use_and_never_reopens_on_upgrad
     let recovery = random();
     account::initialize(&fresh, &recovery).await.unwrap();
     account::initialize(&fresh, &recovery).await.unwrap();
+    let local = Default::default();
     let (a, b) = tokio::join!(
-        identity::sign_in(&fresh, ["oidc", ISSUER, "alpha"], None, |_| Ok(true)),
-        identity::sign_in(&fresh, ["oidc", ISSUER, "beta"], None, |_| Ok(true))
+        identity::sign_in(&fresh, &local, ["oidc", ISSUER, "alpha"], None, |_| Ok(
+            true
+        )),
+        identity::sign_in(&fresh, &local, ["oidc", ISSUER, "beta"], None, |_| Ok(true))
     );
     let mut roles = Vec::new();
     for response in [a.unwrap(), b.unwrap()] {
@@ -853,10 +859,16 @@ async fn fresh_default_owner_bootstrap_is_single_use_and_never_reopens_on_upgrad
     .await
     .unwrap();
     account::initialize(&upgraded, &recovery).await.unwrap();
-    let r = identity::sign_in(&upgraded, ["oidc", ISSUER, "admin"], None, |_| Ok(true))
-        .await
-        .unwrap()
-        .response;
+    let r = identity::sign_in(
+        &upgraded,
+        &Default::default(),
+        ["oidc", ISSUER, "admin"],
+        None,
+        |_| Ok(true),
+    )
+    .await
+    .unwrap()
+    .response;
     let mut h = HeaderMap::new();
     h.insert(header::COOKIE, cookie(&r).parse().unwrap());
     assert_eq!(
@@ -993,10 +1005,16 @@ async fn binding_requires_original_local_session_and_survives_a_closed_registrat
         let replay = call(&app, &path, &[("cookie", &cookies)], None).await;
         assert!(location(&replay).contains("failed"));
     }
-    let resp = identity::sign_in(&state, ["oidc", ISSUER, "owner"], None, |_| Ok(false))
-        .await
-        .unwrap()
-        .response;
+    let resp = identity::sign_in(
+        &state,
+        &Default::default(),
+        ["oidc", ISSUER, "owner"],
+        None,
+        |_| Ok(false),
+    )
+    .await
+    .unwrap()
+    .response;
     let mut h = HeaderMap::new();
     h.insert(header::COOKIE, cookie(&resp).parse().unwrap());
     let user = account::authenticate(&state, &h).await.unwrap();
@@ -1025,8 +1043,14 @@ async fn binding_requires_original_local_session_and_survives_a_closed_registrat
     );
     assert!(account::authenticate(&state, &h).await.is_err());
     assert!(
-        identity::sign_in(&state, ["oidc", ISSUER, "owner"], None, |_| Ok(false))
-            .await
-            .is_err()
+        identity::sign_in(
+            &state,
+            &Default::default(),
+            ["oidc", ISSUER, "owner"],
+            None,
+            |_| Ok(false)
+        )
+        .await
+        .is_err()
     );
 }

@@ -105,6 +105,7 @@ impl Fixture {
             owner: "owner".into(),
             catalog: Default::default(),
             rooms: Default::default(),
+            licenses: Default::default(),
             plugins: crate::plugins::Runtime::start().await.unwrap(),
         };
         let app = crate::app(state.clone());

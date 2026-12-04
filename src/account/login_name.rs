@@ -79,19 +79,32 @@ fn name_conflict() -> Error {
     Error(StatusCode::CONFLICT, "该登录用户名已被使用".into())
 }
 
+pub(super) enum ProviderNameSeed {
+    Unchanged,
+    Seeded,
+    NewConflict,
+}
+
 pub(super) async fn seed_from_provider(
     tx: &DatabaseTransaction,
     viewer: &viewer::Model,
     name: &str,
-) -> Result<bool, DbErr> {
-    if viewer.login_name.is_none() && validate_name(name).is_ok() {
-        lock_namespace(tx).await?;
-        if unavailable(tx, name, Some(&viewer.username)).await? {
-            return profile::flag_provider_name_conflict(tx, &viewer.username).await;
-        }
-        set(tx, viewer, name, NameChange::Original).await?;
+) -> Result<ProviderNameSeed, DbErr> {
+    if viewer.login_name.is_some() || validate_name(name).is_err() {
+        return Ok(ProviderNameSeed::Unchanged);
     }
-    Ok(false)
+    lock_namespace(tx).await?;
+    if unavailable(tx, name, Some(&viewer.username)).await? {
+        return Ok(
+            if profile::flag_provider_name_conflict(tx, &viewer.username).await? {
+                ProviderNameSeed::NewConflict
+            } else {
+                ProviderNameSeed::Unchanged
+            },
+        );
+    }
+    set(tx, viewer, name, NameChange::Original).await?;
+    Ok(ProviderNameSeed::Seeded)
 }
 
 const COLORS: &[&str] = &[
@@ -217,6 +230,7 @@ pub(super) async fn change(
     if matches!(user.role, "owner" | "child") {
         return Err(Error::forbidden());
     }
+    let name_update = state.rooms.prepare_name_update().await;
     let tx = state.db.begin().await?;
     storage::lock_viewer(&tx, &user.username).await?;
     super::lock_live_session(&tx, &user.username, &headers).await?;
@@ -226,8 +240,10 @@ pub(super) async fn change(
         .await?
         .filter(|v| !v.banned && v.hash != super::parental::CHILD_VIEWER)
         .ok_or_else(Error::unauthorized)?;
-    rename(&tx, &viewer, input.username.trim(), RenameBy::Viewer).await?;
+    let name = input.username.trim();
+    rename(&tx, &viewer, name, RenameBy::Viewer).await?;
     tx.commit().await?;
+    name_update.publish(&user.username, name);
     Ok(Json(json!({"ok":true})))
 }
 

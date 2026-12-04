@@ -65,7 +65,11 @@ pub(super) struct Candidate {
 #[derive(Serialize)]
 pub(super) struct Peer {
     id: String,
+    #[serde(skip)]
+    account: String,
     name: String,
+    #[serde(rename = "isHost")]
+    is_host: bool,
     mic: bool,
     screen: bool,
     #[serde(skip)]
@@ -83,7 +87,8 @@ impl Peer {
 
 pub(super) struct Room {
     pub name: String,
-    pub host: String,
+    pub host_account: String,
+    pub host_name: String,
     pub listed: bool,
     pub gate: Option<super::admission::Gate>,
     pub peers: BTreeMap<String, Peer>,
@@ -100,10 +105,11 @@ pub(super) struct Connection {
     pub cancel: watch::Receiver<&'static str>,
 }
 impl Room {
-    pub(super) fn new(name: String, host: String) -> Self {
+    pub(super) fn new(name: String, host_account: &str, host_name: &str) -> Self {
         Self {
             name,
-            host,
+            host_account: host_account.to_owned(),
+            host_name: host_name.to_owned(),
             listed: false,
             gate: None,
             peers: BTreeMap::new(),
@@ -114,8 +120,8 @@ impl Room {
             sequence: 0,
         }
     }
-    pub(super) fn allows(&self, name: &str, session: &str) -> bool {
-        self.host == name || self.gate.as_ref().is_none_or(|gate| gate.allows(session))
+    pub(super) fn allows(&self, account: &str, session: &str) -> bool {
+        self.host_account == account || self.gate.as_ref().is_none_or(|gate| gate.allows(session))
     }
     fn position(&self) -> f64 {
         self.playback.position
@@ -145,10 +151,26 @@ impl Room {
         }
     }
     fn presence(&self) {
-        self.broadcast(json!({"type":"peers","peers":self.members()}));
+        self.broadcast(json!({"type":"peers","host":self.host_name,"peers":self.members()}));
     }
-    pub(super) fn disconnect(&self, username: &str) {
-        for peer in self.peers.values().filter(|peer| peer.name == username) {
+    pub(super) fn rename(&mut self, account: &str, name: &str) {
+        let mut changed = false;
+        if self.host_account == account && self.host_name != name {
+            self.host_name = name.to_owned();
+            changed = true;
+        }
+        if let Some(peer) = self.peers.values_mut().find(|peer| peer.account == account)
+            && peer.name != name
+        {
+            peer.name = name.to_owned();
+            changed = true;
+        }
+        if changed {
+            self.presence();
+        }
+    }
+    pub(super) fn disconnect(&self, account: &str) {
+        if let Some(peer) = self.peers.values().find(|peer| peer.account == account) {
             peer.cancel.send_replace("rooms_disabled");
         }
     }
@@ -157,14 +179,19 @@ impl Room {
             peer.cancel.send_replace(reason);
         }
     }
-    pub(super) fn join(&mut self, name: String, ice: &Value) -> Result<Connection, &'static str> {
+    pub(super) fn join(
+        &mut self,
+        account: &str,
+        name: &str,
+        ice: &Value,
+    ) -> Result<Connection, &'static str> {
+        let is_host = account == self.host_account;
         let old_id = self
             .peers
             .values()
-            .find(|p| p.name == name)
+            .find(|p| p.account == account)
             .map(|p| p.id.clone());
-        let reserved =
-            usize::from(name != self.host && !self.peers.values().any(|p| p.name == self.host));
+        let reserved = usize::from(!is_host && !self.peers.values().any(|p| p.is_host));
         if old_id.is_none() && self.peers.len() + reserved >= PARTICIPANTS {
             return Err("room_full");
         }
@@ -178,14 +205,16 @@ impl Room {
             id.clone(),
             Peer {
                 id: id.clone(),
-                name,
+                account: account.to_owned(),
+                name: name.to_owned(),
+                is_host,
                 mic: false,
                 screen: false,
                 tx,
                 cancel: kill,
             },
         );
-        let snapshot = json!({"type":"snapshot","self":id,"name":self.name,"host":self.host,"peers":self.members(),"playback":self.timeline(),"chat":self.chat,"iceServers":ice});
+        let snapshot = json!({"type":"snapshot","self":id,"name":self.name,"host":self.host_name,"peers":self.members(),"playback":self.timeline(),"chat":self.chat,"iceServers":ice});
         self.peers[&id].send(snapshot.to_string().into());
         self.presence();
         Ok(Connection { id, inbox, cancel })
@@ -194,7 +223,7 @@ impl Room {
         let Some(old) = self.peers.remove(id) else {
             return;
         };
-        if old.name == self.host {
+        if old.is_host {
             self.pause();
         }
         self.presence();
@@ -209,7 +238,7 @@ impl Room {
     }
     pub(super) fn handle(&mut self, id: &str, message: Command) -> Result<(), &'static str> {
         let peer = self.peers.get(id).ok_or("replaced")?;
-        let host = peer.name == self.host;
+        let host = peer.is_host;
         match message {
             Command::Heartbeat => {}
             Command::Chat { text } => {
@@ -271,9 +300,9 @@ impl Room {
                 if channel == Channel::Screen {
                     let permitted = match data {
                         Signal::Offer { .. } => host && peer.screen,
-                        Signal::Answer { .. } => target.name == self.host && target.screen,
+                        Signal::Answer { .. } => target.is_host && target.screen,
                         Signal::Ice { .. } => {
-                            (host && peer.screen) || (target.name == self.host && target.screen)
+                            (host && peer.screen) || (target.is_host && target.screen)
                         }
                     };
                     if !permitted {

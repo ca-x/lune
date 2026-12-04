@@ -37,6 +37,7 @@ import { useLang, useText, type Lang } from "./preferences";
 import { localizedSiteName } from "./messages";
 import IdentityDialog from "./IdentityDialog";
 import LoadingMascot from "./LoadingMascot";
+import SiteLicense from "./SiteLicense";
 import { CloudLibrarySettings } from "./CloudLibrarySettings";
 import { usePluginEnabled } from "./plugins";
 import { notifyDownloadChange } from "./DownloadAction";
@@ -1247,6 +1248,7 @@ export default function Admin() {
         </TabPanel>}
         <TabPanel id="about">
           <SiteAbout />
+          {operator && <SiteLicense key={operator.username} session={operator} />}
         </TabPanel>
       </SettingsTabs>
     </div>

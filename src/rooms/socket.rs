@@ -1,8 +1,9 @@
 use super::{
-    AppState, Duration, Error, Instant, User, enabled, missing,
+    AppState, Duration, Error, Instant, StatusCode, User, enabled, missing,
     protocol::{Command, Connection, FRAME},
     same_origin,
 };
+use crate::{account::licensing::RequestSite, request_origin::SiteOrigin};
 use axum::{
     Extension,
     extract::{
@@ -19,16 +20,20 @@ pub(super) async fn upgrade(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
+    request_site: RequestSite,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
     let cfg = enabled(&state, &user.username).await?;
     let site = std::env::var("SITE_BASE").ok();
-    let origin = cfg["publicOrigin"]
+    let policy = cfg["publicOrigin"]
         .as_str()
         .filter(|v| !v.is_empty())
-        .or(site.as_deref());
-    if !same_origin(&headers, origin) {
+        .map_or_else(
+            || state.licenses.origin_policy(site.as_deref()),
+            |origin| SiteOrigin::Configured(Some(origin)),
+        );
+    if !same_origin(&headers, policy) {
         return Err(Error::forbidden());
     }
     let session_id = crate::account::session_digest(&headers)?;
@@ -82,6 +87,7 @@ pub(super) async fn upgrade(
                 user.username,
                 session_id,
                 Value::Array(ice),
+                request_site,
             )
         }))
 }
@@ -128,20 +134,32 @@ async fn session(
     mut socket: WebSocket,
     state: AppState,
     id: String,
-    name: String,
+    account: String,
     session_id: String,
     ice: Value,
+    request_site: RequestSite,
 ) {
+    if !state.licenses.allows_site(&request_site) {
+        finish(&mut socket, "denied").await;
+        return;
+    }
     let join = state
         .rooms
-        .prune()
-        .get_mut(&id)
-        .ok_or("room_missing")
-        .and_then(|room| {
-            if !room.allows(&name, &session_id) {
+        .with_login_name(&state.db, &account, |name| {
+            let mut rooms = state.rooms.prune();
+            let room = rooms.get_mut(&id).ok_or("room_missing")?;
+            if !room.allows(&account, &session_id) {
                 return Err("admission_required");
             }
-            room.join(name.clone(), &ice)
+            room.join(&account, name, &ice)
+        })
+        .await
+        .unwrap_or_else(|error| {
+            Err(if error.0 == StatusCode::UNAUTHORIZED {
+                "denied"
+            } else {
+                "slow_connection"
+            })
         });
     let Connection {
         id: peer,
@@ -154,7 +172,7 @@ async fn session(
             return;
         }
     };
-    if enabled(&state, &name).await.is_err() {
+    if enabled(&state, &account).await.is_err() {
         if let Some(room) = state.rooms.lock().get_mut(&id) {
             room.leave(&peer);
         }
@@ -174,13 +192,15 @@ async fn session(
             _ = cancel.changed() => break Some(*cancel.borrow()),
             _ = heartbeat.tick() => {
                 if last_seen.elapsed() > Duration::from_secs(65) {break None;}
-                if crate::account::session_user(&state, &session_id).await.is_err() {
+                if !state.licenses.allows_site(&request_site)
+                    || crate::account::session_user(&state, &session_id).await.is_err()
+                {
                     break Some("denied");
                 }
                 if let Some(gate) = state.rooms.lock().get_mut(&id).and_then(|r| r.gate.as_mut()) {
                     gate.refresh(&session_id);
                 }
-                match enabled(&state, &name).await {
+                match enabled(&state, &account).await {
                     Ok(_) => Some(Message::Text(r#"{"type":"heartbeat"}"#.into())),
                     Err(error) if error.1 == "rooms_disabled" => break Some("rooms_disabled"),
                     Err(_) => break Some("slow_connection"),
@@ -188,6 +208,7 @@ async fn session(
             }
             event = inbox.recv() => match event {Some(text)=>Some(Message::Text(text)),None=>break None},
             incoming = socket.recv() => {
+                if !state.licenses.allows_site(&request_site) {break Some("denied");}
                 last_seen = Instant::now();
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
@@ -205,13 +226,16 @@ async fn session(
                 None
             }
         };
-        if let Some(message) = outgoing
-            && !matches!(
+        if let Some(message) = outgoing {
+            if !state.licenses.allows_site(&request_site) {
+                break Some("denied");
+            }
+            if !matches!(
                 timeout(Duration::from_secs(5), socket.send(message)).await,
                 Ok(Ok(()))
-            )
-        {
-            break None;
+            ) {
+                break None;
+            }
         }
     };
     if let Some(room) = state.rooms.lock().get_mut(&id) {

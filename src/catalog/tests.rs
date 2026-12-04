@@ -124,6 +124,7 @@ async fn search_serves_first_source_while_another_is_waiting_and_caches_success(
         owner: "admin".into(),
         catalog: Catalog::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let router = routes()
@@ -223,6 +224,7 @@ async fn diagnostics_probe_bypasses_cache_and_only_owner_can_clear_it() {
         owner: "owner".into(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let app = |name: &str, admin| {
@@ -309,6 +311,7 @@ async fn tracking_uses_exact_id_and_warm_cache_but_rechecks_current_viewer_permi
         http: Client::new(),
         owner: "owner".into(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
         catalog: Default::default(),
     };

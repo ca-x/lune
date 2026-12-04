@@ -28,16 +28,15 @@ function useRoomText(): Translate {
   return (zh, en) => (lang === 'zh' ? zh : en);
 }
 type Settings = { enabled: boolean; admin: boolean; externalConfigured: boolean; externalPageUrl?: string };
-type Peer = { id: string; name: string; mic: boolean; screen: boolean };
+type Peer = { id: string; name: string; isHost: boolean; mic: boolean; screen: boolean };
+type Presence = { host: string; peers: Peer[] };
 type Playback = { url: string; title: string; position: number; playing: boolean };
 type Timeline = Playback & { received: number };
 type Chat = { id: number; name: string; text: string; time: number };
-type Snapshot = {
+type Snapshot = Presence & {
   type: 'snapshot';
   self: string;
   name: string;
-  host: string;
-  peers: Peer[];
   chat: Chat[];
   playback: Playback;
   iceServers: RTCIceServer[];
@@ -49,7 +48,7 @@ type ServerEvent =
   | Snapshot
   | Relay
   | { type: 'heartbeat' }
-  | { type: 'peers'; peers: Peer[] }
+  | (Presence & { type: 'peers' })
   | { type: 'playback'; playback: Playback }
   | { type: 'chat'; message: Chat }
   | { type: 'error'; code: string };
@@ -178,7 +177,7 @@ class RoomMedia {
   private closed = false;
   private retry = new Map<string, number>();
   constructor(
-    private snapshot: Snapshot,
+    private snapshot: Pick<Snapshot, 'self' | 'peers' | 'iceServers'>,
     private send: Send,
     private remote: (key: string, channel: Channel, stream: MediaStream | null) => void,
     private local: (mic: boolean, screen: MediaStream | null) => void,
@@ -332,8 +331,7 @@ class RoomMedia {
     if (!peer || typeof RTCPeerConnection === 'undefined') return;
     let call = this.calls.get(id);
     if (data.type === 'offer') {
-      if (call || (channel === 'voice' ? !peer.mic : !peer.screen || peer.name !== this.snapshot.host))
-        return;
+      if (call || (channel === 'voice' ? !peer.mic : !peer.screen || !peer.isHost)) return;
       for (const [oldId, old] of this.calls)
         if (!old.outgoing && old.peer === from && old.channel === channel) this.drop(oldId);
       try {
@@ -369,7 +367,7 @@ class RoomMedia {
 
 type Remote = { channel: Channel; stream: MediaStream };
 function useConnection(id: string, attempt: number) {
-  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [snapshot, setSnapshot] = useState<Pick<Snapshot, 'name' | 'self' | 'host'> & { isHost: boolean }>();
   const [peers, setPeers] = useState<Peer[]>([]),
     [chat, setChat] = useState<Chat[]>([]);
   const [playback, setPlayback] = useState<Timeline>();
@@ -451,7 +449,12 @@ function useConnection(id: string, attempt: number) {
               send({ type: 'heartbeat' });
               break;
             case 'snapshot':
-              setSnapshot(event);
+              setSnapshot({
+                name: event.name,
+                self: event.self,
+                host: event.host,
+                isHost: event.peers.some((peer) => peer.id === event.self && peer.isHost),
+              });
               setPeers(event.peers);
               setChat(event.chat);
               timeline(event.playback);
@@ -476,6 +479,7 @@ function useConnection(id: string, attempt: number) {
               );
               break;
             case 'peers':
+              setSnapshot((previous) => previous && { ...previous, host: event.host });
               setPeers(event.peers);
               media.current?.reconcile(event.peers);
               break;
@@ -990,7 +994,7 @@ function WatchRoom({
   const actual = room.screen?.getVideoTracks()[0]?.getSettings();
   const snap = room.snapshot,
     online = room.status === 'online',
-    host = snap?.peers.find((p) => p.id === snap.self)?.name === snap?.host && !!snap;
+    host = snap?.isHost ?? false;
   const sharing = room.peers.find((p) => p.screen),
     shared = room.screen || Object.values(room.streams).find((s) => s.channel === 'screen')?.stream;
   const captureAvailable = typeof RTCPeerConnection !== 'undefined' && !!navigator.mediaDevices;
@@ -1145,7 +1149,7 @@ function WatchRoom({
                 <li key={p.id}>
                   <strong>{p.name}</strong>
                   {p.id === snap.self && <small>{t('你', 'You')}</small>}
-                  {p.name === snap.host && <small>{t('房主', 'Host')}</small>}
+                  {p.isHost && <small>{t('房主', 'Host')}</small>}
                   {p.mic && <Mic size={15} aria-label={t('麦克风已开', 'Microphone on')} />}{' '}
                   {p.screen && <Monitor size={15} aria-label={t('正在共享', 'Sharing screen')} />}
                 </li>

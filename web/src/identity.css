@@ -201,16 +201,19 @@
   border-block-start: 1px solid var(--line);
   padding-block-start: 0.9rem;
 }
-.site-about {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: clamp(1.35rem, 4vw, 2.75rem);
+.site-about,
+.site-license {
   max-inline-size: 42rem;
   padding: clamp(1.1rem, 4vw, 2rem);
   border: 1px solid var(--line);
   border-radius: 1.2rem;
   background: var(--panel);
+}
+.site-about {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: clamp(1.35rem, 4vw, 2.75rem);
 }
 .site-about-art {
   display: grid;
@@ -275,6 +278,130 @@
   .site-about-replay {
     display: none;
   }
+}
+.site-license {
+  margin-block-start: 1rem;
+}
+.site-license-header,
+.site-license-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.site-license-header {
+  justify-content: space-between;
+}
+.site-license-header h2 {
+  font-size: 1.15rem;
+}
+.site-license-status {
+  padding: 0.25rem 0.7rem;
+  border-radius: 1rem;
+  background: var(--soft);
+  color: var(--accent);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.site-license-status:is([data-status="expired"], [data-status="invalid"], [data-status="domainMismatch"]) {
+  color: var(--issue);
+}
+.site-license-edition {
+  margin-block-start: 0.35rem;
+  color: var(--text);
+  font-size: clamp(1.35rem, 3vw, 1.7rem);
+  font-weight: 680;
+}
+.site-license-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 0.9rem 1.5rem;
+  margin-block: 1rem 0;
+}
+.site-license-facts dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.site-license-facts dd {
+  margin: 0.12rem 0 0;
+  overflow-wrap: anywhere;
+  font-weight: 570;
+}
+.site-license-wide {
+  grid-column: 1 / -1;
+}
+.site-edition-guide {
+  display: grid;
+  gap: 0.65rem;
+  margin-block: 0 0.85rem;
+}
+.site-edition-guide > div {
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 0.65rem;
+}
+.site-edition-guide dt {
+  font-weight: 650;
+}
+.site-edition-guide dd {
+  color: var(--muted);
+  margin: 0.15rem 0 0;
+}
+.site-license-import {
+  border-block-start: 1px solid var(--line);
+  margin-block-start: 1.15rem;
+  padding-block-start: 1rem;
+}
+.site-license-import > p:not(:empty) {
+  margin-block-start: 0.35rem;
+  font-size: 0.875rem;
+}
+.site-license-import input[type="file"] {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+  min-block-size: 48px;
+  margin-block-start: 0.65rem;
+  border-color: var(--muted);
+  padding: 0;
+  cursor: pointer;
+}
+.site-license-import input[aria-invalid="true"] {
+  border-color: var(--issue);
+}
+.site-license-import input::file-selector-button {
+  min-block-size: 46px;
+  margin-inline-end: 0.65rem;
+  padding-inline: 0.75rem;
+  border: 0;
+  border-inline-end: 1px solid var(--line);
+  color: var(--text);
+  background: var(--soft);
+  font: inherit;
+  cursor: inherit;
+}
+.site-license-import input:disabled,
+.site-license-actions button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+.site-license-import .site-license-error {
+  color: var(--issue);
+}
+.site-license-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.8rem;
+  margin-block-start: 0.75rem;
+}
+.site-license-actions :is(button, a),
+.site-license-block footer a {
+  min-block-size: 48px;
+}
+.site-license-block h1 {
+  margin-block-end: 0.6rem;
+  font-size: 1.5rem;
+  letter-spacing: -0.025em;
 }
 .identity-block,
 .permissions .perm-sections > section {

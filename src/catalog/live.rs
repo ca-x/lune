@@ -472,6 +472,7 @@ mod tests {
             http: reqwest::Client::new(),
             owner: "owner".into(),
             rooms: Default::default(),
+            licenses: Default::default(),
             plugins: crate::plugins::Runtime::start().await.unwrap(),
             catalog: Default::default(),
         };

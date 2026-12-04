@@ -1,4 +1,14 @@
-# 月白 0.3.13 · LUNE 0.3.13
+# 月白 0.3.14 · LUNE 0.3.14
+
+- 「一起看」同步当前登录用户名。房间内改名后，在线成员立即看到新名字，房主保留播放控制权限。
+- 新增 Selfhost、专业版和旗舰版离线授权。站长可在「关于」查看有效期、允许的域名及账号名额，并导入升级文件。
+- 专业版绑定一个具体域名，旗舰版也可用 `*` 允许任意域名。域名限制覆盖登录、会话和视频播放。个人非商业自托管与商业授权的使用条件见仓库许可条款。
+
+- Watch Together updates participant names live when a sign-in name changes. Hosts keep their playback controls.
+- Offline licensing adds Selfhost, Professional and Ultimate. The owner can check expiry, allowed domains and account capacity in About and import an upgrade file.
+- Professional licenses require one hostname. Ultimate licenses can also use `*` for any domain. Domain restrictions cover sign-in, active sessions and video playback. See the software license terms for personal self-hosting and commercial use.
+
+## 月白 0.3.13 · LUNE 0.3.13
 
 - OIDC 登录读取标准用户名和昵称。用户名已被占用时，登录完成后可挑选一个经过可用性检查的建议，也可自行输入。
 - 账号设置支持自助修改一次登录用户名。管理员可多次修改其有权管理的账号。改名保留原会话、收藏和观看记录。

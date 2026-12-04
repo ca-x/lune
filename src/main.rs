@@ -43,6 +43,7 @@ struct AppState {
     catalog: catalog::Catalog,
     rooms: rooms::Rooms,
     plugins: plugins::Runtime,
+    licenses: account::licensing::Licenses,
 }
 
 #[derive(Debug)]
@@ -134,11 +135,19 @@ fn app(state: AppState) -> Router {
         .merge(integrations::public_routes())
         .route("/api/health", get(health))
         .route("/api/server-config", get(config::public))
+        .route("/api/license/site", get(account::licensing::public_status))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            account::licensing::enforce_domain,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             account::guard_restore,
         ))
-        .layer(middleware::from_fn(request_origin::protect))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            request_origin::protect,
+        ))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store"),
@@ -186,15 +195,17 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind((bind.as_str(), port))
         .await
         .context("bind HTTP listener")?;
-    let db_url = match env::var("DATABASE_URL") {
-        Ok(url) => url,
-        Err(_) => {
-            let dir = PathBuf::from(env::var_os("DATA_DIR").unwrap_or_else(|| "data".into()));
-            tokio::fs::create_dir_all(&dir)
-                .await
-                .context("create data directory")?;
-            format!("sqlite://{}?mode=rwc", dir.join("lune.sqlite3").display())
-        }
+    let data_dir = PathBuf::from(env::var_os("DATA_DIR").unwrap_or_else(|| "data".into()));
+    let db_url = if let Ok(url) = env::var("DATABASE_URL") {
+        url
+    } else {
+        tokio::fs::create_dir_all(&data_dir)
+            .await
+            .context("create data directory")?;
+        format!(
+            "sqlite://{}?mode=rwc",
+            data_dir.join("lune.sqlite3").display()
+        )
     };
     let db = storage::connect(&db_url)
         .await
@@ -206,6 +217,8 @@ async fn main() -> anyhow::Result<()> {
         .build()?;
     let catalog = catalog::Catalog::initialize(&db, redis).await?;
     let plugins = plugins::Runtime::start().await?;
+    let site = env::var("SITE_BASE").ok();
+    let licenses = account::licensing::Licenses::load(&data_dir, site.as_deref()).await;
     let state = AppState {
         plugins: plugins.clone(),
         db,
@@ -213,6 +226,7 @@ async fn main() -> anyhow::Result<()> {
         owner,
         catalog,
         rooms: Default::default(),
+        licenses,
     };
     config::initialize(&state).await?;
     account::initialize(&state, &secret).await?;

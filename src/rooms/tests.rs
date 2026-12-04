@@ -1,12 +1,13 @@
 use super::*;
 use axum::http::HeaderMap;
 use protocol::{Command, Connection};
+use sea_orm::{ActiveModelTrait, Set, TransactionTrait};
 
 fn room() -> Room {
-    Room::new("Movie night".into(), "host".into())
+    Room::new("Movie night".into(), "host", "host")
 }
 fn join(room: &mut Room, user: &str) -> Connection {
-    room.join(user.into(), &json!([])).unwrap()
+    room.join(user, user, &json!([])).unwrap()
 }
 fn apply(room: &mut Room, peer: &Connection, cmd: Value) -> Result<(), &'static str> {
     room.handle(&peer.id, serde_json::from_value::<Command>(cmd).unwrap())
@@ -26,6 +27,7 @@ fn playback() -> Value {
 
 #[test]
 fn origin_includes_scheme_host_and_port() {
+    use crate::request_origin::SiteOrigin;
     fn check(origin: &str, host: &str, proxy: Option<&str>, configured: Option<&str>) -> bool {
         let mut headers = HeaderMap::new();
         headers.insert("origin", origin.parse().unwrap());
@@ -33,7 +35,7 @@ fn origin_includes_scheme_host_and_port() {
         if let Some(proto) = proxy {
             headers.insert("x-forwarded-proto", proto.parse().unwrap());
         }
-        same_origin(&headers, configured)
+        same_origin(&headers, SiteOrigin::Configured(configured))
     }
     assert!(check("http://localhost:3000", "localhost:3000", None, None));
     assert!(check(
@@ -62,7 +64,10 @@ fn origin_includes_scheme_host_and_port() {
         None
     ));
     assert!(!check("null", "home.test", None, None));
-    assert!(!same_origin(&HeaderMap::new(), None));
+    assert!(!same_origin(
+        &HeaderMap::new(),
+        SiteOrigin::Configured(None)
+    ));
 }
 #[test]
 fn session_identity_owns_playback_and_screen() {
@@ -107,12 +112,117 @@ fn reconnect_invalidates_previous_connection_and_restores_chat() {
     assert_eq!(snapshot["chat"][0]["name"], "host");
     assert_eq!(snapshot["chat"][0]["text"], "hello");
 }
+
+#[tokio::test]
+async fn rename_updates_presence_and_new_chat_for_connected_accounts() {
+    let rooms = Rooms::default();
+    let mut room = Room::new("Movie night".into(), "host", "old_host");
+    room.gate = admission::Gate::new("room", "test").unwrap();
+    let mut host = room.join("host", "old_host", &json!([])).unwrap();
+    let mut guest = join(&mut room, "guest");
+    apply(&mut room, &host, json!({"type":"chat","text":"before"})).unwrap();
+    for connection in [&mut host, &mut guest] {
+        assert_eq!(next(connection, "chat")["message"]["name"], "old_host");
+    }
+    rooms.lock().insert("room".into(), room);
+
+    rooms
+        .prepare_name_update()
+        .await
+        .publish("host", "new_host");
+    let host_peer = json!({
+        "id":host.id, "name":"new_host", "isHost":true, "mic":false, "screen":false
+    });
+    let guest_peer = json!({
+        "id":guest.id, "name":"guest", "isHost":false, "mic":false, "screen":false
+    });
+    for connection in [&mut host, &mut guest] {
+        let update = next(connection, "peers");
+        assert_eq!(update["host"], "new_host");
+        let peers = update["peers"].as_array().unwrap();
+        assert!(peers.contains(&host_peer));
+        assert!(peers.contains(&guest_peer));
+    }
+
+    let mut registry = rooms.lock();
+    let room = registry.get_mut("room").unwrap();
+    assert!(room.allows("host", "unadmitted"));
+    assert!(!room.allows("new_host", "unadmitted"));
+    apply(room, &host, playback()).unwrap();
+    assert_eq!(apply(room, &guest, playback()), Err("host_only"));
+    apply(room, &host, json!({"type":"chat","text":"after"})).unwrap();
+    assert_eq!(next(&mut guest, "chat")["message"]["name"], "new_host");
+
+    let mut rejoined = room.join("host", "new_host", &json!([])).unwrap();
+    assert_eq!(*host.cancel.borrow(), "replaced");
+    let snapshot = next(&mut rejoined, "snapshot");
+    assert_eq!(snapshot["chat"][0]["name"], "old_host");
+    assert_eq!(snapshot["chat"][1]["name"], "new_host");
+}
+
+#[tokio::test]
+async fn queued_renames_publish_before_a_join_reads_the_login_name() {
+    use std::{future::poll_fn, pin::pin, task::Poll};
+
+    async fn commit(db: &DatabaseConnection, update: LoginNameUpdate<'_>, name: &str) {
+        let tx = db.begin().await.unwrap();
+        viewer::ActiveModel {
+            username: Set("host".into()),
+            login_name: Set(Some(name.into())),
+            ..Default::default()
+        }
+        .update(&tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        update.publish("host", name);
+    }
+
+    let db = crate::storage::connect("sqlite::memory:").await.unwrap();
+    viewer::ActiveModel {
+        username: Set("host".into()),
+        hash: Set("test-hash".into()),
+        admin: Set(false),
+        banned: Set(false),
+        created: Set(0),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let rooms = Rooms::default();
+    rooms.lock().insert("room".into(), room());
+
+    let first = rooms.prepare_name_update().await;
+    let mut second = pin!(rooms.prepare_name_update());
+    let mut join = pin!(rooms.with_login_name(&db, "host", |name| {
+        rooms
+            .lock()
+            .get_mut("room")
+            .unwrap()
+            .join("host", name, &json!([]))
+            .unwrap()
+    }));
+    poll_fn(|cx| {
+        assert!(second.as_mut().poll(cx).is_pending());
+        assert!(join.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+
+    commit(&db, first, "first_host").await;
+    commit(&db, second.await, "latest_host").await;
+    let snapshot = next(&mut join.await.unwrap(), "snapshot");
+    assert_eq!(snapshot["host"], "latest_host");
+    assert_eq!(snapshot["peers"][0]["name"], "latest_host");
+}
+
 #[test]
 fn only_addressed_peers_receive_signals_and_host_slot_is_reserved() {
     let mut r = room();
     let mut peers: Vec<_> = (0..11).map(|n| join(&mut r, &format!("p{n}"))).collect();
     assert_eq!(
-        r.join("overflow".into(), &json!([])).err(),
+        r.join("overflow", "overflow", &json!([])).err(),
         Some("room_full")
     );
     let host = join(&mut r, "host");
@@ -202,6 +312,7 @@ async fn directory_discloses_only_live_opt_in_rooms_and_public_fields() {
         owner: "site-owner".into(),
         http: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
         catalog: Default::default(),
     };
@@ -226,7 +337,6 @@ async fn directory_discloses_only_live_opt_in_rooms_and_public_fields() {
         .unwrap_err();
     assert_eq!(denied.1, "rooms_disabled");
     let plugin = crate::plugins::preferences::OPT_IN;
-    use sea_orm::{ActiveModelTrait, Set};
     crate::storage::entities::viewer::ActiveModel {
         username: Set(user.0.username.clone()),
         hash: Set("test-hash".into()),

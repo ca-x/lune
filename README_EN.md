@@ -13,6 +13,20 @@ LUNE is a self-hosted video server for your own catalog sources, live TV subscri
 
 The screenshots show a local demo collection of photo essays made from [NASA archive imagery](https://images.nasa.gov/).
 
+## Editions and offline licensing
+
+| Edition | Account capacity | Child accounts | Validity | Domain |
+| --- | ---: | ---: | --- | --- |
+| Selfhost | 20 | 1 | Included, with no expiry | Set by the site owner |
+| Professional | 200 | 5 | Set by the signed license | One exact hostname required |
+| Ultimate | Unlimited | Unlimited | Set by the signed license | One exact hostname or `*` for any domain |
+
+Account capacity includes children, administrators and accounts created by external sign-in. The deployment owner has a separate account. To upgrade, sign in as the owner and open **Site management → About → Import license**. LUNE verifies the `.vk` file offline and applies it immediately. It stores the license at `$DATA_DIR/lune-license.vk`. Keep this file separately when migrating an installation or restoring an encrypted data snapshot. Select the information icon in About to compare editions.
+
+An exact-domain license also allows local addresses, `heiyu.space` and its subdomains. Set `SITE_BASE` to the primary site origin and preserve the original `Host` and visitor protocol in the reverse proxy. On an unlicensed hostname LUNE shows a domain notice and denies sign-in, existing sessions, media requests and playback synchronization. On expiry, existing accounts can continue on the permitted domains. New accounts are subject to Selfhost capacity until a renewed license is installed.
+
+Selfhost is available for personal, non-commercial self-hosting. Request a commercial or paid license at [fnme@duck.com](mailto:fnme@duck.com). See the [software license terms](LICENSE) for v0.3.14 and later.
+
 ## Start with Docker
 
 Run these commands from the project root. Set `PASSWORD` in `.env` and choose an owner `USERNAME`. If you serve LUNE on a public domain, set `SITE_BASE` to the HTTPS origin visitors will use.

@@ -621,6 +621,7 @@ async fn create(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Query(check): Query<ViewerCheck>,
+    site: super::licensing::RequestSite,
     headers: HeaderMap,
     Json(input): Json<NewChild>,
 ) -> Result<StatusCode, Error> {
@@ -633,7 +634,11 @@ async fn create(
     let hash = hash_secret(input.secret).await.map_err(kdf_error)?;
     let tx = owner_write(&state, &user, &headers).await?;
     check_assignment(&tx, &viewing).await?;
-    if let Err(err) = super::create(&tx, name, CHILD_VIEWER.into()).await {
+    state
+        .licenses
+        .reserve_child(&tx, &state.owner, &site)
+        .await?;
+    if let Err(err) = super::insert_viewer(&tx, name, CHILD_VIEWER.into()).await {
         if super::login_name::is_conflict(&err) {
             return Err(Error(StatusCode::CONFLICT, "这个账号名已被使用".into()));
         }

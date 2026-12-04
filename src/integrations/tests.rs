@@ -128,6 +128,7 @@ async fn fixture() -> (AppState, Router, Arc<AtomicUsize>) {
         http: reqwest::Client::new(),
         owner: "owner".into(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
         catalog: Default::default(),
     };

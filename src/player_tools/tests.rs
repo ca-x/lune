@@ -22,6 +22,7 @@ async fn state() -> AppState {
         owner: "owner".into(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     }
 }

@@ -98,6 +98,7 @@ async fn account_switches_keep_official_data_and_restore_each_configured_route()
         owner: "owner".into(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let config = json!({"SiteConfig":{
@@ -296,6 +297,7 @@ async fn configured_site_serves_both_catalogues_details_and_posters() {
         owner: "owner".into(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let app = super::super::routes()
@@ -513,6 +515,7 @@ async fn douban_listing_revalidates_with_the_upstream_and_checks_live_access() {
         owner: "owner".into(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: Default::default(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let catalog = state

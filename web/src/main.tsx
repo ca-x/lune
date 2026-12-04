@@ -59,6 +59,7 @@ import { AccountMenu, Preferences } from "./AccountMenu";
 import { kidsDestination } from "./kidsRoutes";
 import type { KidsLoginStatus } from "./KidsLogin";
 import { onExternalSessionChange, parentalLogin, readSession, sessionKey, signIn, signOut } from "./sessionScope";
+import SiteLicenseGate from "./SiteLicenseGate";
 import "animal-island-ui/style";
 import "./style.css";
 import "./settings.css";
@@ -653,7 +654,9 @@ function LocalApp() {
   const lang = useLang();
   return (
     <I18nProvider locale={lang === "zh" ? "zh-CN" : "en-US"}>
-      <App />
+      <SiteLicenseGate fallback={<Startup />}>
+        <App />
+      </SiteLicenseGate>
     </I18nProvider>
   );
 }

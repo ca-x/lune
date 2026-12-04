@@ -100,6 +100,7 @@ async fn contract(url: &str) {
         http: Default::default(),
         catalog: Default::default(),
         rooms: Default::default(),
+        licenses: crate::account::licensing::Licenses::test_ultimate(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
     let hits = Arc::new(AtomicUsize::new(0));

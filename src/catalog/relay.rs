@@ -782,6 +782,7 @@ mod tests {
             http: Client::new(),
             owner: "root".into(),
             rooms: Default::default(),
+            licenses: Default::default(),
             plugins: crate::plugins::Runtime::start().await.unwrap(),
             catalog: Default::default(),
         };

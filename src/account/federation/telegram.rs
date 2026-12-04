@@ -141,6 +141,7 @@ pub(super) struct Verification {
 pub(super) async fn verify(
     State(state): State<AppState>,
     Extension(flows): Extension<Arc<Flows>>,
+    site: crate::account::licensing::RequestSite,
     headers: HeaderMap,
     Json(body): Json<Verification>,
 ) -> Result<Response, Error> {
@@ -157,6 +158,7 @@ pub(super) async fn verify(
     }
     identity::sign_in(
         &state,
+        &site,
         ["telegram", tg.bot_id(), &grant.user_id.to_string()],
         None,
         |cfg| {
