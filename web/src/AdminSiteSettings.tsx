@@ -1,0 +1,159 @@
+import { useId, useState, type ReactNode } from "react";
+import { Clapperboard, Globe, Rss, Search, ShieldCheck } from "lucide-react";
+import { TabPanel, type Key } from "react-aria-components";
+import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
+import { localizedSiteName } from "./messages";
+import { PersonalSubscriptionSettings } from "./PersonalSubscriptions";
+import { useLang, useText, type Lang } from "./preferences";
+import SettingsTabs from "./SettingsTabs";
+import { TextInput } from "./ui";
+
+type Config = Record<string, unknown>;
+
+export default function AdminSiteSettings({ config, edit, disabled, actions }: {
+  config: Config;
+  edit: (value: Config) => void;
+  disabled: boolean;
+  actions: ReactNode;
+}) {
+  const t = useText();
+  const lang = useLang();
+  const [tab, selectTab] = useState<Key>("general");
+  const [typingIn, setTypingIn] = useState<Lang | null>(null);
+  const concurrencyId = useId();
+  const searchHelp = useId();
+  const site = config.SiteConfig as Config | undefined;
+  const netdisk = config.NetDiskConfig as Config | undefined;
+  const danmu = config.DanmuApiConfig as Config | undefined;
+  const name = typeof site?.SiteName === "string" ? site.SiteName : "";
+  const concurrencyProfiles = [
+    { id: "low", label: t("省资源", "Low resource") },
+    { id: "balanced", label: t("均衡", "Balanced") },
+    { id: "high", label: t("高并发", "Higher concurrency") },
+  ] as const;
+  const selectedProfile = concurrencyProfiles.findIndex(({ id }) => site?.VerifiedHlsConcurrency === id);
+  const concurrency = selectedProfile === -1 ? 1 : selectedProfile;
+
+  function change(key: string, value: unknown) {
+    edit({ ...config, SiteConfig: { ...site, [key]: value } });
+  }
+  function changeNetDisk(patch: Config) {
+    edit({ ...config, NetDiskConfig: { ...netdisk, ...patch } });
+  }
+
+  return (
+    <div className="admin-settings-section">
+      <SettingsTabs compact label={t("站点配置分类", "Site settings categories")}
+        selectedKey={tab} onSelectionChange={selectTab} items={[
+          { id: "general", label: t("基本信息", "General"), icon: Globe },
+          { id: "search", label: t("搜索", "Search"), icon: Search },
+          { id: "content", label: t("内容权限", "Content access"), icon: ShieldCheck },
+          { id: "playback", label: t("视频播放", "Playback"), icon: Clapperboard },
+          { id: "subscriptions", label: t("个人订阅", "Personal subscriptions"), icon: Rss },
+        ]}>
+        <TabPanel id="general">
+          <fieldset className="admin-settings-fields" disabled={disabled}>
+            <label>
+              {t("站点名称", "Site name")}
+              <TextInput
+                value={typingIn === lang ? name : localizedSiteName(name, lang)}
+                onBlur={() => setTypingIn(null)}
+                onChange={(event) => {
+                  setTypingIn(lang);
+                  change("SiteName", event.target.value);
+                }}
+              />
+            </label>
+            <label>
+              {t("站点公告", "Announcement")}
+              <textarea rows={3} value={String(site?.Announcement ?? "")}
+                onChange={(event) => change("Announcement", event.target.value)} />
+            </label>
+          </fieldset>
+        </TabPanel>
+        <TabPanel id="search" shouldForceMount>
+          <fieldset className="admin-settings-fields" disabled={disabled}>
+            <legend>{t("片源搜索", "Source search")}</legend>
+            <label>
+              {t("每个片源最多搜索页数", "Search pages per source")}
+              <TextInput type="number" min="1" max="50" value={String(site?.SearchDownstreamMaxPage ?? 5)}
+                onChange={(event) => {
+                  const pages = Number(event.target.value);
+                  if (Number.isInteger(pages) && pages >= 1 && pages <= 50) change("SearchDownstreamMaxPage", pages);
+                }} />
+            </label>
+            <label className="check-label">
+              <input type="checkbox" checked={site?.FluidSearch !== false}
+                onChange={(event) => change("FluidSearch", event.target.checked)} />
+              {t("逐源显示搜索结果", "Show search results as each source responds")}
+            </label>
+          </fieldset>
+          <div className="admin-settings-group">
+            <fieldset className="admin-settings-fields" disabled={disabled}>
+              <legend>{t("网盘搜索", "Cloud drive search")}</legend>
+              <label className="check-label">
+                <input type="checkbox" checked={netdisk?.enabled === true}
+                  onChange={(event) => changeNetDisk({ enabled: event.target.checked })} />
+                {t("启用网盘搜索", "Enable cloud drive search")}
+              </label>
+              <label>
+                {t("PanSou 服务地址", "PanSou server URL")}
+                <TextInput type="url" value={typeof netdisk?.pansouUrl === "string" ? netdisk.pansouUrl : ""}
+                  aria-describedby={searchHelp} autoCapitalize="none" spellCheck={false}
+                  onChange={(event) => changeNetDisk({ pansouUrl: event.target.value })} />
+              </label>
+              <small id={searchHelp}>{t("填写已部署的 PanSou 服务根地址。", "Enter the base URL of your PanSou server.")}</small>
+            </fieldset>
+            <AdminDiscoveryChecks config={config} provider="pansou" disabled={disabled} />
+          </div>
+        </TabPanel>
+        <TabPanel id="content">
+          <fieldset className="admin-settings-fields" disabled={disabled}>
+            <label className="check-label">
+              <input type="checkbox" checked={site?.ShowAdultContent === true}
+                onChange={(event) => change("ShowAdultContent", event.target.checked)} />
+              {t("默认允许成人片源", "Allow adult sources by default")}
+            </label>
+            <small>{t("用户组和账号可覆盖站点默认。", "Group and account settings can override this default.")}</small>
+            <label className="check-label">
+              <input type="checkbox" checked={site?.DisableYellowFilter === true}
+                onChange={(event) => change("DisableYellowFilter", event.target.checked)} />
+              {t("向有权限的账号显示普通片源中的成人分类", "Show adult categories from general sources to permitted accounts")}
+            </label>
+          </fieldset>
+        </TabPanel>
+        <TabPanel id="playback">
+          <fieldset className="admin-settings-fields" disabled={disabled}>
+            <label className="check-label">
+              <input type="checkbox" checked={danmu?.enabled === true} onChange={(event) => {
+                edit({ ...config, DanmuApiConfig: { ...danmu, enabled: event.target.checked } });
+              }} />
+              {t("启用弹幕", "Enable danmu")}
+            </label>
+            <small>{t("启用后，普通账号可在播放器查找弹幕，并自行决定是否显示。",
+              "Viewers can find comments in the player and choose whether to show them.")}</small>
+            <div className="site-playback-concurrency">
+              <label htmlFor={concurrencyId}>{t("已验证分段的回源并发", "Verified segment fetch concurrency")}</label>
+              <input id={concurrencyId} type="range" min={0} max={2} step={1} value={concurrency}
+                aria-valuetext={concurrencyProfiles[concurrency].label} aria-describedby={`${concurrencyId}-help`}
+                onChange={(event) => change("VerifiedHlsConcurrency", concurrencyProfiles[event.target.valueAsNumber].id)} />
+              <div className="site-playback-concurrency-labels" aria-hidden="true">
+                {concurrencyProfiles.map(({ id, label }, index) => (
+                  <span key={id} data-current={index === concurrency || undefined}>{label}</span>
+                ))}
+              </div>
+              <small id={`${concurrencyId}-help`}>{t(
+                "默认均衡。实际并发随正在播放的分片而变，大分片会受内存预算约束。",
+                "Balanced by default. Actual concurrency follows playback demand and the memory budget for large segments.",
+              )}</small>
+            </div>
+          </fieldset>
+        </TabPanel>
+        <TabPanel id="subscriptions" shouldForceMount>
+          <PersonalSubscriptionSettings />
+        </TabPanel>
+      </SettingsTabs>
+      {tab !== "subscriptions" && actions}
+    </div>
+  );
+}

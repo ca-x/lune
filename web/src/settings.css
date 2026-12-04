@@ -101,7 +101,6 @@
 }
 .appearance-panel fieldset,
 .page-filters,
-.site-preferences fieldset,
 .discovery-filter-set {
   min-inline-size: 0;
   margin: 0;
@@ -109,7 +108,6 @@
   border: 0;
 }
 .appearance-panel legend,
-.site-preferences legend,
 .catalog-filters :is(h3, legend),
 .discovery-filter-set legend {
   padding: 0;
@@ -185,7 +183,6 @@
   outline-offset: -2px;
 }
 
-.site-preference-groups,
 .catalog-filters,
 .discovery-form:has(.discovery-filter-set) {
   min-inline-size: 0;
@@ -196,7 +193,6 @@
   padding: clamp(0.9rem, 1.8vw, 1.45rem);
   box-shadow: 0 2px 5px rgb(0 0 0 / 4%);
 }
-.site-preferences fieldset,
 .page-filters,
 .discovery-filter-set {
   display: grid;
@@ -204,24 +200,6 @@
   align-items: start;
   gap: 0.65rem 1rem;
 }
-.site-preferences fieldset + fieldset {
-  margin-block-start: 1rem;
-  padding-block-start: 1rem;
-  border-block-start: 1px solid var(--line);
-}
-/* Use the full row for the divider, with the legend inside it. */
-.site-preferences legend {
-  float: inline-start;
-  inline-size: 100%;
-  grid-column: 1 / -1;
-  margin: 0;
-}
-.site-preferences .check-label {
-  min-block-size: 44px;
-  align-self: end;
-  margin: 0;
-}
-.site-preferences :is(input:not([type="checkbox"]), textarea),
 .catalog-filters :is(input, select) {
   inline-size: 100%;
   min-inline-size: 0;
@@ -328,9 +306,6 @@
   }
 }
 @media (max-width: 36rem) {
-  .site-preferences fieldset {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .discovery-form:has(.discovery-filter-set) {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

@@ -1,6 +1,10 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
+import { BookOpen, Film, Sparkles, SquarePlay } from "lucide-react";
+import { TabPanel } from "react-aria-components";
+import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
 import { useApi } from "./api";
 import { useText } from "./preferences";
+import SettingsTabs from "./SettingsTabs";
 import { isLocalOnlyHost } from "./tvboxAddress";
 import { Button, Problem, TextInput } from "./ui";
 
@@ -85,46 +89,71 @@ export function TVBoxSettings({ config, edit }: Props) {
   );
 }
 
-export function DiscoverySettings({ config, edit }: Props) {
+export function DiscoverySettings({ config, edit, disabled, actions }: Props & {
+  config: Config;
+  disabled: boolean;
+  actions: ReactNode;
+}) {
   const t = useText();
-  const fields = [
-    { group: "AIRecommendConfig", title: t("AI 观影推荐", "AI recommendations"), inputs: [
-      ["apiUrl", t("OpenAI 兼容服务地址", "OpenAI-compatible API address"), "url"],
-      ["model", t("模型 ID", "Model ID"), "text"],
-      ["apiKey", t("API 密钥", "API key"), "password"],
-    ] },
-    { group: "YouTubeConfig", title: "YouTube", inputs: [["apiKey", t("API 密钥", "API key"), "password"]] },
-    { group: "SiteConfig", title: "TMDB", inputs: [["TMDBApiKey", t("API 密钥", "API key"), "password"]] },
-    { group: "DoubanConfig", title: t("豆瓣", "Douban"), inputs: [["cookies", t("豆瓣 Cookie", "Douban cookie"), "password"]] },
-  ];
+  const keyLabel = t("API 密钥", "API key");
+  const services = [
+    {
+      id: "douban", label: t("豆瓣", "Douban"), icon: BookOpen, group: "DoubanConfig",
+      toggle: t("启用豆瓣", "Enable Douban"),
+      inputs: [["cookies", t("豆瓣 Cookie", "Douban cookie"), "password"]],
+    },
+    {
+      id: "tmdb", label: "TMDB", icon: Film, group: "SiteConfig",
+      toggle: null,
+      inputs: [["TMDBApiKey", keyLabel, "password"]],
+    },
+    {
+      id: "youtube", label: "YouTube", icon: SquarePlay, group: "YouTubeConfig",
+      toggle: t("启用 YouTube", "Enable YouTube"),
+      inputs: [["apiKey", keyLabel, "password"]],
+    },
+    {
+      id: "ai", label: t("AI 推荐", "AI recommendations"), icon: Sparkles, group: "AIRecommendConfig",
+      toggle: t("启用 AI 观影推荐", "Enable AI recommendations"),
+      inputs: [
+        ["apiUrl", t("OpenAI 兼容服务地址", "OpenAI-compatible API address"), "url"],
+        ["model", t("模型 ID", "Model ID"), "text"],
+        ["apiKey", keyLabel, "password"],
+      ],
+    },
+  ] as const;
   return (
-    <section className="identity-block site-preferences">
-      <h2>{t("发现服务", "Discovery services")}</h2>
-      <div className="site-preference-groups">
-        {fields.map(({ group, title, inputs }) => {
-          const settings = config?.[group] as Config | undefined;
+    <div className="admin-settings-section">
+      <SettingsTabs compact label={t("发现服务分类", "Discovery services categories")}
+        defaultSelectedKey="douban" items={services}>
+        {services.map(({ id, group, toggle, inputs }) => {
+          const settings = config[group] as Config | undefined;
           function change(key: string, value: unknown) {
-            if (config) edit({ ...config, [group]: { ...settings, [key]: value } });
+            edit({ ...config, [group]: { ...settings, [key]: value } });
           }
           return (
-            <fieldset key={group} disabled={!config}>
-              <legend>{title}</legend>
-              {group !== "SiteConfig" && <label className="check-label">
-                <input type="checkbox" checked={settings?.enabled === true || (group === "DoubanConfig" && settings?.enabled === undefined)}
-                  onChange={(e) => change("enabled", e.target.checked)} />
-                {t("启用", "Enable")} {title}
-              </label>}
-              {inputs.map(([key, label, type]) => (
-                <label key={key}>{label}
-                  <TextInput type={type} value={field(settings?.[key])}
-                    autoComplete="off" spellCheck={false} onChange={(e) => change(key, e.target.value)} />
-                </label>
-              ))}
-              {group === "AIRecommendConfig" && <small>{t("站长保存后，用户可在「插件」中启用 AI 观影推荐。", "Once saved, viewers can enable AI recommendations under Plugins.")}</small>}
-            </fieldset>
+            <TabPanel key={id} id={id} shouldForceMount>
+              <fieldset className="admin-settings-fields" disabled={disabled}>
+                {toggle && <label className="check-label">
+                  <input type="checkbox" checked={settings?.enabled === true || (id === "douban" && settings?.enabled === undefined)}
+                    onChange={(event) => change("enabled", event.target.checked)} />
+                  {toggle}
+                </label>}
+                {inputs.map(([key, label, type]) => (
+                  <label key={key}>
+                    {label}
+                    <TextInput type={type} value={field(settings?.[key])} autoCapitalize="none"
+                      autoComplete="off" spellCheck={false} onChange={(event) => change(key, event.target.value)} />
+                  </label>
+                ))}
+                {id === "ai" && <small>{t("保存后，用户可在「插件」中启用 AI 观影推荐。", "After saving, viewers can enable AI recommendations under Plugins.")}</small>}
+              </fieldset>
+              <AdminDiscoveryChecks config={config} provider={id} disabled={disabled} />
+            </TabPanel>
           );
         })}
-      </div>
-    </section>
+      </SettingsTabs>
+      {actions}
+    </div>
   );
 }

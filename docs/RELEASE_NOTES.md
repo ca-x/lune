@@ -1,4 +1,12 @@
-# 月白 0.3.21 · LUNE 0.3.21
+# 月白 0.3.22 · LUNE 0.3.22
+
+- 站点配置改为横向标签，分别管理基本信息、搜索、内容权限、视频播放和个人订阅。切换标签保留未保存的更改。
+- 发现服务按豆瓣、TMDB、YouTube 和 AI 推荐分开，每项服务可就地测试连接。PanSou 的连接测试移到站点配置的「搜索」。
+
+- Site settings use horizontal tabs for general settings, search, content access, playback, and personal subscriptions. Unsaved edits carry across tabs.
+- Douban, TMDB, YouTube, and AI recommendations each have a tab with a connection check. Test PanSou under Search in Site settings.
+
+## 月白 0.3.21 · LUNE 0.3.21
 
 - 播放器新增自动、省流和稳播策略，HLS 缓冲随倍速、码率和带宽调整。
 - 切换片源时可测速并排序，查看首包延迟、有效吞吐和近期分片表现。

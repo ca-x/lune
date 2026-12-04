@@ -3,25 +3,13 @@ import { api, ApiError } from "./api";
 import { useText } from "./preferences";
 import { Button } from "./ui";
 
-const providers = {
-  youtube: "YouTube Data API",
-  tmdb: "TMDB",
-  ai: "OpenAI",
-  pansou: "PanSou",
-  douban: "Douban",
-} as const;
-type Provider = keyof typeof providers;
+type Config = Record<string, unknown>;
+type Provider = "youtube" | "tmdb" | "ai" | "pansou" | "douban";
 type Result =
   "verified" | "modelReadable" | "searchReadable" | "catalogReadable";
 
-function selectedDraft(raw: string, provider: Provider) {
-  let config;
-  try {
-    config = JSON.parse(raw);
-  } catch {
-    return;
-  }
-  if (!config || typeof config !== "object") return;
+function checkBody(draft: Config, provider: Provider) {
+  const config = draft as Record<string, Config | undefined>;
   const fields = {
     youtube: { key: config.YouTubeConfig?.apiKey },
     tmdb: { key: config.SiteConfig?.TMDBApiKey },
@@ -34,12 +22,16 @@ function selectedDraft(raw: string, provider: Provider) {
     douban: { cookie: config.DoubanConfig?.cookies },
   }[provider];
   if (Object.values(fields).every((v) => typeof v === "string" && v.trim()))
-    return { provider, ...fields };
+    return JSON.stringify({ provider, ...fields });
 }
 
-export default function AdminDiscoveryChecks({ draft }: { draft: string }) {
+export default function AdminDiscoveryChecks({ config, provider, disabled }: {
+  config: Config;
+  provider: Provider;
+  disabled: boolean;
+}) {
   const t = useText();
-  const [provider, select] = useState<Provider>("youtube");
+  const body = checkBody(config, provider);
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -48,10 +40,13 @@ export default function AdminDiscoveryChecks({ draft }: { draft: string }) {
     setResult(undefined);
     setError("");
     setBusy(false);
-    return () => controller.current?.abort();
-  }, [draft, provider]);
+    return () => {
+      controller.current?.abort();
+      controller.current = null;
+    };
+  }, [body]);
   async function test() {
-    const body = selectedDraft(draft, provider);
+    if (disabled || controller.current) return;
     setResult(undefined);
     setError("");
     if (!body) {
@@ -70,7 +65,7 @@ export default function AdminDiscoveryChecks({ draft }: { draft: string }) {
       const data = await api<{ result: Result }>("/api/admin/discovery/test", {
         method: "POST",
         signal: request.signal,
-        body: JSON.stringify(body),
+        body,
       });
       if (!request.signal.aborted) setResult(data.result);
     } catch (e) {
@@ -120,7 +115,10 @@ export default function AdminDiscoveryChecks({ draft }: { draft: string }) {
           ),
         );
     } finally {
-      if (!request.signal.aborted) setBusy(false);
+      if (controller.current === request) {
+        controller.current = null;
+        setBusy(false);
+      }
     }
   }
   const messages = {
@@ -134,52 +132,26 @@ export default function AdminDiscoveryChecks({ draft }: { draft: string }) {
       "Search service returned a valid response.",
     ),
     catalogReadable: t(
-      "豆瓣目录可读；此公开接口无法验证登录状态。",
+      "豆瓣目录可读。此接口无法验证登录状态。",
       "Douban catalog readable. This public endpoint cannot verify sign-in.",
     ),
   };
   return (
-    <details className="identity-advanced">
-      <summary>{t("发现服务连接测试", "Discovery connection checks")}</summary>
-      <label>
-        {t("发现服务", "Discovery service")}{" "}
-        <select
-          value={provider}
-          onChange={(e) => select(e.target.value as Provider)}
-        >
-          {(Object.keys(providers) as Provider[]).map((id) => (
-            <option key={id} value={id}>
-              {id === "ai"
-                ? t("OpenAI 兼容服务", "OpenAI-compatible service")
-                : id === "douban"
-                  ? t("豆瓣", "Douban")
-                  : providers[id]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <p>
-        {t(
-          "测试当前表单中的服务设置。",
-          "Test the service settings in the form.",
-        )}
-      </p>
+    <div className="admin-service-check">
+      <Button className="secondary" type="button" disabled={disabled || busy} onPress={test}>
+        {t("测试连接", "Test connection")}
+      </Button>
       {provider === "ai" && (
-        <p>
+        <small>
           {t(
             "仅查询指定模型，不生成内容。",
             "Reads the selected model without generating content.",
           )}
-        </p>
+        </small>
       )}
-      <Button className="secondary" disabled={busy} onPress={test}>
-        {t("测试连接", "Test connection")}
-      </Button>
-      <p role="status" aria-live="polite">
-        {busy
-          ? t("正在测试…", "Testing…")
-          : error || (result && messages[result])}
+      <p role="status" data-error={!!error || undefined}>
+        {busy ? t("正在测试…", "Testing…") : error || (result && messages[result])}
       </p>
-    </details>
+    </div>
   );
 }

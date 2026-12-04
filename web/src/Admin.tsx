@@ -2,7 +2,6 @@ import {
   lazy,
   Suspense,
   useEffect,
-  useId,
   useRef,
   useState,
   type FormEvent,
@@ -12,14 +11,13 @@ import { useQuery } from "@tanstack/react-query";
 import { TabPanel } from "react-aria-components";
 import SettingsTabs from "./SettingsTabs";
 import { DiscoverySettings, TVBoxSettings } from "./AdminServiceSettings";
+import AdminSiteSettings from "./AdminSiteSettings";
 import { useSearchParams } from "react-router-dom";
 import { SourcePreferences } from "./PlaybackSources";
-import { PersonalSubscriptionSettings } from "./PersonalSubscriptions";
 import { cmsSourceEntries, DelegatedSourceMaintenance, OwnerSourceBulk } from "./SitePlaybackSources";
 import { LiveSourceChecks, LiveSourceSetup } from "./LiveSources";
 import Backup from "./Backup";
 import AdminEmby, { withEmbyTokens } from "./AdminEmby";
-import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
 import OidcDiagnostics from "./OidcDiagnostics";
 import { ListSkeleton } from "./ListSkeleton";
 import { Archive, Check, Clapperboard, Compass, Info, KeyRound, List, Plus, Radio, RotateCcw, Save, Settings2, ShieldCheck, Trash2, TvMinimalPlay, UsersRound } from "lucide-react";
@@ -35,8 +33,7 @@ import {
   type Site,
 } from "./api";
 import { Button, Empty, Problem, TextInput, Waiting } from "./ui";
-import { useLang, useText, type Lang } from "./preferences";
-import { localizedSiteName } from "./messages";
+import { useText } from "./preferences";
 import IdentityDialog from "./IdentityDialog";
 import LoadingMascot from "./LoadingMascot";
 import SiteLicense from "./SiteLicense";
@@ -242,147 +239,6 @@ function Subscription({
         </p>
       )}
     </details>
-  );
-}
-function SiteSettings({
-  draft,
-  edit,
-}: {
-  draft: string;
-  edit: (value: Config) => void;
-}) {
-  const t = useText(),
-    current = readDraft(draft),
-    site = current?.SiteConfig as Config | undefined;
-  const netdisk = current?.NetDiskConfig as Config | undefined;
-  const danmu = current?.DanmuApiConfig as Config | undefined;
-  const concurrencyId = useId();
-  const concurrencyProfiles = [
-    { id: "low", label: t("省资源", "Low resource") },
-    { id: "balanced", label: t("均衡", "Balanced") },
-    { id: "high", label: t("高并发", "Higher concurrency") },
-  ] as const;
-  const selectedProfile = concurrencyProfiles.findIndex(({ id }) => site?.VerifiedHlsConcurrency === id);
-  const concurrency = selectedProfile === -1 ? 1 : selectedProfile;
-  const lang = useLang(),
-    [typingIn, setTypingIn] = useState<Lang | null>(null);
-  const name = typeof site?.SiteName === "string" ? site.SiteName : "";
-  function change(k: string, v: unknown) {
-    if (current) edit({ ...current, SiteConfig: { ...site, [k]: v } });
-  }
-  return (
-    <section className="identity-block site-preferences">
-      <h2>{t("站点设置", "Site settings")}</h2>
-      <div className="site-preference-groups">
-        <fieldset disabled={!current}>
-          <legend>{t("站点信息", "Site information")}</legend>
-          <label>
-            {t("站点名称", "Site name")}
-            <TextInput
-              value={typingIn === lang ? name : localizedSiteName(name, lang)}
-              onBlur={() => setTypingIn(null)}
-              onChange={(e) => {
-                setTypingIn(lang);
-                change("SiteName", e.target.value);
-              }}
-            />
-          </label>
-          <label>
-            {t("站点公告", "Announcement")}
-            <textarea
-              rows={2}
-              value={String(site?.Announcement ?? "")}
-              onChange={(e) => change("Announcement", e.target.value)}
-            />
-          </label>
-        </fieldset>
-        <fieldset disabled={!current}>
-          <legend>{t("片源搜索", "Source search")}</legend>
-          <label>
-            {t("每个片源最多搜索页数", "Search pages per source")}
-            <TextInput
-              type="number"
-              min="1"
-              max="50"
-              value={String(site?.SearchDownstreamMaxPage ?? 5)}
-              onChange={(e) => {
-                const n = Number(e.target.value);
-                if (Number.isInteger(n) && n >= 1 && n <= 50)
-                  change("SearchDownstreamMaxPage", n);
-              }}
-            />
-          </label>
-          <label className="check-label">
-            <input
-              type="checkbox"
-              checked={site?.FluidSearch !== false}
-              onChange={(e) => change("FluidSearch", e.target.checked)}
-            />
-            {t(
-              "逐源显示搜索结果",
-              "Show search results as each source responds",
-            )}
-          </label>
-        </fieldset>
-        <fieldset disabled={!current}>
-          <legend>{t("内容权限", "Content access")}</legend>
-          <label className="check-label">
-            <input type="checkbox" checked={site?.ShowAdultContent === true}
-              onChange={(e) => change("ShowAdultContent", e.target.checked)} />
-            {t("默认允许成人片源", "Allow adult sources by default")}
-          </label>
-          <small>{t("用户组和账号可覆盖站点默认。", "Group and account settings can override this default.")}</small>
-          <label className="check-label">
-            <input type="checkbox" checked={site?.DisableYellowFilter === true}
-              onChange={(e) => change("DisableYellowFilter", e.target.checked)} />
-            {t("向有权限的账号显示普通片源中的成人分类", "Show adult categories from general sources to permitted accounts")}
-          </label>
-        </fieldset>
-        <fieldset disabled={!current}>
-          <legend>{t("视频播放", "Video playback")}</legend>
-          <label className="check-label">
-            <input type="checkbox" checked={danmu?.enabled === true} onChange={(event) => {
-              if (current) edit({ ...current, DanmuApiConfig: { ...danmu, enabled: event.target.checked } });
-            }} />
-            {t("启用弹幕", "Enable danmu")}
-          </label>
-          <small>{t("启用后，普通账号可在播放器查找弹幕，并自行决定是否显示。",
-            "Viewers can find comments in the player and choose whether to show them.")}</small>
-          <div className="site-playback-concurrency">
-            <label htmlFor={concurrencyId}>{t("已验证分段的回源并发", "Verified segment fetch concurrency")}</label>
-            <input id={concurrencyId} type="range" min={0} max={2} step={1} value={concurrency}
-              aria-valuetext={concurrencyProfiles[concurrency].label} aria-describedby={`${concurrencyId}-help`}
-              onChange={(event) => change("VerifiedHlsConcurrency", concurrencyProfiles[event.target.valueAsNumber].id)} />
-            <div className="site-playback-concurrency-labels" aria-hidden="true">
-              {concurrencyProfiles.map(({ id, label }, index) => (
-                <span key={id} data-current={index === concurrency || undefined}>{label}</span>
-              ))}
-            </div>
-            <small id={`${concurrencyId}-help`}>{t(
-              "默认均衡。实际并发随正在播放的分片而变，大分片会受内存预算约束。",
-              "Balanced by default. Actual concurrency follows playback demand and the memory budget for large segments.",
-            )}</small>
-          </div>
-        </fieldset>
-        <fieldset disabled={!current}>
-          <legend>{t("网盘搜索", "Cloud drive search")}</legend>
-          <label className="check-label">
-            <input type="checkbox" checked={netdisk?.enabled === true} onChange={(event) => {
-              if (current) edit({ ...current, NetDiskConfig: { ...netdisk, enabled: event.target.checked } });
-            }} />
-            {t("启用网盘搜索", "Enable cloud drive search")}
-          </label>
-          <label>
-            {t("PanSou 服务地址", "PanSou server URL")}
-            <TextInput type="url" value={typeof netdisk?.pansouUrl === "string" ? netdisk.pansouUrl : ""}
-              onChange={(event) => {
-                if (current) edit({ ...current, NetDiskConfig: { ...netdisk, pansouUrl: event.target.value } });
-              }} />
-          </label>
-          <small>{t("填写已部署的 PanSou 服务根地址。", "Enter the base URL of your PanSou server.")}</small>
-        </fieldset>
-      </div>
-    </section>
   );
 }
 function SourceSetup({ config, edit, mode, saved }: {
@@ -1073,7 +929,7 @@ export default function Admin() {
       setBusy(false);
     }
   }
-  const configFeedback = (
+  const configFeedback = (showDraft = false) => (
     <>
       {error && <Problem>{error}</Problem>}
       {conflict && (
@@ -1101,6 +957,11 @@ export default function Admin() {
         </Button>
       )}
       <div className="inline-actions config-save">
+        {showDraft && changed && !busy && !error && (
+          <span className="admin-settings-draft" role="status">
+            {t("有未保存的更改", "Unsaved changes")}
+          </span>
+        )}
         <Button
           type="submit"
           className="primary"
@@ -1137,7 +998,8 @@ export default function Admin() {
   const section = items.find(({ id }) => id === params.get("section"))?.id ?? items[0].id;
   const sourceTab = owner && params.get("sourcesTab") === "add" ? "add" : "mine";
   const sourceDraft = readDraft(draft);
-  function sourceEditor(children: ReactNode, listLabel?: string) {
+  const settingsActions = <form className="admin-settings-save" onSubmit={save}>{configFeedback(true)}</form>;
+  function configEditor(children: ReactNode, listLabel?: string) {
     if (config.isError) return <Problem retry={config.refetch}>{message(config.error)}</Problem>;
     if (config.isPending || !draft) {
       return listLabel ? <ListSkeleton count={3} label={listLabel} /> : <Waiting />;
@@ -1145,9 +1007,11 @@ export default function Admin() {
     return (
       <section className="admin-section identity-config">
         {children}
-        <form onSubmit={save}>{configFeedback}</form>
       </section>
     );
+  }
+  function sourceEditor(children: ReactNode, listLabel?: string) {
+    return configEditor(<>{children}<form onSubmit={save}>{configFeedback()}</form></>, listLabel);
   }
   return (
     <div className="identity-admin">
@@ -1252,19 +1116,8 @@ export default function Admin() {
         )}
         {owner && (
           <TabPanel id="config">
-            {config.isPending ? (
-              <Waiting />
-            ) : config.isError ? (
-              <Problem retry={() => config.refetch()}>
-                {message(config.error)}
-              </Problem>
-            ) : (
-              <section className="admin-section identity-config">
-                <SiteSettings draft={draft} edit={editDraft} />
-                <form onSubmit={save}>{configFeedback}</form>
-                <PersonalSubscriptionSettings />
-              </section>
-            )}
+            {configEditor(sourceDraft && <AdminSiteSettings config={sourceDraft} edit={editDraft}
+              disabled={busy || conflict} actions={settingsActions} />)}
           </TabPanel>
         )}
         {owner && <TabPanel id="tvbox">
@@ -1272,21 +1125,14 @@ export default function Admin() {
             <Problem retry={config.refetch}>{message(config.error)}</Problem>
           ) : (
             <section className="admin-section identity-config">
-              <TVBoxSettings config={readDraft(draft)} edit={editDraft} />
-              <form onSubmit={save}>{configFeedback}</form>
+              <TVBoxSettings config={sourceDraft} edit={editDraft} />
+              <form onSubmit={save}>{configFeedback()}</form>
             </section>
           )}
         </TabPanel>}
         {owner && <TabPanel id="discovery">
-          {config.isPending ? <Waiting /> : config.isError ? (
-            <Problem retry={config.refetch}>{message(config.error)}</Problem>
-          ) : (
-            <section className="admin-section identity-config">
-              <DiscoverySettings config={readDraft(draft)} edit={editDraft} />
-              <section className="identity-block config-tools"><AdminDiscoveryChecks draft={draft} /></section>
-              <form onSubmit={save}>{configFeedback}</form>
-            </section>
-          )}
+          {configEditor(sourceDraft && <DiscoverySettings config={sourceDraft} edit={editDraft}
+            disabled={busy || conflict} actions={settingsActions} />)}
         </TabPanel>}
         <TabPanel id="about">
           <SiteAbout />
