@@ -343,8 +343,8 @@ function LicenseInfo({ children, onDismiss }: { children: ReactNode; onDismiss: 
         { id: "current", label: t("当前站点授权", "Current site license"), icon: FileBadge },
         { id: "editions", label: t("版本差异", "Compare editions"), icon: Layers },
       ]}>
-        <TabPanel id="current">{children}</TabPanel>
-        <TabPanel id="editions">
+        <TabPanel id="current" className="site-license-panel" shouldForceMount>{children}</TabPanel>
+        <TabPanel id="editions" className="site-license-panel" shouldForceMount>
           <dl className="site-edition-guide">
             {editionLimits.map(([edition, copy]) => (
               <div key={edition}>

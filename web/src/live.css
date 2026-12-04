@@ -127,12 +127,6 @@
   opacity: 0.6;
   cursor: wait;
 }
-.live-player .media-block {
-  margin: 0;
-}
-.live-player .media-block video {
-  border-radius: 12px;
-}
 .channel-controls {
   display: flex;
   flex-wrap: wrap;

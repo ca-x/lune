@@ -21,6 +21,7 @@ export function useWebFullscreen() {
     }
     function escape(event: KeyboardEvent) {
       if (event.key === "Escape" && !document.fullscreenElement && !event.defaultPrevented) {
+        event.preventDefault();
         setWebFullscreen(false);
         webToggle.current?.focus();
       }

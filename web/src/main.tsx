@@ -16,7 +16,7 @@ import { createRoot } from "react-dom/client";
 import {
   BrowserRouter,
   Link,
-  NavLink,
+  matchPath,
   Navigate,
   Route,
   Routes,
@@ -289,6 +289,14 @@ function Shell({
     ["/favorites", t("收藏", "Favorites"), Bookmark],
     ["/history", t("历史", "History"), History],
   ] as const;
+  const playingFilm = matchPath("/play", loc.pathname) !== null;
+  const currentTabPath = playingFilm ? "/" : loc.pathname;
+  function tabLink(path: (typeof tabs)[number][0]) {
+    return {
+      ...progress.destination(path),
+      "aria-current": matchPath(path, currentTabPath) ? "page" as const : undefined,
+    };
+  }
   async function logout() {
     try {
       await signOut();
@@ -321,10 +329,10 @@ function Shell({
           >
             <span ref={navGlint} className="primary-nav-glint" aria-hidden="true" />
             {tabs.map(([url, label, Icon]) => (
-              <NavLink key={url} {...progress.destination(url)} end>
+              <Link key={url} {...tabLink(url)}>
                 <Icon size={17} />
                 {label}
-              </NavLink>
+              </Link>
             ))}
           </nav>
           <div className="toolbar">
@@ -337,7 +345,7 @@ function Shell({
         id="content"
         tabIndex={-1}
         className={
-          loc.pathname === "/play" ? "workspace watch-page" : "workspace"
+          playingFilm ? "workspace watch-page" : "workspace"
         }
         key={loc.pathname}
         ref={progress.main}
@@ -349,10 +357,10 @@ function Shell({
         aria-label={t("移动导航", "Mobile navigation")}
       >
         {tabs.map(([url, label, Icon]) => (
-          <NavLink key={url} {...progress.destination(url)} end>
+          <Link key={url} {...tabLink(url)}>
             <Icon size={20} />
             {label}
-          </NavLink>
+          </Link>
         ))}
       </nav>
     </>

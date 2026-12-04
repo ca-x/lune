@@ -1,6 +1,6 @@
 import type Artplayer from "artplayer";
-import type { MediaPlayerProps } from "../media";
 import type { Text } from "../PlayerTools";
+import type { TogglePlayback } from "./ArtMedia";
 import { jump, savedSeekStep } from "./playback";
 
 const DOUBLE_TAP_MS = 280;
@@ -13,7 +13,7 @@ function distance(a: Touch, b: Touch) {
 
 export function touchPlayback(
   art: Artplayer,
-  togglePlayback: MediaPlayerProps["togglePlayback"],
+  togglePlayback: TogglePlayback,
   t: Text,
 ) {
   const { video, controls } = art;

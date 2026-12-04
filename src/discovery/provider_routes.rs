@@ -23,9 +23,10 @@ mod cache;
 pub(super) use cache::DoubanCache;
 use cache::{CacheKey, ListKey, Poster};
 mod douban_data;
-pub(super) use douban_data::douban_subject;
-pub(crate) use douban_data::{DoubanFailure, douban_suggestions, read_suggestions};
-use douban_data::{FetchResult, Selection};
+pub(crate) use douban_data::{douban_suggestions, read_suggestions};
+mod fetch;
+pub(crate) use fetch::RouteFailure as DoubanFailure;
+use fetch::{FetchResult, ResolvedRoute, RouteFailure, Routes, Selection};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Channel {
@@ -67,7 +68,7 @@ impl Channel {
             BangumiImage => "bangumi-image",
         }
     }
-    fn official_only(self, requested: Option<Route>, official: Url) -> Result<(Route, Url)> {
+    fn official_only(self, requested: Option<Route>, official: Url) -> Result<ResolvedRoute> {
         match (self, requested) {
             (DoubanData, None | Some(Site | Direct)) => Ok((Direct, official)),
             (BangumiData, None | Some(Site | Direct | Server)) => Ok((Server, official)),
@@ -107,6 +108,16 @@ impl Channel {
             DoubanData => Direct,
             BangumiData => Cmliussss,
             DoubanImage | BangumiImage => Server,
+        }
+    }
+    fn automatic(self, official: &Url) -> [Route; 3] {
+        match self {
+            DoubanData => [Direct, CmliussssCdnTencent, CorsProxyZwei],
+            DoubanImage if official.host_str() == Some(IMG3_HOST) => {
+                [Server, CmliussssCdnTencent, CmliussssCdnAli]
+            }
+            DoubanImage => [Server, Img3, CmliussssCdnTencent],
+            BangumiData | BangumiImage => [Server, Cmliussss, Sakura],
         }
     }
     fn permits(self, route: Route) -> bool {
@@ -175,6 +186,7 @@ pub(crate) fn public_defaults(config: &Value) -> Value {
 }
 
 const UNIFIED: &str = "img.doubanio.cmliussss.net";
+const IMG3_HOST: &str = "img3.doubanio.com";
 const WORKER: &str = "https://corsapi.smone.workers.dev";
 fn invalid_config() -> Error {
     Error(
@@ -224,7 +236,7 @@ fn destination(channel: Channel, route: Route, config: &Value, mut official: Url
             (_, CmliussssCdnTencent) => UNIFIED,
             _ => "img.doubanio.cmliussss.com",
         },
-        Img3 => "img3.doubanio.com",
+        Img3 => IMG3_HOST,
         Sakura if channel == BangumiData => "api.bangumi.lol",
         Sakura => "lain.bangumi.lol",
         CorsAnywhere => return with_prefix("https://cors-anywhere.com/", &official, false),
@@ -277,7 +289,7 @@ impl<const N: u8> Acceleration<N> {
         config: &Value,
         requested: Option<Route>,
         official: Url,
-    ) -> Result<(Route, Url)> {
+    ) -> Result<ResolvedRoute> {
         let channel = match N {
             0 => DoubanData,
             1 => DoubanImage,
@@ -312,12 +324,14 @@ async fn plan(
     config: &Value,
     requested: Option<Route>,
     official: Url,
-) -> Result<(Route, Url)> {
+) -> Result<Routes> {
     if !acceleration_enabled(state, username, channel, config).await? {
-        return channel.official_only(requested, official);
+        return channel
+            .official_only(requested, official)
+            .map(Routes::Fixed);
     }
     // Resolve the native service only after checking this account's preference, before network or cache access.
-    match channel {
+    let resolve = |requested, official| match channel {
         DoubanData => state
             .plugins
             .service::<Acceleration<0>>()?
@@ -334,7 +348,14 @@ async fn plan(
             .plugins
             .service::<Acceleration<3>>()?
             .resolve(config, requested, official),
+    };
+    if requested != Some(Auto) {
+        return resolve(requested, official).map(Routes::Fixed);
     }
+    let [primary, second, third] = channel
+        .automatic(&official)
+        .map(|route| resolve(Some(route), official.clone()));
+    Ok(Routes::Automatic([primary?, second?, third?]))
 }
 
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(18);
@@ -398,23 +419,6 @@ fn transport(err: reqwest::Error) -> Error {
         upstream_error("Provider unavailable")
     }
 }
-async fn response(request: RequestBuilder) -> Result<reqwest::Response> {
-    successful(request.send().await.map_err(transport)?)
-}
-
-fn successful(response: reqwest::Response) -> Result<reqwest::Response> {
-    let status = response.status();
-    if status.is_success() {
-        Ok(response)
-    } else if status.is_client_error() || status.is_server_error() {
-        Err(Error(
-            status,
-            format!("Provider returned HTTP {}", status.as_u16()),
-        ))
-    } else {
-        Err(upstream_error("Unexpected provider response"))
-    }
-}
 async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     if response.content_length().is_some_and(|n| n > limit as u64) {
         return Err(invalid_response());
@@ -428,27 +432,34 @@ async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> 
     }
     Ok(bytes)
 }
-pub(super) async fn data(
+pub(super) async fn data<T>(
     state: &AppState,
     username: &str,
     channel: Channel,
     config: &Value,
     requested: Option<Route>,
     official: Url,
-) -> Result<Value> {
-    let plan = plan(state, username, channel, config, requested, official).await?;
-    fetch_json(channel, config, plan).await
-}
-
-async fn fetch_json(channel: Channel, config: &Value, plan: (Route, Url)) -> Result<Value> {
-    let response =
-        response(request(channel, config, plan)?.header(header::ACCEPT, "application/json"))
-            .await?;
-    json_body(response).await
-}
-
-async fn json_body(response: reqwest::Response) -> Result<Value> {
-    serde_json::from_slice(&body(response, 4 * 1024 * 1024).await?).map_err(|_| invalid_response())
+    decode: impl Fn(&Value) -> Result<T>,
+) -> Result<T> {
+    let routes = plan(state, username, channel, config, requested, official).await?;
+    routes
+        .load(|resolved, selection| {
+            let decode = &decode;
+            async move {
+                let route = resolved.0;
+                let request = fetch::json_request(
+                    channel,
+                    config,
+                    resolved,
+                    selection.timeout(PROVIDER_TIMEOUT),
+                )
+                .map_err(RouteFailure::from)?;
+                let response = fetch::send(request, route).await?;
+                let data = fetch::json_body(response, fetch::JSON_LIMIT).await?;
+                Ok(decode(&data).map_err(RouteFailure::unavailable)?)
+            }
+        })
+        .await
 }
 
 #[derive(Clone, Debug, Default)]
@@ -587,7 +598,7 @@ pub(super) async fn douban_listing(
     page: u32,
     list: DoubanList,
 ) -> Result<ListRepresentation> {
-    let routes = douban_data::plan(state, username, config, requested, official).await?;
+    let routes = plan(state, username, DoubanData, config, requested, official).await?;
     let cache = &state.plugins.service::<super::DoubanCatalog>()?.cache;
     routes
         .load(|resolved, selection| {
@@ -605,29 +616,34 @@ pub(super) async fn douban_listing(
 
 async fn refresh_douban_listing(
     config: &Value,
-    resolved: (Route, Url),
+    resolved: ResolvedRoute,
     page: u32,
     list: DoubanList,
     validators: UpstreamValidators,
     selection: Selection,
 ) -> FetchResult<ListRefresh> {
     let route = resolved.0;
-    let request = douban_data::json_request(config, resolved, selection.timeout(PROVIDER_TIMEOUT))?;
+    let request = fetch::json_request(
+        DoubanData,
+        config,
+        resolved,
+        selection.timeout(PROVIDER_TIMEOUT),
+    )?;
     let response = validators
         .apply(request)
         .send()
         .await
-        .map_err(DoubanFailure::send)?;
+        .map_err(RouteFailure::send)?;
     let validators = UpstreamValidators::from_headers(response.headers());
     if response.status() == StatusCode::NOT_MODIFIED {
         return Ok(ListRefresh::NotModified(validators));
     }
-    let response = douban_data::successful(response, route)?;
+    let response = fetch::successful(response, route)?;
     if response.status() != StatusCode::OK {
-        return Err(DoubanFailure::unavailable(invalid_response()));
+        return Err(RouteFailure::unavailable(invalid_response()));
     }
-    let data = douban_data::json_body(response, douban_data::JSON_LIMIT).await?;
-    let listing = catalogues::douban_page(&data, page, list).map_err(DoubanFailure::unavailable)?;
+    let data = fetch::json_body(response, fetch::JSON_LIMIT).await?;
+    let listing = catalogues::douban_page(&data, page, list).map_err(RouteFailure::unavailable)?;
     let bytes = serde_json::to_vec(&listing).map_err(Error::internal)?;
     Ok(ListRefresh::Updated {
         bytes: Bytes::from(bytes),
@@ -679,16 +695,25 @@ pub(super) async fn image(
     };
     let config = channel.provider().config(&state).await?;
     let original = original_image(channel, &q.url)?;
-    let plan = plan(&state, &user.username, channel, &config, q.route, original).await?;
-    let key = (channel == DoubanImage).then(|| CacheKey::new(&plan, ""));
-    let load = async {
-        let (mime, bytes) = fetch_image(channel, &config, plan).await?;
-        let tag = format!("\"{:x}\"", Sha256::digest(&bytes));
-        Ok(Poster { bytes, mime, tag })
+    let routes = plan(&state, &user.username, channel, &config, q.route, original).await?;
+    let cache = if channel == DoubanImage {
+        Some(&state.plugins.service::<super::DoubanCatalog>()?.cache)
+    } else {
+        None
     };
-    if let Some(key) = key {
-        let cache = &state.plugins.service::<super::DoubanCatalog>()?.cache;
-        let poster = cache.poster(key, load).await?;
+    let config = &config;
+    let poster = routes
+        .load(|resolved, selection| async move {
+            if let Some(cache) = cache {
+                let key = CacheKey::new(&resolved, "");
+                let load = fetch_image(channel, config, resolved, selection);
+                Ok(selection.bound(cache.poster(key, load)).await??)
+            } else {
+                Ok(fetch_image(channel, config, resolved, selection).await?)
+            }
+        })
+        .await?;
+    if cache.is_some() {
         // Check the validator only after resolving the live catalogue and route permissions.
         let matched = headers
             .get_all(header::IF_NONE_MATCH)
@@ -710,7 +735,6 @@ pub(super) async fn image(
             .insert(header::ETAG, poster.tag.parse().map_err(Error::internal)?);
         return Ok(response);
     }
-    let poster = load.await?;
     Ok(image_response(
         poster.mime,
         "private, no-store",
@@ -721,15 +745,24 @@ pub(super) async fn image(
 async fn fetch_image(
     channel: Channel,
     config: &Value,
-    plan: (Route, Url),
-) -> Result<(&'static str, Bytes)> {
-    let response = response(
-        request(channel, config, plan)?.header(header::ACCEPT, "image/avif,image/webp,image/*"),
-    )
-    .await?;
-    let bytes = body(response, 8 * 1024 * 1024).await?;
-    let mime = raster_type(&bytes).ok_or_else(invalid_response)?;
-    Ok((mime, Bytes::from(bytes)))
+    resolved: ResolvedRoute,
+    selection: Selection,
+) -> FetchResult<Poster> {
+    let route = resolved.0;
+    let request = request(channel, config, resolved)?
+        .header(header::ACCEPT, "image/avif,image/webp,image/*")
+        .timeout(selection.timeout(PROVIDER_TIMEOUT));
+    let response = fetch::send(request, route).await?;
+    let bytes = body(response, 8 * 1024 * 1024)
+        .await
+        .map_err(RouteFailure::unavailable)?;
+    let mime = raster_type(&bytes).ok_or_else(|| RouteFailure::unavailable(invalid_response()))?;
+    let tag = format!("\"{:x}\"", Sha256::digest(&bytes));
+    Ok(Poster {
+        mime,
+        bytes: Bytes::from(bytes),
+        tag,
+    })
 }
 
 fn image_response(mime: &'static str, cache_control: &'static str, body: Body) -> Response {

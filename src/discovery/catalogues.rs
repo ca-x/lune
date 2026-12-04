@@ -1,4 +1,8 @@
-use super::provider_routes::{self, Channel::BangumiData, Route};
+use super::provider_routes::{
+    self,
+    Channel::{BangumiData, DoubanData},
+    Route,
+};
 use crate::account::{
     User,
     parental::{MediaType, SearchRules},
@@ -38,25 +42,27 @@ pub(super) async fn bangumi(
     if params.weekday.is_some_and(|n| !(1..=7).contains(&n)) {
         return Err(Error::bad("Invalid weekday"));
     }
-    let data = provider_routes::data(
+    let listing = provider_routes::data(
         &state,
         &user.username,
         BangumiData,
         &config,
         params.route,
         Url::parse("https://api.bgm.tv/calendar").expect("official calendar URL"),
+        |data| bangumi_calendar(data, params.weekday),
     )
     .await?;
-    Ok(Json(bangumi_calendar(&data, params.weekday)?))
+    Ok(Json(listing))
 }
 pub(super) fn bangumi_calendar(data: &Value, selected: Option<u64>) -> Result<Listing> {
     let mut items = Vec::new();
     for day in rows(data, "")? {
         let weekday = day["weekday"]["id"].as_u64();
+        let subjects = rows(day, "/items")?;
         if selected.is_some() && weekday != selected {
             continue;
         }
-        for v in rows(day, "/items")? {
+        for v in subjects {
             let id = text(&v["id"]);
             if id.parse::<u64>().is_err() {
                 continue;
@@ -469,11 +475,16 @@ pub(super) async fn douban_detail(
         q.id
     ))
     .expect("official subject URL");
-    let detail =
-        provider_routes::douban_subject(&state, &user.username, &config, q.route, url, |value| {
-            douban_detail_data(value, q.id)
-        })
-        .await?;
+    let detail = provider_routes::data(
+        &state,
+        &user.username,
+        DoubanData,
+        &config,
+        q.route,
+        url,
+        |value| douban_detail_data(value, q.id),
+    )
+    .await?;
     Ok(Json(detail))
 }
 
@@ -525,30 +536,48 @@ pub(super) async fn bangumi_detail(
     let config = Provider::Bangumi.config(&state).await?;
     let url = Url::parse(&format!("https://api.bgm.tv/v0/subjects/{}", q.id))
         .expect("official subject URL");
-    let value =
-        provider_routes::data(&state, &user.username, BangumiData, &config, q.route, url).await?;
-    let (title, subtitle) = bangumi_names(&value);
+    let detail = provider_routes::data(
+        &state,
+        &user.username,
+        BangumiData,
+        &config,
+        q.route,
+        url,
+        |value| bangumi_detail_data(value, q.id),
+    )
+    .await?;
+    Ok(Json(detail))
+}
+
+fn bangumi_detail_data(value: &Value, id: u64) -> Result<Detail> {
+    let (title, subtitle) = bangumi_names(value);
     if title.is_empty() {
-        return Err(super::invalid_response());
+        return Err(invalid_response());
+    }
+    if value
+        .get("id")
+        .is_some_and(|actual| text(actual).parse::<u64>() != Ok(id))
+    {
+        return Err(invalid_response());
     }
     let image = ["large", "common", "medium"]
         .into_iter()
         .map(|k| link(&value["images"][k]))
         .find(|v| !v.is_empty())
         .unwrap_or_default();
-    Ok(Json(Detail {
+    Ok(Detail {
         item: Item {
-            id: q.id.to_string(),
+            id: id.to_string(),
             title,
             subtitle,
             image,
-            url: format!("https://bgm.tv/subject/{}", q.id),
+            url: format!("https://bgm.tv/subject/{id}"),
             date: text(&value["date"]),
             rating: text(&value["rating"]["score"]),
             ..Default::default()
         },
         summary: text(&value["summary"]),
-    }))
+    })
 }
 fn bangumi_names(value: &Value) -> (String, String) {
     let local = text(&value["name_cn"]);

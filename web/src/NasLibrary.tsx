@@ -14,6 +14,7 @@ import { client, query, useApi, type Session } from "./api";
 import IdentityDialog from "./IdentityDialog";
 import { ListSkeleton } from "./ListSkeleton";
 import Media from "./media";
+import PlayerStage from "./player-tools/PlayerStage";
 import { usePluginEnabled, usePlugins } from "./plugins";
 import { useLang, useText } from "./preferences";
 import { Empty, Problem, Waiting } from "./ui";
@@ -60,7 +61,7 @@ function FileView({
             preload="metadata"
           />
         ) : (
-          <Media url={path} title={item.name} />
+          <PlayerStage title={item.name}><Media url={path} title={item.name} /></PlayerStage>
         )}
         <div className="nas-actions">
           <a className="secondary" href={path} download={item.name}>

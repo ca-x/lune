@@ -117,8 +117,29 @@
   gap: 0.25rem;
   align-content: start;
 }
-.remote-editor .identity-check {
-  align-self: end;
+.remote-schedule-mode {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.remote-editor .remote-schedule-mode legend {
+  margin-block-end: 0.25rem;
+  padding: 0;
+  border: 0;
+  font-size: 0.9rem;
+  font-weight: 570;
+}
+.remote-schedule-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+.identity-dialog .remote-schedule-options input[type="radio"] {
+  inline-size: 1.15rem;
+  block-size: 1.15rem;
+  margin: 0;
+  padding: 0;
 }
 .remote-editor select,
 .remote-picker select {

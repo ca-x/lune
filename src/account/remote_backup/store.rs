@@ -1,10 +1,13 @@
 use super::*;
 use crate::storage::{self, entities::setting};
+use chrono::{NaiveTime, Timelike};
 use sea_orm::{ConnectionTrait, DbBackend, EntityTrait, QuerySelect, TransactionTrait};
 use url::Url;
 
 const KEY: &str = "remote_backup_destinations_v1";
 const MAX_TARGETS: usize = 32;
+const MINUTE_MS: i64 = 60_000;
+const MINUTES_PER_DAY: i64 = 24 * 60;
 pub(super) const LEASE_MS: i64 = 180_000;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -12,6 +15,46 @@ pub(super) const LEASE_MS: i64 = 180_000;
 pub(super) enum Kind {
     Webdav,
     S3,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(try_from = "String", into = "String")]
+struct DailyTimeUtc(NaiveTime);
+
+impl TryFrom<String> for DailyTimeUtc {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        let invalid = "Daily backup time must be HH:mm in UTC";
+        if !matches!(
+            value.as_bytes(),
+            [b'0'..=b'9', b'0'..=b'9', b':', b'0'..=b'9', b'0'..=b'9']
+        ) {
+            return Err(invalid);
+        }
+        NaiveTime::parse_from_str(&value, "%H:%M")
+            .map(Self)
+            .map_err(|_| invalid)
+    }
+}
+
+impl From<DailyTimeUtc> for String {
+    fn from(time: DailyTimeUtc) -> Self {
+        time.0.format("%H:%M").to_string()
+    }
+}
+
+impl DailyTimeUtc {
+    fn next_after(self, now_ms: i64) -> i64 {
+        const DAY_MS: i64 = MINUTES_PER_DAY * MINUTE_MS;
+        let scheduled_ms = i64::from(self.0.num_seconds_from_midnight()) * 1_000;
+        let today_ms = now_ms - now_ms.rem_euclid(DAY_MS) + scheduled_ms;
+        if today_ms > now_ms {
+            today_ms
+        } else {
+            today_ms + DAY_MS
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -39,11 +82,13 @@ pub(super) struct Config {
     pub backup_password: String,
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "daily")]
+    #[serde(default = "default_interval_minutes")]
     pub interval_minutes: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    daily_at_utc: Option<DailyTimeUtc>,
 }
-fn daily() -> i64 {
-    1440
+fn default_interval_minutes() -> i64 {
+    MINUTES_PER_DAY
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,7 +114,30 @@ pub(super) struct Target {
 impl Target {
     pub fn public(&self) -> Value {
         let c = &self.config;
-        json!({"id":self.id,"revision":self.revision,"name":c.name,"kind":c.kind,"endpoint":c.endpoint,"path":c.path,"bucket":c.bucket,"region":c.region,"username":c.username,"accessKeyId":c.access_key_id,"enabled":c.enabled,"intervalMinutes":c.interval_minutes,"hasPassword":!c.password.is_empty(),"hasSecretAccessKey":!c.secret_access_key.is_empty(),"hasBackupPassword":!c.backup_password.is_empty(),"nextRunAt":self.next_run_at,"lastRunAt":self.last_run_at,"lastStatus":self.last_status})
+        let mut fields = json!({
+            "id": self.id,
+            "revision": self.revision,
+            "name": c.name,
+            "kind": c.kind,
+            "endpoint": c.endpoint,
+            "path": c.path,
+            "bucket": c.bucket,
+            "region": c.region,
+            "username": c.username,
+            "accessKeyId": c.access_key_id,
+            "enabled": c.enabled,
+            "intervalMinutes": c.interval_minutes,
+            "hasPassword": !c.password.is_empty(),
+            "hasSecretAccessKey": !c.secret_access_key.is_empty(),
+            "hasBackupPassword": !c.backup_password.is_empty(),
+            "nextRunAt": self.next_run_at,
+            "lastRunAt": self.last_run_at,
+            "lastStatus": self.last_status,
+        });
+        if let Some(time) = c.daily_at_utc {
+            fields["dailyAtUtc"] = json!(time);
+        }
+        fields
     }
     pub fn current(&self, rev: &str) -> Result<()> {
         if self.revision != rev {
@@ -81,11 +149,29 @@ impl Target {
     pub fn busy(&self) -> bool {
         self.claim.is_some() && self.lease_until > now()
     }
+    fn replace_config(&mut self, config: Config, now_ms: i64) {
+        if config.enabled != self.config.enabled
+            || config.daily_at_utc != self.config.daily_at_utc
+            || config.daily_at_utc.is_none()
+                && config.interval_minutes != self.config.interval_minutes
+        {
+            self.next_run_at = config.next_run_after(now_ms);
+        }
+        self.revision = token();
+        self.config = config;
+    }
 }
 fn token() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
 impl Config {
+    fn next_run_after(&self, now_ms: i64) -> Option<i64> {
+        self.enabled.then(|| match self.daily_at_utc {
+            Some(time) => time.next_after(now_ms),
+            None => now_ms + self.interval_minutes * MINUTE_MS,
+        })
+    }
+
     pub fn prepare(mut self, old: Option<&Config>, test: bool) -> Result<Self> {
         let invalid = || Error::bad("Invalid backup destination");
         if self.endpoint.len() > 2048 || self.endpoint.contains(['\\', '\r', '\n']) {
@@ -258,29 +344,18 @@ pub(super) async fn save(s: &AppState, id: Option<String>, input: Input) -> Resu
                 return Err(conflict());
             }
             let config = input.config.prepare(Some(&target.config), false)?;
-            if config.enabled != target.config.enabled
-                || config.interval_minutes != target.config.interval_minutes
-            {
-                target.next_run_at = config
-                    .enabled
-                    .then(|| now() + config.interval_minutes * 60000);
-            }
-            target.revision = token();
-            target.config = config;
+            target.replace_config(config, now());
             Ok(target.public())
         } else {
             if rows.len() >= MAX_TARGETS {
                 return Err(Error::bad("Too many backup destinations"));
             }
             let config = input.config.prepare(None, false)?;
-            let next = config
-                .enabled
-                .then(|| now() + config.interval_minutes * 60000);
             let row = Target {
                 id: token(),
                 revision: token(),
+                next_run_at: config.next_run_after(now()),
                 config,
-                next_run_at: next,
                 last_run_at: None,
                 last_status: "idle".into(),
                 claim: None,
@@ -315,7 +390,7 @@ pub(super) async fn claim(s: &AppState, id: &str, rev: &str, scheduled: bool) ->
             return Err(conflict());
         }
         if scheduled {
-            t.next_run_at = Some(time + t.config.interval_minutes * 60000);
+            t.next_run_at = t.config.next_run_after(time);
         }
         t.claim = Some(token());
         t.lease_until = time + LEASE_MS;
@@ -353,4 +428,89 @@ pub(super) async fn authorized(
     let t = find(&rows, id)?;
     t.current(rev)?;
     Ok(t.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_times_require_twenty_four_hour_minute_precision() {
+        for time in ["00:00", "02:07", "23:59"] {
+            let parsed: DailyTimeUtc = serde_json::from_value(json!(time)).unwrap();
+            assert_eq!(json!(parsed), time);
+        }
+        for time in [
+            "", "2:07", "02:7", "24:00", "02:60", "02:07:00", "02:07Z", " 02:07",
+        ] {
+            assert!(serde_json::from_value::<DailyTimeUtc>(json!(time)).is_err());
+        }
+    }
+
+    #[test]
+    fn daily_schedule_selects_the_first_utc_occurrence_strictly_after_now() {
+        fn timestamp(value: &str) -> i64 {
+            chrono::DateTime::parse_from_rfc3339(value)
+                .unwrap()
+                .timestamp_millis()
+        }
+
+        let time: DailyTimeUtc = serde_json::from_value(json!("02:07")).unwrap();
+        for (now, next) in [
+            ("2028-02-29T02:06:59.999Z", "2028-02-29T02:07:00Z"),
+            ("2028-02-29T02:07:00Z", "2028-03-01T02:07:00Z"),
+            ("2028-02-29T02:07:00.001Z", "2028-03-01T02:07:00Z"),
+        ] {
+            assert_eq!(time.next_after(timestamp(now)), timestamp(next));
+        }
+        let midnight: DailyTimeUtc = serde_json::from_value(json!("00:00")).unwrap();
+        assert_eq!(
+            midnight.next_after(timestamp("2028-12-31T23:59:59Z")),
+            timestamp("2029-01-01T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn persisted_interval_targets_keep_their_durations_and_due_times() {
+        let row = json!({
+            "id": "interval",
+            "revision": "original",
+            "config": {"kind": "webdav", "endpoint": "http://127.0.0.1/", "enabled": true, "intervalMinutes": 55},
+            "nextRunAt": 123_456,
+            "lastStatus": "idle",
+            "leaseUntil": 0
+        });
+        let target: Target = serde_json::from_value(row).unwrap();
+        assert_eq!(target.next_run_at, Some(123_456));
+        assert_eq!(target.config.next_run_after(123_456), Some(3_423_456));
+        let public = target.public();
+        assert_eq!(public["intervalMinutes"], 55);
+        assert!(public.get("dailyAtUtc").is_none());
+        assert!(json!(target)["config"].get("dailyAtUtc").is_none());
+    }
+
+    #[test]
+    fn unrelated_edits_keep_an_overdue_daily_occurrence() {
+        let raw = json!({
+            "id": "daily",
+            "revision": "original",
+            "config": {"kind": "webdav", "endpoint": "http://127.0.0.1/", "enabled": true, "dailyAtUtc": "02:07"},
+            "nextRunAt": 127 * MINUTE_MS,
+            "lastStatus": "idle",
+            "leaseUntil": 0
+        });
+        let mut target: Target = serde_json::from_value(raw).unwrap();
+        let mut edited = target.config.clone();
+        edited.name = "Renamed archive".into();
+        edited.interval_minutes = 55;
+
+        let edit_time = 130 * MINUTE_MS;
+        target.replace_config(edited, edit_time);
+        assert_eq!(target.next_run_at, Some(127 * MINUTE_MS));
+
+        let mut edited = target.config.clone();
+        edited.daily_at_utc = Some(serde_json::from_value(json!("03:07")).unwrap());
+        target.replace_config(edited, edit_time);
+        assert_eq!(target.next_run_at, Some(187 * MINUTE_MS));
+    }
 }

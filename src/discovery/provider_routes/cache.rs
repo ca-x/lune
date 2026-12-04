@@ -5,11 +5,9 @@ use moka::{future::Cache, ops::compute::Op};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use super::douban_data::{AttemptError, DoubanFailure, FetchResult, Selection, Stale};
+use super::fetch::{AttemptError, FetchResult, RouteFailure, Selection, Stale};
 use super::invalid_response;
-use super::{
-    DoubanList, Error, ListRefresh, ListRepresentation, Result, Route, UpstreamValidators,
-};
+use super::{DoubanList, ListRefresh, ListRepresentation, Route, UpstreamValidators};
 
 const LIST_FRESH: Duration = Duration::from_secs(30 * 60);
 const REUSE_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -67,7 +65,7 @@ struct ListPage {
     validators: UpstreamValidators,
     expires_at: Instant,
     refresh_at: Instant,
-    failure: Option<DoubanFailure>,
+    failure: Option<RouteFailure>,
 }
 
 type ListAttempt = std::result::Result<ListRepresentation, AttemptError<ListRepresentation>>;
@@ -215,7 +213,7 @@ impl DoubanCache {
                         Ok(ListRefresh::NotModified(validators)) => {
                             let Some(page) = previous.filter(|page| !page.validators.is_empty())
                             else {
-                                *failure = Some(DoubanFailure::unavailable(invalid_response()));
+                                *failure = Some(RouteFailure::unavailable(invalid_response()));
                                 return Op::Remove;
                             };
                             Op::Put(ListPage::validated(
@@ -260,12 +258,12 @@ impl DoubanCache {
     pub(super) async fn poster(
         &self,
         key: CacheKey,
-        load: impl Future<Output = Result<Poster>>,
-    ) -> Result<Poster> {
+        load: impl Future<Output = FetchResult<Poster>>,
+    ) -> FetchResult<Poster> {
         self.posters
             .try_get_with(key, load)
             .await
-            .map_err(|error| Error(error.0, error.1.clone()))
+            .map_err(|error| error.as_ref().clone())
     }
 }
 
@@ -274,6 +272,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::discovery::Result;
     use axum::http::StatusCode;
 
     async fn fixed<F: Future<Output = FetchResult<ListRefresh>>>(
@@ -344,7 +343,7 @@ mod tests {
         };
         let failed = |status| {
             move |_| async move {
-                Err(DoubanFailure::UpstreamStatus {
+                Err(RouteFailure::UpstreamStatus {
                     route: Route::Direct,
                     status,
                 })

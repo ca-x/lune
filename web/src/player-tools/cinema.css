@@ -32,7 +32,7 @@
 .cinema .cinema-nav :is(a, button):hover {
   color: var(--accent);
 }
-.cinema .cinema-stage {
+.cinema-stage {
   background: #080a0c;
   color: #f6f7f8;
   border-radius: 0.85rem;
@@ -94,7 +94,7 @@
 .cinema-next:hover {
   background: #414850;
 }
-.watch-page .cinema-stage .media-block {
+.cinema-stage .media-block {
   margin: 0;
 }
 .cinema-playback { position: relative; }
@@ -104,11 +104,15 @@
   aspect-ratio: 16 / 9;
   min-height: 13rem;
   max-height: clamp(13rem, calc(100svh - 14rem), 51rem);
-  border-radius: 0 0 0.85rem 0.85rem;
+  border-radius: 0.85rem;
   overflow: clip;
   container-type: inline-size;
 }
-.watch-page .cinema-stage .art-video {
+.cinema-heading + .cinema-playback .art-media {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+.cinema-stage .art-video {
   display: block;
   border-radius: 0;
   aspect-ratio: auto;
@@ -130,7 +134,7 @@
   padding-inline: 1rem;
 }
 .cinema-stage .notice button { color: inherit; }
-.cinema .cinema-stage:is([data-web-fullscreen], :fullscreen) {
+.cinema-stage:is([data-web-fullscreen], :fullscreen) {
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   border-radius: 0;
@@ -143,7 +147,7 @@
   z-index: 60;
 }
 body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
-.cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-playback { isolation: isolate; }
+.cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-playback { isolation: isolate; min-block-size: 0; }
 .cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-heading {
   position: absolute;
   inset-block-start: env(safe-area-inset-top, 0px);
@@ -173,6 +177,16 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
   max-height: none;
   aspect-ratio: auto;
   border-radius: 0;
+}
+.cinema-stage:is([data-web-fullscreen], :fullscreen) :is(.media-block > .notice, .cinema-fullscreen-error) {
+  position: absolute;
+  z-index: 50;
+  inset-inline: 0;
+  inset-block-end: 4.5rem;
+  inline-size: fit-content;
+  max-inline-size: calc(100% - 1rem);
+  margin-inline: auto;
+  background: #191d22;
 }
 .cinema-stage .art-video-player {
   --art-progress-height: 8px;

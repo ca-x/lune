@@ -1,10 +1,13 @@
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { Button as SelectButton, Label, ListBox, ListBoxItem, Popover, Select as AriaSelect, SelectValue } from 'react-aria-components';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
   ArrowRight,
   CalendarDays,
+  Check,
+  ChevronDown,
   Clapperboard,
   Compass,
   ExternalLink,
@@ -79,6 +82,10 @@ const media: Option[] = [
   ['movie', '电影', 'Films'],
   ['tv', '剧集', 'TV shows'],
 ];
+const doubanViews: Option[] = [
+  ['charts', '分类榜单', 'Category charts'],
+  ['tags', '标签片单', 'Tagged lists'],
+];
 const discoverTypes = [
   { id: 'movie', provider: 'douban', zh: '电影', en: 'Films' },
   { id: 'tv', provider: 'douban', zh: '剧集', en: 'Series' },
@@ -135,18 +142,24 @@ function Select({
   options: readonly Option[];
   t: Text;
 }) {
-  const id = useId();
+  const selected = options.find(([key]) => key === value);
   return (
-    <label htmlFor={id}>
-      {label}
-      <select id={id} name={name} value={value} onChange={(e) => onChange(e.target.value)}>
-        {options.map(([key, zh, en]) => (
-          <option key={key} value={key}>
-            {t(zh, en)}
-          </option>
-        ))}
-      </select>
-    </label>
+    <AriaSelect className="discovery-select" name={name} value={selected ? `option:${value}` : null}
+      onChange={(key) => { if (key !== null) onChange(String(key).slice('option:'.length)); }}>
+      <Label>{label}</Label>
+      <SelectButton className="discovery-select-button">
+        <SelectValue /><ChevronDown size={16} aria-hidden />
+      </SelectButton>
+      <Popover className="discovery-select-popup" placement="bottom end" offset={4}>
+        <ListBox className="discovery-select-list">
+          {options.map(([key, zh, en]) => (
+            <ListBoxItem key={key} id={`option:${key}`} textValue={t(zh, en)}>
+              {({ isSelected }) => <>{t(zh, en)}{isSelected && <Check size={16} aria-hidden />}</>}
+            </ListBoxItem>
+          ))}
+        </ListBox>
+      </Popover>
+    </AriaSelect>
   );
 }
 function FilterStrip({ label, selected, options, choose, t }: {
@@ -807,13 +820,9 @@ function Browser({
           <>
             <header className="discovery-media-heading">
               <div><h2 ref={mediaHeading} tabIndex={-1}>{t(mediaName[1], mediaName[2])}</h2><p>{t('来自豆瓣的片单', 'Lists from Douban')}</p></div>
-              {!documentary && <label>
-                {t('浏览方式', 'Browse by')}
-                <select value={applied.mode === 'list' ? 'tags' : 'charts'} onChange={(e) => selectDouban('view', e.target.value)}>
-                  <option value="charts">{t('分类榜单', 'Category charts')}</option>
-                  <option value="tags">{t('标签片单', 'Tagged lists')}</option>
-                </select>
-              </label>}
+              {!documentary && <Select name="view" label={t('浏览方式', 'Browse by')}
+                value={applied.mode === 'list' ? 'tags' : 'charts'} options={doubanViews}
+                onChange={(value) => selectDouban('view', value)} t={t} />}
             </header>
             {(showSeriesTypes || showCharts || showRegions) && (
               <div className="discovery-media-filters">

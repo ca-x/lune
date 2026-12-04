@@ -15,6 +15,9 @@ const OFFICIAL_MOBILE: &str = "m.douban.com";
 const TENCENT_MOVIE: &str = "movie.douban.cmliussss.net";
 const TENCENT_MOBILE: &str = "m.douban.cmliussss.net";
 const ZWEI: &str = "ciao-cors.is-an.org";
+const OFFICIAL_DOUBAN_IMAGE: &str = "img9.doubanio.com";
+const OFFICIAL_BANGUMI_DATA: &str = "api.bgm.tv";
+const OFFICIAL_BANGUMI_IMAGE: &str = "lain.bgm.tv";
 const FIXTURE_COOKIE: &str = "fixture_douban=site";
 
 tokio::task_local! { static UPSTREAM: Url; }
@@ -25,9 +28,7 @@ pub(in crate::discovery::provider_routes) fn fixture_destination(original: Url) 
     let Ok(mut local) = UPSTREAM.try_with(Clone::clone) else {
         return original;
     };
-    if let Some(host @ (OFFICIAL_MOVIE | OFFICIAL_MOBILE | TENCENT_MOVIE | TENCENT_MOBILE | ZWEI)) =
-        original.host_str()
-    {
+    if let Some(host) = original.host_str().filter(|host| *host != "127.0.0.1") {
         local.set_path(&format!("/{host}{}", original.path()));
         local.set_query(original.query());
         local
@@ -195,6 +196,16 @@ fn broken_connection() -> Response {
             "fixture closed the body",
         ))
     })))
+}
+
+const PNG: &[u8] = include_bytes!("../../../../web/public/icon-64.png");
+
+fn image_path(provider: &str, original: &str, route: &str) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("url", original)
+        .append_pair("route", route)
+        .finish();
+    format!("/api/provider-image/{provider}?{query}")
 }
 
 #[tokio::test]
@@ -379,11 +390,11 @@ async fn fixed_site_and_application_errors_do_not_try_another_route() {
             StatusCode::BAD_REQUEST,
         ),
         (
-            "/api/bangumi/details?id=17&route=auto",
+            "/api/bangumi/calendar?weekday=8&route=auto",
             StatusCode::BAD_REQUEST,
         ),
         (
-            "/api/provider-image/douban?url=https%3A%2F%2Fimg9.doubanio.com%2Fp.jpg&route=auto",
+            "/api/provider-image/douban?url=https%3A%2F%2Fmovie.douban.com%2Fp.jpg&route=auto",
             StatusCode::BAD_REQUEST,
         ),
     ] {
@@ -421,6 +432,226 @@ async fn fixed_site_and_application_errors_do_not_try_another_route() {
         StatusCode::FORBIDDEN
     );
     assert!(fixture.observed().is_empty());
+    fixture.state.plugins.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn bangumi_data_auto_retries_calendar_and_details_until_valid() {
+    let fixture = Fixture::start().await;
+    for (path, upstream_path, replies, title_pointer) in [
+        (
+            "/api/bangumi/calendar?weekday=1&route=auto",
+            "/calendar",
+            [
+                StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                Json(json!([{"error":"Unexpected calendar entry"}])).into_response(),
+                Json(json!([{"weekday":{"id":1},"items":[{"id":17,"name":"Backup"}]}]))
+                    .into_response(),
+            ],
+            "/items/0/title",
+        ),
+        (
+            "/api/bangumi/details?id=17&route=auto",
+            "/v0/subjects/17",
+            [
+                broken_connection(),
+                Json(json!({"id":19,"name":"Other subject"})).into_response(),
+                Json(json!({"id":17,"name":"Backup"})).into_response(),
+            ],
+            "/title",
+        ),
+    ] {
+        fixture.script(replies);
+        let response = fixture.get(path, None).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            json_response(response).await.pointer(title_pointer),
+            Some(&json!("Backup"))
+        );
+
+        let observed = fixture.observed();
+        assert_eq!(
+            observed
+                .iter()
+                .map(|(uri, _)| host(uri))
+                .collect::<Vec<_>>(),
+            [OFFICIAL_BANGUMI_DATA, UNIFIED, "api.bangumi.lol"],
+            "{path}"
+        );
+        for (uri, headers) in observed {
+            assert_eq!(actual_url(&uri).path(), upstream_path);
+            assert!(!headers.contains_key(header::COOKIE));
+            assert!(!headers.contains_key(header::AUTHORIZATION));
+        }
+    }
+    fixture.state.plugins.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn douban_image_auto_validates_rasters_and_caches_each_route_independently() {
+    let fixture = Fixture::start().await;
+    fixture.script([
+        StatusCode::TOO_MANY_REQUESTS.into_response(),
+        (
+            [(header::CONTENT_TYPE, "text/html")],
+            "temporarily unavailable",
+        )
+            .into_response(),
+        PNG.into_response(),
+    ]);
+    let auto = image_path("douban", COVER, "auto");
+    let response = fixture.get(&auto, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    let etag = response.headers()[header::ETAG].clone();
+    assert_eq!(
+        to_bytes(response.into_body(), 1024 * 1024).await.unwrap(),
+        PNG
+    );
+
+    let observed = fixture.observed();
+    assert_eq!(
+        observed
+            .iter()
+            .map(|(uri, _)| host(uri))
+            .collect::<Vec<_>>(),
+        [OFFICIAL_DOUBAN_IMAGE, "img3.doubanio.com", UNIFIED]
+    );
+    let original = Url::parse(COVER).unwrap();
+    for (uri, headers) in &observed {
+        let target = actual_url(uri);
+        assert_eq!(target.path(), original.path());
+        assert_eq!(target.query(), original.query());
+        assert!(!headers.contains_key(header::COOKIE));
+        assert!(!headers.contains_key(header::AUTHORIZATION));
+    }
+    assert_eq!(observed[0].1[header::REFERER], "https://movie.douban.com/");
+    assert!(!observed[2].1.contains_key(header::REFERER));
+
+    let mirror = image_path("douban", COVER, "cmliussss-cdn-tencent");
+    assert_eq!(
+        fixture.get(&mirror, Some(&etag)).await.status(),
+        StatusCode::NOT_MODIFIED
+    );
+    assert!(
+        fixture.observed().is_empty(),
+        "mirror can reuse its own cached poster"
+    );
+
+    fixture.script([StatusCode::NOT_FOUND.into_response()]);
+    assert_eq!(
+        fixture.get(&auto, Some(&etag)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let observed = fixture.observed();
+    assert_eq!(
+        observed.len(),
+        1,
+        "cached mirror cannot override an official 404"
+    );
+    assert_eq!(host(&observed[0].0), OFFICIAL_DOUBAN_IMAGE);
+
+    let mut img3_original = original;
+    img3_original.set_host(Some(IMG3_HOST)).unwrap();
+    img3_original.set_query(Some("rev=2"));
+    fixture.script([
+        StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        PNG.into_response(),
+    ]);
+    let path = image_path("douban", img3_original.as_str(), "auto");
+    assert_eq!(fixture.get(&path, None).await.status(), StatusCode::OK);
+    assert_eq!(
+        fixture
+            .observed()
+            .iter()
+            .map(|(uri, _)| host(uri))
+            .collect::<Vec<_>>(),
+        [IMG3_HOST, UNIFIED, "img.doubanio.cmliussss.com"],
+        "the original img3 URL should be attempted once"
+    );
+    fixture.state.plugins.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn bangumi_image_auto_continues_after_a_failed_relay() {
+    let fixture = Fixture::start().await;
+    fixture.script([
+        StatusCode::FORBIDDEN.into_response(),
+        StatusCode::NOT_FOUND.into_response(),
+        PNG.into_response(),
+    ]);
+    let response = fixture
+        .get(&image_path("bangumi", BGM_COVER, "auto"), None)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    assert_eq!(
+        to_bytes(response.into_body(), 1024 * 1024).await.unwrap(),
+        PNG
+    );
+    let observed = fixture.observed();
+    assert_eq!(
+        observed
+            .iter()
+            .map(|(uri, _)| host(uri))
+            .collect::<Vec<_>>(),
+        [OFFICIAL_BANGUMI_IMAGE, UNIFIED, "lain.bangumi.lol"]
+    );
+    let original = Url::parse(BGM_COVER).unwrap();
+    for (uri, headers) in observed {
+        assert_eq!(actual_url(&uri).path(), original.path());
+        assert!(!headers.contains_key(header::COOKIE));
+        assert!(!headers.contains_key(header::AUTHORIZATION));
+        assert!(!headers.contains_key(header::REFERER));
+    }
+    fixture.state.plugins.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn auto_respects_authoritative_not_found_and_acceleration_permissions() {
+    let fixture = Fixture::start().await;
+    for (plugin, path, official_host) in [
+        (
+            "bangumi-data",
+            "/api/bangumi/details?id=17&route=auto".into(),
+            OFFICIAL_BANGUMI_DATA,
+        ),
+        (
+            "douban-image",
+            image_path("douban", COVER, "auto"),
+            OFFICIAL_DOUBAN_IMAGE,
+        ),
+        (
+            "bangumi-image",
+            image_path("bangumi", BGM_COVER, "auto"),
+            OFFICIAL_BANGUMI_IMAGE,
+        ),
+    ] {
+        fixture.script([StatusCode::NOT_FOUND.into_response()]);
+        assert_eq!(
+            fixture.get(&path, None).await.status(),
+            StatusCode::NOT_FOUND,
+            "{plugin}"
+        );
+        let requests = fixture.observed();
+        assert_eq!(requests.len(), 1, "{plugin}");
+        assert_eq!(host(&requests[0].0), official_host);
+        fixture.set_plugin(plugin, false).await;
+        assert_eq!(
+            fixture.get(&path, None).await.status(),
+            StatusCode::FORBIDDEN,
+            "{plugin}"
+        );
+        assert!(
+            fixture.observed().is_empty(),
+            "disabled {plugin} went upstream"
+        );
+    }
     fixture.state.plugins.shutdown().await.unwrap();
 }
 

@@ -28,8 +28,8 @@ import { ListSkeleton } from "./ListSkeleton";
 import { useTabListLimit } from "./TabProgress";
 import { useText } from "./preferences";
 import IdentityDialog from "./IdentityDialog";
-import LiveViewport from "./LiveViewport";
 import Media from "./media";
+import PlayerStage from "./player-tools/PlayerStage";
 import ProgrammeGuide from "./LiveProgramme";
 import { useLiveFavorites } from "./useLiveFavorites";
 import { useLiveResume } from "./useLiveResume";
@@ -550,7 +550,7 @@ export default function Live() {
                   {t("收藏频道", "Favorite channel")}
                 </button>
               </header>
-              <LiveViewport>
+              <PlayerStage title={t("直播播放", "Live playback")}>
                 <Media
                   key={`${source.key}/${current.favoriteKey}`}
                   url={current.url}
@@ -561,7 +561,7 @@ export default function Live() {
                   onElement={setMedia}
                   onStarted={() => resume.remember({ source: source.key, channel: current.favoriteKey })}
                 />
-              </LiveViewport>
+              </PlayerStage>
               <nav
                 className="channel-controls"
                 aria-label={t("切换频道", "Channel controls")}

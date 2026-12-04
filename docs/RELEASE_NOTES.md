@@ -1,4 +1,18 @@
-# 月白 0.3.17 · LUNE 0.3.17
+# 月白 0.3.18 · LUNE 0.3.18
+
+- 播放影片时，电脑和手机的主导航继续高亮「片库」。修复「发现」的浏览方式下拉框，支持鼠标点击、触屏点选和键盘切换。
+- 点播、直播和儿童模式共用播放器，控制栏提供网页全屏和浏览器全屏。
+- 「授权信息」弹窗切换页签时保持高度，短屏可滚动查看详情。
+- 豆瓣图片、Bangumi 数据和 Bangumi 图片支持自动选路。当前线路临时不可用时尝试备用线路。
+- 自动备份支持按分钟间隔执行，也可设置每天的固定 UTC 时刻。
+
+- Keep Library highlighted in desktop and mobile navigation during movie playback. Discover's browse menu works with mouse, touch, and keyboard.
+- On-demand video, Live TV, and kids mode share a player with web fullscreen and browser fullscreen controls.
+- Keep the license information dialog steady when switching tabs. Details scroll on short screens.
+- Douban images, Bangumi data, and Bangumi images can switch routes automatically when the current route is temporarily unavailable.
+- Schedule remote backups at a recurring interval or a fixed daily UTC time.
+
+## 月白 0.3.17 · LUNE 0.3.17
 
 - 修复从搜索返回片库时偶发的封面闪现。调整片源权限后，片库和搜索会按当前权限刷新。
 - 切换主导航标签时记住各页的浏览位置。返回时恢复页码、滚动位置和已展开的列表。

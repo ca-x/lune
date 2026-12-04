@@ -1,10 +1,11 @@
 import { useProviderPoster } from "./useProviderPoster";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type Hls from "hls.js";
 import { safeMedia } from "./api";
 import { useText } from "./preferences";
 import { Problem } from "./ui";
 import { bindHlsAudio } from "./player-tools/audio";
+import ArtMedia, { type RenderPlayerTools } from "./player-tools/ArtMedia";
 import { ChildPlaybackStatus, useChildPlayback } from "./player-tools/childPlayback";
 import { readLocalVideo, type LocalVideo } from "./player-tools/localVideo";
 import { canResumeAt, type PlaybackPosition } from "./sourceEpisodes";
@@ -30,15 +31,7 @@ type Props = {
   onEnd?: () => void;
   onInterruption?: (position: PlaybackPosition) => void;
   startup?: { onReady: () => void; onFailure: () => void };
-  renderPlayer?: (props: MediaPlayerProps) => ReactNode;
-};
-export type MediaPlayerProps = {
-  onVideo: (element: HTMLVideoElement | null) => void;
-  togglePlayback: (video: HTMLVideoElement) => void;
-  title: string;
-  cover: string;
-  preload: "none" | "auto" | "metadata";
-  childStatus?: ReactNode;
+  renderTools?: RenderPlayerTools;
 };
 export default function Media({
   url,
@@ -61,7 +54,7 @@ export default function Media({
   onEnd,
   onInterruption,
   startup,
-  renderPlayer,
+  renderTools,
 }: Props) {
   const t = useText(),
     [element, setElement] = useState<HTMLVideoElement | null>(null),
@@ -450,16 +443,8 @@ export default function Media({
   const childStatus = childUsername ? <ChildPlaybackStatus {...childTime} /> : undefined;
   return (
     <div className="media-block" data-local-video={usingLocal || undefined} data-child-playback={!!childUsername || undefined}>
-      {renderPlayer ? renderPlayer({ onVideo: setElement, togglePlayback, title, cover, preload, childStatus }) : (
-        <>
-          <video ref={setElement} aria-label={title} controls playsInline preload={preload} poster={cover || undefined}
-            controlsList={childUsername ? "nodownload noremoteplayback" : undefined}
-            disablePictureInPicture={childUsername ? true : undefined}
-            disableRemotePlayback={childUsername ? true : undefined}
-            onContextMenu={childUsername ? (event) => event.preventDefault() : undefined} />
-          {childStatus}
-        </>
-      )}
+      <ArtMedia onVideo={setElement} togglePlayback={togglePlayback} title={title} cover={cover}
+        preload={preload} childStatus={childStatus} live={live} renderTools={renderTools} />
       {failed && (
         <Problem retry={() => retry((n) => n + 1)}>
           {t(

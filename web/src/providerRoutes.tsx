@@ -31,9 +31,10 @@ export const modes: Record<Group, string[]> = {
     "cmliussss-unified",
     "custom",
   ],
-  doubanImage: ["direct", "server", "img3", tencent, ali, "baidu", "custom"],
-  bangumiData: ["server", "cmliussss", "corsapi", "sakura", "custom"],
+  doubanImage: ["auto", "direct", "server", "img3", tencent, ali, "baidu", "custom"],
+  bangumiData: ["auto", "server", "cmliussss", "corsapi", "sakura", "custom"],
   bangumiImage: [
+    "auto",
     "server",
     "cmliussss",
     "corsapi",

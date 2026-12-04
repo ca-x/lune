@@ -16,7 +16,7 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 from smoke import CONFIG, arguments, setup
 
 PROVIDERS = ('douban', 'bangumi')
@@ -197,9 +197,9 @@ def deployment_defaults(app):
 
 ROUTES = {
     'doubanData': ['auto', 'direct', 'cors-proxy-zwei', 'cmliussss-cdn-tencent', 'cmliussss-cdn-ali', 'cmliussss-unified', 'custom'],
-    'doubanImage': ['direct', 'server', 'img3', 'cmliussss-cdn-tencent', 'cmliussss-cdn-ali', 'baidu', 'custom'],
-    'bangumiData': ['server', 'cmliussss', 'corsapi', 'sakura', 'custom'],
-    'bangumiImage': ['server', 'cmliussss', 'corsapi', 'sakura', 'direct', 'custom'],
+    'doubanImage': ['auto', 'direct', 'server', 'img3', 'cmliussss-cdn-tencent', 'cmliussss-cdn-ali', 'baidu', 'custom'],
+    'bangumiData': ['auto', 'server', 'cmliussss', 'corsapi', 'sakura', 'custom'],
+    'bangumiImage': ['auto', 'server', 'cmliussss', 'corsapi', 'sakura', 'direct', 'custom'],
 }
 
 
@@ -216,44 +216,66 @@ def field(page, group):
     return page.locator('.local-route-field').filter(has=page.locator(f'select[name="{group}"]'))
 
 
-def douban_auto_preference(page, origin, zh):
-    select = page.locator('select[name="doubanData"]')
-    select.select_option(label='自动（失败时换线）' if zh else 'Automatic (switch on failure)')
+def auto_preferences(page, origin, zh):
+    descriptions = {
+        'doubanData': '豆瓣官方' if zh else 'Connect to Douban first',
+        'doubanImage': '豆瓣原图' if zh else 'original Douban image',
+        'bangumiData': 'Bangumi官方' if zh else 'Connect to Bangumi first',
+        'bangumiImage': 'Bangumi原图' if zh else 'original Bangumi image',
+    }
+    selects = {group: page.locator(f'select[name="{group}"]') for group in ROUTES}
+    for select in selects.values():
+        select.select_option(label='自动（失败时换线）' if zh else 'Automatic (switch on failure)')
     page.reload()
-    expect(select).to_have_value('auto')
-    expect(select).to_have_accessible_description(re.compile('豆瓣官方' if zh else 'Connect to Douban first'))
+    for group, select in selects.items():
+        expect(select).to_have_value('auto')
+        expect(select).to_have_accessible_description(re.compile(descriptions[group]))
 
     calls = []
-    pattern = re.compile(r'/api/douban/(?:categories|details)\?')
+    pattern = re.compile(r'/api/(?:douban/(?:categories|details)|bangumi/(?:calendar|details)|provider-image/(?:douban|bangumi))\?')
 
-    def douban(route):
+    def automatic(route):
         url = urlsplit(route.request.url)
-        calls.append((url.path, parse_qs(url.query).get('route', ['site'])[0]))
-        sample = {'id': '817', 'title': 'Douban Auto browser fixture'}
-        route.fulfill(json=sample if url.path.endswith('/details') else {'items': [sample]})
+        group, leaf = url.path.split('/')[2:]
+        params = parse_qs(url.query)
+        calls.append((url.path, params.get('route', ['site'])[0]))
+        if group == 'provider-image':
+            assert params.get('url', [None])[0] in (poster(leaf), poster(leaf, True))
+            route.fulfill(content_type='image/png', body=png(4))
+        else:
+            detail = leaf == 'details'
+            sample = {'id': '817', 'title': label('Auto', group, detail), 'image': poster(group, detail)}
+            route.fulfill(json=sample if detail else {'items': [sample]})
 
-    page.route(pattern, douban)
+    page.route(pattern, automatic)
     try:
-        page.goto(origin + '/discover?provider=douban')
-        card = page.locator('.discovery-results li').filter(has_text='Douban Auto browser fixture')
-        expect(card).to_be_visible()
-        card.get_by_role('button', name=re.compile('查看详情' if zh else 'View details', re.I)).click()
-        expect(page.get_by_role('dialog')).to_contain_text('Douban Auto browser fixture')
-        assert calls == [('/api/douban/categories', 'auto'), ('/api/douban/details', 'auto')], calls
-        page.keyboard.press('Escape')
+        for provider, listing in [('douban', 'categories'), ('bangumi', 'calendar')]:
+            calls.clear()
+            page.goto(origin + f'/discover?provider={provider}')
+            card = page.locator('.discovery-results li').filter(has_text=label('Auto', provider))
+            expect(card.locator('img')).to_have_js_property('naturalWidth', 4)
+            card.get_by_role('button', name=re.compile('查看详情' if zh else 'View details', re.I)).click()
+            dialog = page.get_by_role('dialog')
+            expect(dialog).to_contain_text(label('Auto', provider, True))
+            expect(dialog.locator('img')).to_have_js_property('naturalWidth', 4)
+            assert calls == [(f'/api/{provider}/{listing}', 'auto'), (f'/api/provider-image/{provider}', 'auto'),
+                             (f'/api/{provider}/details', 'auto'), (f'/api/provider-image/{provider}', 'auto')], calls
+            page.keyboard.press('Escape')
 
         settings(page, origin)
-        select.select_option('direct')
+        selects['doubanData'].select_option('direct')
+        calls.clear()
         page.goto(origin + '/discover?provider=douban')
-        expect(card).to_be_visible()
-        assert calls[-1] == ('/api/douban/categories', 'direct'), calls
+        expect(page.get_by_text(label('Auto', 'douban'))).to_be_visible()
+        assert calls[0] == ('/api/douban/categories', 'direct'), calls
     finally:
-        page.unroute(pattern, douban)
+        page.unroute(pattern, automatic)
 
     settings(page, origin)
-    field(page, 'doubanData').get_by_role('button', name='跟随站点' if zh else 'Use site default').click()
-    expect(select).to_have_value('custom')
-    print('PASS Douban Auto preference: accessible label, reload, server listing/detail selection, manual Direct and site reset', flush=True)
+    for group, select in selects.items():
+        field(page, group).get_by_role('button', name='跟随站点' if zh else 'Use site default').click()
+        expect(select).to_have_value('custom')
+    print('PASS four Auto preferences: accessible descriptions, reload, same-origin listing/detail/poster routes, manual Direct and site reset', flush=True)
 
 
 def custom_route(page, proxy, group, zh, lane):
@@ -323,6 +345,12 @@ def exercise(browser, app, proxy, config, zh):
                                   viewport={'width':390 if zh else 1280, 'height':844 if zh else 820},
                                   is_mobile=zh, has_touch=zh, service_workers='block')
     try:
+        # Chromium can require permission for the separate loopback proxy origin.
+        try:
+            context.grant_permissions(['local-network-access'], origin=origin)
+        except PlaywrightError as error:
+            if 'Unknown permission' not in str(error):
+                raise
         context.add_cookies([{'name':c.name,'value':c.value,'url':origin} for c in app.client.cookies])
         page = context.new_page()
         page.set_default_timeout(8000)
@@ -337,7 +365,7 @@ def exercise(browser, app, proxy, config, zh):
             select = page.locator(f'select[name="{group}"]')
             assert select.locator('option').evaluate_all('options=>options.map(o=>o.value)') == options
             expect(field(page, group).get_by_text('站点默认' if zh else 'Site default', exact=True)).to_be_visible()
-        douban_auto_preference(page, origin, zh)
+        auto_preferences(page, origin, zh)
         for provider in PROVIDERS:
             inspect_subject(page, origin, provider, 'Site', 'Site', zh)
         for provider in PROVIDERS:

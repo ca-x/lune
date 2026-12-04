@@ -18,6 +18,7 @@ import { Button, Problem } from "./ui";
 import "./remote-backups.css";
 
 const base = "/api/admin/remote-backups";
+const defaultIntervalMinutes = 1440;
 type Connection = {
   kind: "webdav" | "s3";
   endpoint: string;
@@ -33,6 +34,7 @@ type Backend = Connection & {
   name: string;
   enabled: boolean;
   intervalMinutes: number;
+  dailyAtUtc?: string;
   hasPassword: boolean;
   hasSecretAccessKey: boolean;
   hasBackupPassword: boolean;
@@ -244,7 +246,11 @@ function TargetEditor({
   const [draft, setDraft] = useState<Connection>(
     target ? connectionFields(target) : { kind: "webdav", endpoint: "", path: "", username: "" },
   );
+  const savedInterval = target?.intervalMinutes ?? defaultIntervalMinutes;
   const [enabled, setEnabled] = useState(target?.enabled ?? false);
+  const [daily, setDaily] = useState(!!target?.dailyAtUtc);
+  const [intervalMinutes, setIntervalMinutes] = useState(String(savedInterval));
+  const [dailyAtUtc, setDailyAtUtc] = useState(target?.dailyAtUtc ?? "02:00");
   const dav = draft.kind === "webdav",
     pending = !!op.busy;
   const scope = credentialScope(draft);
@@ -313,7 +319,8 @@ function TargetEditor({
         ...connection,
         name: str("name").trim(),
         enabled,
-        intervalMinutes: Number(str("intervalMinutes")),
+        intervalMinutes: daily ? savedInterval : Number(intervalMinutes),
+        ...(daily ? { dailyAtUtc } : {}),
         ...(str("backupPassword") ? { backupPassword: str("backupPassword") } : {}),
       };
       void op.run(
@@ -467,22 +474,62 @@ function TargetEditor({
               autoComplete="new-password"
             />
           </label>
-          <label className="identity-check">
+          <label className="identity-check remote-wide">
             <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
             {t("启用自动备份", "Enable automatic backups")}
           </label>
-          <label>
-            {t("间隔（分钟，UTC）", "Interval (minutes, UTC)")}
-            <input
-              name="intervalMinutes"
-              type="number"
-              required
-              min="1"
-              max="525600"
-              step="1"
-              defaultValue={target?.intervalMinutes ?? 1440}
-            />
-          </label>
+          <fieldset className="remote-schedule-mode">
+            <legend>{t("执行方式", "Schedule type")}</legend>
+            <div className="remote-schedule-options">
+              <label className="identity-check">
+                <input
+                  type="radio"
+                  name="scheduleMode"
+                  value="interval"
+                  checked={!daily}
+                  onChange={() => setDaily(false)}
+                />
+                {t("按间隔", "Interval")}
+              </label>
+              <label className="identity-check">
+                <input
+                  type="radio"
+                  name="scheduleMode"
+                  value="daily"
+                  checked={daily}
+                  onChange={() => setDaily(true)}
+                />
+                {t("每天定时", "Daily")}
+              </label>
+            </div>
+          </fieldset>
+          {daily ? (
+            <label>
+              {t("每日执行时间（UTC）", "Daily time (UTC)")}
+              <input
+                name="dailyAtUtc"
+                type="time"
+                required
+                step="60"
+                value={dailyAtUtc}
+                onChange={(e) => setDailyAtUtc(e.target.value)}
+              />
+            </label>
+          ) : (
+            <label>
+              {t("间隔（分钟）", "Interval (minutes)")}
+              <input
+                name="intervalMinutes"
+                type="number"
+                required
+                min="1"
+                max="525600"
+                step="1"
+                value={intervalMinutes}
+                onChange={(e) => setIntervalMinutes(e.target.value)}
+              />
+            </label>
+          )}
         </fieldset>
         <footer>
           <Button className="secondary" onPress={close} disabled={pending}>
@@ -761,6 +808,9 @@ function Target({ target, changes }: { target: Backend; changes: Changes }) {
     );
   }
   const every = new Intl.NumberFormat(lang).format(target.intervalMinutes);
+  const schedule = target.dailyAtUtc
+    ? t(`每天 ${target.dailyAtUtc} UTC`, `Daily at ${target.dailyAtUtc} UTC`)
+    : t(`每 ${every} 分钟`, `Every ${every} minutes`);
   return (
     <article className="remote-target" aria-label={target.name}>
       <header>
@@ -775,7 +825,7 @@ function Target({ target, changes }: { target: Backend; changes: Changes }) {
             {t("自动计划", "Schedule")}
           </dt>
           <dd>
-            {target.enabled ? t(`每 ${every} 分钟`, `Every ${every} minutes`) : t("已暂停", "Paused")}
+            {target.enabled ? schedule : t("已暂停", "Paused")}
             {target.enabled && target.nextRunAt !== null && (
               <small>
                 {t("下次", "Next")} · {date(target.nextRunAt, lang, t)}

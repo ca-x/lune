@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import Artplayer from "artplayer";
 import { createPortal } from "react-dom";
-import type { MediaPlayerProps } from "../media";
 import { useText } from "../preferences";
 import LoadingMascot from "../LoadingMascot";
+import { FullscreenActions } from "./PlayerStage";
 import { touchPlayback } from "./touchPlayback";
 
 export type ArtControls = {
@@ -12,18 +12,19 @@ export type ArtControls = {
   panel: HTMLDivElement;
   loading: HTMLDivElement;
 };
+export type TogglePlayback = (video: HTMLVideoElement) => void;
+export type RenderPlayerTools = (controls: ArtControls, togglePlayback: TogglePlayback) => ReactNode;
 
 // Media owns the transport and saves progress before releasing the video element.
 Artplayer.REMOVE_SRC_WHEN_DESTROY = false;
 Artplayer.CONTEXTMENU = false;
 
-function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>, togglePlayback: MediaPlayerProps["togglePlayback"]) {
+function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>, togglePlayback: TogglePlayback) {
   const { video, controls } = art;
   const play = controls.playAndPause;
   const volume = controls.volume;
   const progress = controls.progress;
-  const fullscreen = controls.fullscreen;
-  for (const control of [play, volume, fullscreen]) {
+  for (const control of [play, volume]) {
     if (!control) continue;
     control.setAttribute("role", "button");
     control.tabIndex = 0;
@@ -32,14 +33,12 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>, toggleP
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
       if (control === play) togglePlayback(video);
-      else if (control === volume) video.muted = !video.muted;
-      else control.click();
+      else video.muted = !video.muted;
     });
   }
   function update() {
     play?.setAttribute("aria-label", video.paused ? t("播放", "Play") : t("暂停", "Pause"));
     volume?.setAttribute("aria-label", video.muted ? t("取消静音", "Unmute") : t("静音", "Mute"));
-    fullscreen?.setAttribute("aria-label", art.fullscreen ? t("退出全屏", "Exit fullscreen") : t("全屏", "Fullscreen"));
     if (progress) {
       const duration = Number.isFinite(video.duration) ? Math.floor(video.duration) : 0;
       progress.tabIndex = duration ? 0 : -1;
@@ -67,15 +66,22 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>, toggleP
   for (const event of ["play", "pause", "volumechange", "durationchange", "timeupdate", "emptied"]) {
     art.proxy(video, event, update);
   }
-  if (fullscreen) art.on("fullscreen", update);
   update();
 }
 
-export default function ArtMedia({ onVideo, togglePlayback, title, cover, preload, childStatus, children }: MediaPlayerProps & {
-  children: (controls: ArtControls) => ReactNode;
+export default function ArtMedia({ onVideo, togglePlayback, title, cover, preload, childStatus, live, renderTools }: {
+  onVideo: (element: HTMLVideoElement | null) => void;
+  togglePlayback: TogglePlayback;
+  title: string;
+  cover: string;
+  preload: "none" | "auto" | "metadata";
+  childStatus?: ReactNode;
+  live: boolean;
+  renderTools?: RenderPlayerTools;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const [controls, setControls] = useState<ArtControls>();
+  const fullscreen = useContext(FullscreenActions);
   const t = useText();
   const lang = t("zh-cn", "en");
   const child = !!childStatus;
@@ -95,7 +101,7 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
       hotkey: false,
       mutex: false,
       fastForward: false,
-      fullscreen: child,
+      isLive: live,
       icons: { loading },
       moreVideoAttr: { playsInline: true },
       controls: [{ name: "lune", position: "right", index: 10, html: buttons }],
@@ -111,7 +117,7 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
     art.template.$player.append(panel);
     const label: ReturnType<typeof useText> = (zh, en) => lang === "zh-cn" ? zh : en;
     keyboardControls(art, label, togglePlayback);
-    if (!child) touchPlayback(art, togglePlayback, label);
+    if (!child && !live) touchPlayback(art, togglePlayback, label);
     const { video, template, controls: artControls } = art;
     art.proxy(template.$player, "click", (event) => {
       if (video.currentSrc && !video.error) return;
@@ -127,7 +133,7 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
       onVideo(null);
       art.destroy();
     };
-  }, [child, lang, onVideo, togglePlayback]);
+  }, [child, lang, live, onVideo, togglePlayback]);
   useEffect(() => {
     if (!controls || controls.art.isDestroy) return;
     const { video } = controls.art;
@@ -144,7 +150,7 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
       } : undefined} />
       {controls && createPortal(<LoadingMascot size="large" />, controls.loading)}
       {controls && childStatus && createPortal(childStatus, controls.art.template.$player)}
-      {controls && children(controls)}
+      {controls && createPortal(<>{renderTools?.(controls, togglePlayback)}{fullscreen}</>, controls.buttons)}
     </>
   );
 }

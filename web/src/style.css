@@ -423,8 +423,8 @@ html:lang(en) .brand {
   font-weight: 540;
   white-space: nowrap;
 }
-.primary-nav a.active,
-.bottom-nav a.active {
+.primary-nav a[aria-current="page"],
+.bottom-nav a[aria-current="page"] {
   color: var(--accent);
   font-weight: 660;
 }
@@ -436,7 +436,7 @@ html:lang(en) .brand {
 .primary-nav a svg {
   display: none;
 }
-.primary-nav a.active {
+.primary-nav a[aria-current="page"] {
   background: var(--soft);
   color: var(--text);
 }
@@ -740,16 +740,6 @@ html:lang(en) .brand {
 .player-header {
   margin: 14px 0 24px;
 }
-.media-block {
-  margin-bottom: 24px;
-}
-.media-block video {
-  width: 100%;
-  max-height: 70vh;
-  aspect-ratio: 16/9;
-  background: #050608;
-  border-radius: 10px;
-}
 .synopsis {
   margin-top: 10px;
   line-height: 1.75;
@@ -837,9 +827,6 @@ html:lang(en) .brand {
   .watch-page .player-header h1 {
     font-size: clamp(2rem, 3.3vw, 2.75rem);
     overflow-wrap: anywhere;
-  }
-  .watch-page .media-block video {
-    max-height: max(180px, calc(100svh - 17rem));
   }
 }
 @media (max-width: 840px) {
@@ -975,9 +962,6 @@ html:lang(en) .brand {
   }
   .player-header h1 {
     font-size: 2rem;
-  }
-  .media-block video {
-    border-radius: 6px;
   }
   .filter-row {
     gap: 3px;

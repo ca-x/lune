@@ -108,10 +108,7 @@ def play(page, name, mobile=False):
             video.focus()
         if video.evaluate('v => v.paused'):
             if mobile:
-                video.scroll_into_view_if_needed()
-                # Chromium's native touch controls put the play toggle above the scrubber.
-                rect = video.bounding_box()
-                page.touchscreen.tap(rect['x'] + 24, rect['y'] + rect['height'] - 48)
+                page.get_by_role('button', name=re.compile(r'^(Play|播放)$')).tap()
             else:
                 page.keyboard.press('Space')
         start, frames = video.evaluate('v => [v.currentTime, v.getVideoPlaybackQuality().totalVideoFrames]')
@@ -239,6 +236,8 @@ def browse_filters(page):
 def featured_titles(page):
     from playwright.sync_api import expect
 
+    current = page.locator('.primary-nav a[aria-current="page"]')
+    expect(current).to_have_text('Library')
     feature = page.get_by_role('region', name='In focus', exact=True)
     title = feature.get_by_role('heading')
     expect(title).to_have_text(TITLE)
@@ -249,13 +248,15 @@ def featured_titles(page):
     expect(title).to_have_text(TITLE)
     feature.get_by_role('link', name='Play', exact=True).click()
     expect(page.get_by_role('heading', name=TITLE, exact=True)).to_be_visible()
+    expect(current).to_have_text('Library')
     page.wait_for_function('''() => {
         const v = document.querySelector('video');
         return v && !v.paused && v.currentTime > 0.25 && v.getVideoPlaybackQuality().totalVideoFrames > 0;
     }''')
     page.go_back()
     expect(feature).to_be_visible()
-    print('PASS  Featured title carousel, keyboard navigation and Play action', flush=True)
+    expect(current).to_have_text('Library')
+    print('PASS  Featured title carousel, keyboard navigation and Library selection through playback', flush=True)
 
 
 def desktop(page, app, upstream):
@@ -362,6 +363,8 @@ def desktop(page, app, upstream):
 
 
 def mobile(page, app, upstream):
+    from playwright.sync_api import expect
+
     page.goto('/login')
     page.get_by_label('用户名', exact=True).wait_for()
     check_identity(page, english=False)
@@ -375,7 +378,15 @@ def mobile(page, app, upstream):
     login(page, app, english=False)
     nav = page.get_by_role('navigation', name='移动导航')
     assert_layout(page, nav)
+    current = nav.locator('a[aria-current="page"]')
+    page.locator('.film-card').filter(has=page.get_by_text(TITLE, exact=True)).click()
+    expect(page.get_by_role('heading', name=TITLE, exact=True)).to_be_visible()
+    expect(current).to_have_text('片库')
+    current.click()
+    expect(page.get_by_role('heading', name='片库', exact=True)).to_be_visible()
+    print('PASS  Mobile Library selection through playback and return via the selected tab', flush=True)
     nav.get_by_role('link', name='收藏').click()
+    expect(current).to_have_text('收藏')
     page.get_by_role('heading', name='我的收藏').wait_for()
     page.get_by_role('link', name=re.compile(TITLE)).wait_for()
     nav.get_by_role('link', name='直播').click()

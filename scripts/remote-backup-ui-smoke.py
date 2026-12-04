@@ -15,7 +15,7 @@ import re
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -79,8 +79,9 @@ def screen(page, name):
         page.screenshot(path=str(Path(path, name + '.png')), animations='disabled')
 
 
-def context(browser, client, lang='en', width=1280):
-    ctx = browser.new_context(base_url=client.origin, locale=lang, viewport={'width': width, 'height': 860}, service_workers='block')
+def context(browser, client, lang='en', width=1280, height=860):
+    ctx = browser.new_context(base_url=client.origin, locale=lang, timezone_id='Pacific/Honolulu',
+                              viewport={'width': width, 'height': height}, service_workers='block')
     ctx.add_cookies([{'name': c.name, 'value': c.value, 'url': client.origin} for c in client.cookies])
     if dist := os.environ.get('LUNE_REMOTE_UI_DIST'):
         root = Path(dist).resolve(strict=True)
@@ -144,7 +145,7 @@ def create(page, cfg, server, owner):
     dlg.get_by_role('button', name='Save destination').click()
     row = page.get_by_role('article', name=kind + ' archive', exact=True)
     expect(row).to_be_visible()
-    expect(row).to_contain_text('Paused' if dav else 'UTC')
+    expect(row).to_contain_text('Paused' if dav else 'Every 1,440 minutes')
     target = next(v for v in owner.json(BASE)['backends'] if v['kind'] == cfg['kind'])
     assert target['lastRunAt'] is None and target['hasBackupPassword']
     assert not {'backupPassword', 'password', 'secretAccessKey'}.intersection(target)
@@ -175,6 +176,62 @@ def create(page, cfg, server, owner):
     else:
         dlg.get_by_role('button', name='Cancel').click()
     return row
+
+
+def edit_schedule(row, dlg, owner):
+    def current():
+        return next(v for v in owner.json(BASE)['backends'] if v['kind'] == 's3')
+
+    edit = row.get_by_role('button', name='Edit', exact=True)
+    save = dlg.get_by_role('button', name='Save destination')
+    interval = dlg.get_by_role('radio', name='Interval', exact=True)
+    daily = dlg.get_by_role('radio', name='Daily', exact=True)
+    minutes = dlg.get_by_label('Interval (minutes)', exact=True)
+    time = dlg.get_by_label('Daily time (UTC)', exact=True)
+    enabled = dlg.get_by_label('Enable automatic backups')
+
+    previous = current()
+    edit.click()
+    expect(interval).to_be_checked()
+    expect(minutes).to_have_value('1440')
+    expect(time).to_have_count(0)
+    minutes.fill('1470')
+    interval.press('ArrowRight')
+    expect(daily).to_be_checked()
+    expect(minutes).to_have_count(0)
+    time.fill('')
+    save.click()
+    expect(time).to_be_focused()
+    assert current() == previous
+
+    chosen = (datetime.now(timezone.utc) + timedelta(hours=6)).strftime('%H:%M')
+    time.fill(chosen)
+    daily.press('ArrowLeft')
+    expect(minutes).to_have_value('1470')
+    interval.press('ArrowRight')
+    expect(time).to_have_value(chosen)
+    time.scroll_into_view_if_needed()
+    screen(row.page, 'desktop-daily-edit')
+    save.click()
+    expect(row).to_contain_text(f'Daily at {chosen} UTC')
+    target = current()
+    due = datetime.fromtimestamp(target['nextRunAt'] / 1000, timezone.utc)
+    assert target['dailyAtUtc'] == chosen and target['intervalMinutes'] == previous['intervalMinutes']
+    assert due.strftime('%H:%M:%S') == f'{chosen}:00' and due > datetime.now(timezone.utc)
+
+    edit.click()
+    expect(daily).to_be_checked()
+    expect(time).to_have_value(chosen)
+    enabled.uncheck()
+    save.click()
+    expect(row).to_contain_text('Paused')
+    assert current()['dailyAtUtc'] == chosen and current()['nextRunAt'] is None
+    edit.click()
+    enabled.check()
+    save.click()
+    expect(row).to_contain_text(f'Daily at {chosen} UTC')
+    assert current()['nextRunAt'] == target['nextRunAt']
+    return chosen, target['nextRunAt']
 
 
 def choose_file(row, dlg):
@@ -252,7 +309,7 @@ def exercise(args, cfg):
             assert set(dav.methods) == {'PROPFIND'} and set(s3.methods) == {'GET'}
             assert not any(path.endswith(('/run', '/restore', '/objects')) for _, path in calls)
             assert all(t['lastStatus'] == 'idle' for t in owner.json(BASE)['backends'])
-            assert tested_fields and all(not keys.intersection({'name', 'backupPassword', 'enabled', 'intervalMinutes'}) for keys, _ in tested_fields)
+            assert tested_fields and all(not keys.intersection({'name', 'backupPassword', 'enabled', 'intervalMinutes', 'dailyAtUtc'}) for keys, _ in tested_fields)
             assert all(('id' in keys) == ('revision' in keys) == has_string_revision for keys, has_string_revision in tested_fields)
             print('PASS new, edited and saved probes: only DAV PROPFIND and S3 GET, masked credentials, anonymous transition, pending/success/all transport failures; no run or restore', flush=True)
             # Disable in another tab during a probe, then revisit the backups tab.
@@ -278,6 +335,8 @@ def exercise(args, cfg):
             settings.close()
             print('PASS live cross-tab disable unmounted an in-flight test; disabled revisit made zero remote API calls', flush=True)
             dlg = page.get_by_role('dialog')
+            daily_time, daily_due = edit_schedule(srow, dlg, owner)
+            print('PASS interval and UTC daily modes, keyboard switching, required time, edit, pause and resume', flush=True)
             s3.fail = 503
             srow.get_by_role('button', name='Back up now').click()
             expect(srow.get_by_role('alert')).to_contain_text('remote operation failed', timeout=20000)
@@ -286,21 +345,27 @@ def exercise(args, cfg):
             for row in (drow, srow):
                 row.get_by_role('button', name='Back up now').click()
                 expect(row).to_contain_text('Succeeded', timeout=20000)
+            assert next(v for v in owner.json(BASE)['backends'] if v['kind'] == 's3')['nextRunAt'] == daily_due
             assert {'PUT', 'MOVE'}.issubset(dav.methods) and 'PUT' in s3.methods
             # A second DAV object provides different names and modification times.
             with page.expect_response(lambda r: r.url.endswith('/run') and r.status == 200):
                 drow.get_by_role('button', name='Back up now').click()
             page.locator('.remote-backups').scroll_into_view_if_needed()
             screen(page, 'desktop-targets')
-            phone = context(browser, owner, 'zh-CN', 390)
+            phone = context(browser, owner, 'zh-CN', width=390, height=844)
             mobile = phone.new_page()
             open_tab(mobile, '备份与恢复')
             mobile.locator('.remote-backups').scroll_into_view_if_needed()
             expect(mobile.get_by_role('article').first).to_contain_text('成功')
             assert mobile.evaluate('document.documentElement.scrollWidth <= innerWidth')
             screen(mobile, 'mobile-targets')
-            mobile.get_by_role('article', name='WebDAV archive').get_by_role('button', name='编辑').click()
-            screen(mobile, 'mobile-edit')
+            mobile_s3 = mobile.get_by_role('article', name='S3 archive')
+            expect(mobile_s3).to_contain_text(f'每天 {daily_time} UTC')
+            mobile_s3.get_by_role('button', name='编辑').click()
+            mobile_time = mobile.get_by_label('每日执行时间（UTC）')
+            expect(mobile_time).to_have_value(daily_time)
+            mobile_time.scroll_into_view_if_needed()
+            screen(mobile, 'mobile-daily-edit')
             assert mobile.get_by_role('dialog').evaluate('e => e.scrollWidth <= e.clientWidth')
             phone.close()
             # Revise the target after selection. The UI must discard that object on conflict.
@@ -351,7 +416,7 @@ def exercise(args, cfg):
             owner.open(BASE, status=401).close()
             assert errors == [], errors
             ctx.close()
-            print('PASS real encrypted uploads to both stores, UTC interval, run failure/recovery, remove preserves objects, stale selection, explicit confirmation, bad password keeps session, DAV restore reverts site data; S3 restore accepts its previous passphrase; both revoke old sessions', flush=True)
+            print('PASS real encrypted uploads to both stores, manual backup keeps the daily schedule, run failure/recovery, remove preserves objects, stale selection, explicit confirmation, bad password keeps session, DAV restore reverts site data; S3 restore accepts its previous passphrase; both revoke old sessions', flush=True)
 
 
 if __name__ == '__main__':

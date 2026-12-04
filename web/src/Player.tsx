@@ -35,12 +35,11 @@ import { Button, Empty, Problem, Waiting } from "./ui";
 import { useEnabledSourceKeys, usePluginEnabled, usePlugins } from "./plugins";
 import { useText } from "./preferences";
 import Media from "./media";
-import ArtMedia from "./player-tools/ArtMedia";
 import PlayerTools from "./PlayerTools";
 import { signedRelayUrl, useMirrorSupport } from "./smartSources";
 import { useEpisodeMirror } from "./player-tools/parallel";
 import { storeValue } from "./player-tools/playback";
-import { useWebFullscreen } from "./player-tools/useWebFullscreen";
+import PlayerStage from "./player-tools/PlayerStage";
 import { localVideoKey } from "./player-tools/localVideo";
 import AggregatePlayer, {
   type PlaybackSelection,
@@ -48,7 +47,6 @@ import AggregatePlayer, {
 import type { PlaybackPosition } from "./sourceEpisodes";
 import { SwitchSource } from "./SourceChoice";
 import { EpisodePicker, episodeName } from "./player-tools/EpisodePicker";
-import "./player-tools/cinema.css";
 
 function searchReturnPath(value: unknown) {
   if (
@@ -154,32 +152,6 @@ function Watch({
 }) {
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const [choosingSource, setChoosingSource] = useState(false);
-  const { stage, webToggle, webFullscreen, toggleWebFullscreen } = useWebFullscreen();
-  const [nativeFullscreen, setNativeFullscreen] = useState(false);
-  const [fullscreenError, setFullscreenError] = useState(false);
-  useEffect(() => {
-    function sync() {
-      setNativeFullscreen(stage.current === document.fullscreenElement);
-    }
-    document.addEventListener("fullscreenchange", sync);
-    return () => document.removeEventListener("fullscreenchange", sync);
-  }, []);
-  async function toggleNativeFullscreen() {
-    const el = stage.current;
-    if (!el) return;
-    setFullscreenError(false);
-    try {
-      if (document.fullscreenElement === el) await document.exitFullscreen();
-      else if (document.fullscreenEnabled) await el.requestFullscreen();
-      else
-        (
-          video as
-            (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
-        )?.webkitEnterFullscreen?.();
-    } catch {
-      setFullscreenError(true);
-    }
-  }
   const startedRevision = useRef(revision);
   if (!startedRevision.current && revision) startedRevision.current = revision;
   const canSave = revision && startedRevision.current === revision;
@@ -338,14 +310,7 @@ function Watch({
       {favs.isError && (
         <Problem retry={() => favs.refetch()}>{message(favs.error)}</Problem>
       )}
-      <div
-        className="cinema-stage"
-        ref={stage}
-        data-web-fullscreen={webFullscreen || undefined}
-        role={webFullscreen ? "dialog" : undefined}
-        aria-modal={webFullscreen || undefined}
-        aria-label={webFullscreen ? film.title : undefined}
-      >
+      <PlayerStage title={film.title} heading={
         <header className="cinema-heading">
           <div>
             <h1>{film.title}</h1>
@@ -369,7 +334,7 @@ function Watch({
             </button>
           )}
         </header>
-        <div className="cinema-playback">
+      }>
           {child && episodes.length > 0 && !episodeUrl ? (
             <Problem>{t("当前剧集暂时无法播放。", "This episode is unavailable right now.")}</Problem>
           ) : episodes.length ? (
@@ -378,33 +343,24 @@ function Watch({
               title={[film.title, currentLabel].filter(Boolean).join(" · ")}
               childUsername={child ? user : undefined}
               onElement={setVideo}
-              renderPlayer={(element) => (
-                <ArtMedia {...element}>
-                  {(controls) => child ? null : (
-                    <PlayerTools
-                      account={user}
-                      controls={controls}
-                      video={controls.art.video}
-                      togglePlayback={element.togglePlayback}
-                      mirror={mirror}
-                      source={film.source}
-                      id={film.id}
-                      title={film.title}
-                      episode={episode}
-                      url={film.playback_urls?.[episode - 1] || episodes[episode - 1]}
-                      webToggle={webToggle}
-                      webFullscreen={webFullscreen}
-                      nativeFullscreen={nativeFullscreen}
-                      changeWebFullscreen={toggleWebFullscreen}
-                      changeNativeFullscreen={toggleNativeFullscreen}
-                      speed={speed}
-                      changeSpeed={(value) => {
-                        storeValue("lune.speed", String(value));
-                        setSpeed(value);
-                      }}
-                    />
-                  )}
-                </ArtMedia>
+              renderTools={child ? undefined : (controls, togglePlayback) => (
+                <PlayerTools
+                  account={user}
+                  controls={controls}
+                  video={controls.art.video}
+                  togglePlayback={togglePlayback}
+                  mirror={mirror}
+                  source={film.source}
+                  id={film.id}
+                  title={film.title}
+                  episode={episode}
+                  url={film.playback_urls?.[episode - 1] || episodes[episode - 1]}
+                  speed={speed}
+                  changeSpeed={(value) => {
+                    storeValue("lune.speed", String(value));
+                    setSpeed(value);
+                  }}
+                />
               )}
               autoplay={autoplayEpisode === episode}
               startup={
@@ -443,13 +399,7 @@ function Watch({
           ) : (
             <Empty title={t("暂无可播放的剧集", "No playable episodes")} />
           )}
-          {fullscreenError && (
-            <p className="cinema-fullscreen-error" role="status">
-              {t("浏览器未能进入全屏。", "The browser could not enter fullscreen.")}
-            </p>
-          )}
-        </div>
-      </div>
+      </PlayerStage>
       {!provisional && episodes.length > 1 && (
         <EpisodePicker
           count={episodes.length}

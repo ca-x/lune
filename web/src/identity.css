@@ -399,6 +399,15 @@
   from { transform: translateX(-65%); opacity: 0.65; }
   to { transform: translateX(70%); opacity: 0; }
 }
+.site-license-info[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+}
+.site-license-info .settings-tabs {
+  grid-template-rows: auto minmax(0, 1fr);
+  min-block-size: 0;
+}
 .site-license-info .settings-tabs[data-orientation="horizontal"] > .settings-tab-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -406,6 +415,23 @@
 }
 .site-license-info .settings-tab {
   justify-content: center;
+}
+.site-license-info .site-license-panel {
+  grid-area: 2 / 1;
+  align-self: stretch;
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.site-license-info .site-license-panel[data-inert] {
+  /* The taller panel sizes the dialog while only the selected panel is exposed. */
+  display: block;
+  visibility: hidden;
+}
+.site-license-info .site-license-panel:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 .site-license-info .site-license-facts {
   margin-block-start: 0;

@@ -20,6 +20,7 @@ PARAMS = {'全部': ('movie', '热门'), 'tv': ('tv', 'tv'),
           'tv_animation': ('tv', 'tv'), 'show': ('tv', 'show')}
 TITLES = ['静海漫步', '地出', '极光轨道', '火星落日', '环绕土星', '海王星的颜色']
 DOCUMENTARY = '群星的诞生'
+TAGGED_FILM = '月球片单样片'
 POSTER_IDS = ['as11-40-5903', 'as08-14-2383', 'iss035e008716', 'PIA07997', 'PIA11141', 'PIA00057']
 YEARS = [1969, 1968, 2013, 2005, 2008, 1989]
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=')
@@ -49,6 +50,11 @@ class Douban(FixtureHandler):
                 return self.reply(posters[index % len(posters)].read_bytes(), 'image/jpeg')
             return self.reply(PNG, 'image/png')
         params = parse_qs(target.query)
+        if target.path == '/j/search_subjects':
+            assert params['tag'] == ['热门']
+            rows = [{'id': '930', 'title': TAGGED_FILM, 'rate': '8.4',
+                     'cover': 'https://img9.doubanio.com/view/photo/0.jpg'}]
+            return self.reply(json.dumps({'subjects': rows}).encode(), 'application/json')
         if target.path.endswith('/recommend'):
             selected = json.loads(params['selected_categories'][0])
             assert selected in ({}, {'地区': '日本'}, {'形式': '电视剧'}, {'形式': '综艺'})
@@ -132,6 +138,19 @@ def discovery_test(page, server):
     results = page.get_by_role('list', name='发现结果')
     expect(results.get_by_text(TITLES[0], exact=True)).to_be_visible()
     assert movie_requests() == count
+    browse_by = page.get_by_role('button', name='浏览方式', exact=False)
+    browse_by.click()
+    menu = page.get_by_role('listbox', name='浏览方式')
+    expect(menu).to_be_visible()
+    menu.get_by_role('option', name='标签片单').click()
+    expect(results.get_by_text(TAGGED_FILM, exact=True)).to_be_visible()
+    expect(browse_by).to_contain_text('标签片单')
+    expect(browse_by).to_be_focused()
+    browse_by.press('Enter')
+    page.keyboard.press('Home')
+    page.keyboard.press('Enter')
+    expect(results.get_by_text(TITLES[0], exact=True)).to_be_visible()
+    expect(browse_by).to_contain_text('分类榜单')
     charts = page.get_by_role('group', name='分类')
     regions = page.get_by_role('group', name='地区')
     expect(charts.get_by_role('button', name='热门电影')).to_have_attribute('aria-pressed', 'true')
@@ -199,7 +218,8 @@ def discovery_test(page, server):
 
 
 def discovery_layout_test(browser, owner):
-    ctx = browser.new_context(base_url=owner.origin, locale='en-US', color_scheme='dark', viewport={'width': 320, 'height': 820})
+    ctx = browser.new_context(base_url=owner.origin, locale='en-US', color_scheme='dark', has_touch=True,
+                              viewport={'width': 320, 'height': 820})
     ctx.add_init_script("localStorage.setItem('lune.palette', 'tide')")
     ctx.add_cookies([{'name': c.name, 'value': c.value, 'url': owner.origin} for c in owner.cookies])
     page = ctx.new_page()
@@ -209,6 +229,15 @@ def discovery_layout_test(browser, owner):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     expect(page.get_by_role('link', name='Films', exact=True)).to_have_attribute('aria-current', 'page')
     screenshot(page, 'discover-mobile-dark-en')
+    browse_by = page.get_by_role('button', name='Browse by', exact=False)
+    browse_by.tap()
+    menu = page.get_by_role('listbox', name='Browse by')
+    expect(menu).to_be_visible()
+    menu.get_by_role('option', name='Tagged lists').tap()
+    expect(results.get_by_text(TAGGED_FILM, exact=True)).to_be_visible()
+    browse_by.tap()
+    menu.get_by_role('option', name='Category charts').tap()
+    expect(results.get_by_text(TITLES[0], exact=True)).to_be_visible()
     page.set_viewport_size({'width': 1440, 'height': 900})
     expect(results.locator('img').first).to_be_visible()
     results.locator('img').first.evaluate('image => image.decode()')

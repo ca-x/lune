@@ -77,8 +77,60 @@
   margin-block: 0.25rem 0;
   font-size: 0.9rem;
 }
-.discovery-media-heading select {
+.discovery-select {
+  display: grid;
+  gap: 0.45rem;
+  max-inline-size: 100%;
+}
+.discovery-select-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
   min-block-size: 44px;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--panel);
+  text-align: start;
+}
+.discovery-select-button[data-focus-visible] {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+.discovery-select-popup {
+  min-inline-size: var(--trigger-width);
+  max-inline-size: calc(100vw - 1.5rem);
+  padding: 0.25rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.discovery-select-list > [role="option"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  min-block-size: 44px;
+  padding: 0.35rem 0.65rem;
+  border-radius: 0.4rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.discovery-select-list > [data-selected] {
+  font-weight: 650;
+}
+.discovery-select-list > :is([data-hovered], [data-focused]) {
+  background: var(--soft);
+}
+.discovery-select-list > [data-focus-visible] {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 .discovery-media-filters {
   display: grid;
@@ -192,7 +244,7 @@
 .discovery-form label {
   min-inline-size: 0;
 }
-.discovery-form :is(select, input, textarea) {
+.discovery-form :is(.discovery-select-button, input, textarea) {
   inline-size: 100%;
   font-size: 1rem;
 }

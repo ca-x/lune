@@ -144,8 +144,11 @@ async fn account_switches_keep_official_data_and_restore_each_configured_route()
         let resolve =
             |user, requested| plan(&state, user, channel, &config, requested, original.clone());
         let site = resolve("owner", Some(Site)).await.unwrap();
-        assert_eq!(site.0, mirror);
-        assert_ne!(site.1.host_str(), original.host_str());
+        let Routes::Fixed((route, destination)) = &site else {
+            panic!("a configured site route should be fixed");
+        };
+        assert_eq!(*route, mirror);
+        assert_ne!(destination.host_str(), original.host_str());
         let id = channel.plugin_id();
         assert_eq!(toggle(id, false).await.unwrap().status(), StatusCode::OK);
         assert_eq!(resolve("viewer", None).await.unwrap(), site);
@@ -156,7 +159,7 @@ async fn account_switches_keep_official_data_and_restore_each_configured_route()
         for requested in [None, Some(Site), Some(Direct), direct] {
             let result = resolve("owner", requested).await;
             if let Some(official) = direct {
-                assert_eq!(result.unwrap(), (official, original.clone()));
+                assert_eq!(result.unwrap(), Routes::Fixed((official, original.clone())));
             } else {
                 assert_eq!(result.unwrap_err().0, StatusCode::FORBIDDEN);
             }

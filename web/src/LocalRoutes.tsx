@@ -171,10 +171,15 @@ function RouteField({
       </select>
       {autoHint && (
         <small id={`${id}-auto`}>
-          {t(
-            "优先连接豆瓣官方，连接或响应异常时尝试备用线路。",
-            "Connect to Douban first and try backup routes when the connection or response fails.",
-          )}
+          {image
+            ? t(
+                `服务器优先加载${provider}原图，线路暂时不可用或图片无效时尝试备用线路。`,
+                `The server loads the original ${provider} image first and tries backup routes if the route is temporarily unavailable or the image is invalid.`,
+              )
+            : t(
+                `优先连接${provider}官方，线路暂时不可用或响应无效时尝试备用线路。`,
+                `Connect to ${provider} first and try backup routes if the route is temporarily unavailable or the response is invalid.`,
+              )}
         </small>
       )}
       {editing ? (

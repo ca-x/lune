@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Maximize, MessageSquareText, Minimize, Monitor, Settings2, X } from "lucide-react";
+import { MessageSquareText, Settings2, X } from "lucide-react";
 import { useApi } from "./api";
 import { useText } from "./preferences";
 import { usePluginEnabled } from "./plugins";
@@ -33,19 +33,11 @@ type Props = PlayerToolsProps & {
   account: string;
   controls: ArtControls;
   togglePlayback: (video: HTMLVideoElement) => void;
-  webToggle: Ref<HTMLButtonElement>;
-  webFullscreen: boolean;
-  nativeFullscreen: boolean;
-  changeWebFullscreen: () => void;
-  changeNativeFullscreen: () => void;
   speed: number;
   changeSpeed: (value: number) => void;
 };
 
-export default function PlayerTools({
-  account, controls, webToggle, webFullscreen, nativeFullscreen, changeWebFullscreen,
-  changeNativeFullscreen, speed, changeSpeed, togglePlayback, ...props
-}: Props) {
+export default function PlayerTools({ account, controls, speed, changeSpeed, togglePlayback, ...props }: Props) {
   const t = useText();
   const id = useId();
   const [open, setOpen] = useState<SettingsPage>();
@@ -96,10 +88,8 @@ export default function PlayerTools({
     ...(capabilities.data?.download ? [{ id: "offline" as const, label: t("视频下载", "Video downloads") }] : []),
   ];
   const danmuEnabled = capabilities.data?.danmu === true;
-  const showFullscreen = document.fullscreenEnabled || props.video && "webkitEnterFullscreen" in props.video;
   return (
     <>
-      {createPortal(<>
         {danmuEnabled && (
           <button type="button" title={t("弹幕", "Danmu")} aria-label={t("弹幕", "Danmu")} aria-expanded={open === "danmu"}
             aria-controls={id} onClick={(event) => toggle("danmu", event.currentTarget)}>
@@ -114,17 +104,6 @@ export default function PlayerTools({
           }}>
           <Settings2 size={18} aria-hidden />
         </button>
-        <button type="button" ref={webToggle} aria-pressed={webFullscreen} aria-label={t("网页全屏", "Web fullscreen")}
-          title={t("网页全屏", "Web fullscreen")} onClick={changeWebFullscreen}>
-          <Monitor size={18} aria-hidden />
-        </button>
-        {showFullscreen && (
-          <button type="button" aria-pressed={nativeFullscreen} aria-label={t("全屏", "Fullscreen")}
-            title={t("全屏", "Fullscreen")} onClick={changeNativeFullscreen}>
-            {nativeFullscreen ? <Minimize size={18} aria-hidden /> : <Maximize size={18} aria-hidden />}
-          </button>
-        )}
-      </>, controls.buttons)}
       {createPortal(
         <section className="art-lune-panel player-tools" hidden={!panelOpen} id={id} aria-labelledby={`${id}-title`}
           onClick={(event) => event.stopPropagation()}>
