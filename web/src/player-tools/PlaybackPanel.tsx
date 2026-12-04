@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { RotateCcw, RotateCw } from "lucide-react";
 import { client, query, type Film } from "../api";
@@ -9,7 +9,6 @@ import {
   keepSpeed,
   playerKeys,
   savedSeekStep,
-  savedValue,
   seekStep,
   storeValue,
 } from "./playback";
@@ -17,11 +16,7 @@ import { usePluginEnabled } from "../plugins";
 import { useProbeMode } from "../smartSources";
 import { setParallelSources, useParallelSources } from "./parallel";
 import { audioChoices, selectAudio, watchAudio } from "./audio";
-
-function initialFit() {
-  const choice = savedValue("lune.videoFit") ?? savedValue("video_object_fit");
-  return choice === "cover" || choice === "fill" ? choice : "contain";
-}
+import { PictureFit } from "./PlayerStage";
 export function PlaybackPanel({
   video,
   mirror,
@@ -38,7 +33,7 @@ export function PlaybackPanel({
   const mode = useProbeMode();
   const hints = useId();
   const mirrorToggle = useRef<HTMLInputElement>(null);
-  const [fit, setFit] = useState(initialFit);
+  const { fit, setFit } = useContext(PictureFit);
   const [tracks, setTracks] = useState<{ labels: string[]; selected: number }>({
     labels: [],
     selected: -1,
@@ -72,14 +67,6 @@ export function PlaybackPanel({
   useEffect(() => {
     if (video) return keepSpeed(video);
   }, [video]);
-  useEffect(() => {
-    if (!video) return;
-    const original = video.style.objectFit;
-    video.style.objectFit = fit;
-    return () => {
-      video.style.objectFit = original;
-    };
-  }, [fit, video]);
   useEffect(() => {
     if (video && open)
       return watchAudio(video, () => setTracks(audioChoices(video)));
@@ -125,11 +112,7 @@ export function PlaybackPanel({
         {t("画面适配", "Picture fit")}
         <select
           value={fit}
-          onChange={(e) => {
-            const value = e.target.value as typeof fit;
-            setFit(value);
-            storeValue("lune.videoFit", value);
-          }}
+          onChange={(e) => setFit(e.target.value as typeof fit)}
         >
           <option value="contain">{t("完整显示", "Fit entire picture")}</option>
           <option value="cover">{t("裁切铺满", "Crop to fill")}</option>

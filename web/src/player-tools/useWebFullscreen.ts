@@ -23,7 +23,7 @@ export function useWebFullscreen() {
       if (event.key === "Escape" && !document.fullscreenElement && !event.defaultPrevented) {
         event.preventDefault();
         setWebFullscreen(false);
-        webToggle.current?.focus();
+        webToggle.current?.focus({ preventScroll: true });
       }
     }
     player.addEventListener("keydown", escape);
@@ -35,7 +35,7 @@ export function useWebFullscreen() {
 
   function toggleWebFullscreen() {
     setWebFullscreen((active) => !active);
-    webToggle.current?.focus();
+    webToggle.current?.focus({ preventScroll: true });
   }
 
   return { stage, webToggle, webFullscreen, toggleWebFullscreen };

@@ -11,6 +11,7 @@ import {
 import { useText } from "./preferences";
 import { ListSkeleton } from "./ListSkeleton";
 import { Button, Empty, Problem } from "./ui";
+import PersonalSubscriptions from "./PersonalSubscriptions";
 import "./plugins.css";
 import "./playback-sources.css";
 
@@ -94,6 +95,8 @@ export function SourcePreferences({ kind = "playback", standalone = false }: { k
   const outcome = mutation.data;
   const failed = outcome?.failed;
   return (
+    <>
+    {kind === "playback" && <PersonalSubscriptions key={user} />}
     <section className="admin-section playback-preferences">
       <header>
         {(!standalone || kind === "iptv") && <h2>{kind === "iptv" ? t("当前账号的直播源", "Live TV sources for this account") : t("我的播放源", "My playback sources")}</h2>}
@@ -160,6 +163,7 @@ export function SourcePreferences({ kind = "playback", standalone = false }: { k
         </>
       )}
     </section>
+    </>
   );
 }
 

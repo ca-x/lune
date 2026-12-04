@@ -28,15 +28,20 @@ pub(super) struct Target {
 #[derive(Deserialize)]
 pub(super) struct Start {
     provider: String,
+    #[serde(rename = "currentPassword")]
+    secret: Option<String>,
 }
 #[derive(Deserialize)]
 pub(super) struct Remove {
     id: String,
+    #[serde(rename = "currentPassword")]
+    secret: Option<String>,
 }
 
-async fn local(state: &AppState, headers: &HeaderMap) -> Result<User, Error> {
+async fn local(state: &AppState, headers: &HeaderMap, flows: &Flows) -> Result<User, Error> {
     let user = account::authenticate(state, headers).await?;
-    if matches!(user.role, "owner" | "child")
+    if user.role == "child"
+        || (user.role == "owner" && !flows.allow_owner_binding)
         || account::cookie_token(headers).is_none_or(|t| t.starts_with("f."))
         || account::credentials::unconfirmed_provider(&state.db, &user.username).await?
     {
@@ -44,14 +49,34 @@ async fn local(state: &AppState, headers: &HeaderMap) -> Result<User, Error> {
     }
     Ok(user)
 }
-async fn target(state: &AppState, headers: &HeaderMap, flows: &Flows) -> Result<Target, Error> {
-    let user = local(state, headers).await?;
+async fn target(
+    state: &AppState,
+    headers: &HeaderMap,
+    flows: &Flows,
+    secret: Option<String>,
+) -> Result<Target, Error> {
+    let user = local(state, headers, flows).await?;
     if headers.get(header::ORIGIN).and_then(|h| h.to_str().ok()) != Some(flows.site()?)
         || !headers.contains_key("x-lune-account")
     {
         return Err(Error::forbidden());
     }
     account::profile::check_account(headers, &user)?;
+    if user.role == "owner" {
+        let secret = secret
+            .filter(|value| !value.is_empty() && value.len() <= 1024)
+            .ok_or_else(|| Error::bad("请输入当前密码"))?;
+        let row = storage::entities::viewer::Entity::find_by_id(&user.username)
+            .one(&state.db)
+            .await?
+            .ok_or_else(Error::unauthorized)?;
+        if !account::verify(secret, row.hash)
+            .await
+            .map_err(account::kdf_error)?
+        {
+            return Err(Error::bad("当前密码不正确"));
+        }
+    }
     Ok(Target {
         name: user.username,
         session: account::session_digest(headers)?,
@@ -69,9 +94,12 @@ pub(super) async fn list(
     }
     account::profile::check_account(&headers, &user)?;
     let mut rows = Vec::new();
-    if user.role != "owner" {
+    let allowed = user.role != "owner" || flows.allow_owner_binding;
+    if allowed {
         for (key, value) in storage::items(&state.db, &user.username, identity::KIND).await? {
-            if value[0] == "oidc" && (key == "subject" || key == identity::identifier(&value)) {
+            if value[0].as_str().is_some_and(identity::supports_binding)
+                && (key == "subject" || key == identity::identifier(&value))
+            {
                 rows.push(json!({"id":identity::identifier(&value), "issuer":value[1]}));
             }
         }
@@ -80,7 +108,7 @@ pub(super) async fn list(
         .iter()
         .map(|provider| json!({"id":provider.id,"name":provider.label()}))
         .collect();
-    let local_session = user.role != "owner"
+    let local_session = allowed
         && account::cookie_token(&headers).is_some_and(|s| !s.starts_with("f."))
         && !account::credentials::unconfirmed_provider(&state.db, &user.username).await?;
     Ok(Json(json!({
@@ -88,6 +116,7 @@ pub(super) async fn list(
         "providers": configured,
         "siteReady": flows.site().is_ok(),
         "localSession": local_session,
+        "allowed": allowed,
     })))
 }
 
@@ -97,7 +126,7 @@ pub(super) async fn start(
     headers: HeaderMap,
     Json(body): Json<Start>,
 ) -> Result<Response, Error> {
-    let target = target(&state, &headers, &flows).await?;
+    let target = target(&state, &headers, &flows, body.secret).await?;
     let p = providers(&state.config().await?)
         .into_iter()
         .find(|p| p.id == body.provider)
@@ -110,8 +139,11 @@ pub(super) async fn complete(
     p: &Provider,
     sub: &str,
     target: Target,
+    allow_owner_binding: bool,
 ) -> Result<(), Error> {
-    if target.session != account::session_digest(headers)? || target.name == state.owner {
+    if target.session != account::session_digest(headers)?
+        || (target.name == state.owner && !allow_owner_binding)
+    {
         return Err(Error::forbidden());
     }
     let tx = state.db.begin().await?;
@@ -123,7 +155,7 @@ pub(super) async fn complete(
     {
         return Err(Error::forbidden());
     }
-    identity::bind(&tx, &target.name, json!(["oidc", p.issuer, sub])).await?;
+    identity::bind(&tx, &target.name, json!([p.method(), p.issuer, sub])).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -133,7 +165,7 @@ pub(super) async fn remove(
     headers: HeaderMap,
     Json(body): Json<Remove>,
 ) -> Result<Json<Value>, Error> {
-    let target = target(&state, &headers, &flows).await?;
+    let target = target(&state, &headers, &flows, body.secret).await?;
     let tx = state.db.begin().await?;
     identity::lock_links(&tx).await?;
     storage::lock_viewer(&tx, &target.name).await?;
@@ -145,7 +177,7 @@ pub(super) async fn remove(
     let key = rows
         .iter()
         .find(|(key, v)| {
-            v[0] == "oidc"
+            v[0].as_str().is_some_and(identity::supports_binding)
                 && (*key == "subject" || **key == body.id)
                 && identity::identifier(v) == body.id
         })

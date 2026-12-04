@@ -1,10 +1,11 @@
-//! Apple CMS and IPTV catalogs backed by administrator-configured upstreams.
+//! Apple CMS and IPTV catalogs backed by site and personal subscriptions.
 
 mod cache;
 mod cms;
 mod diagnostics;
 mod live;
 mod mirrors;
+pub(crate) mod personal;
 mod plugins;
 mod relay;
 mod search;
@@ -70,6 +71,7 @@ fn url(value: &str) -> Result<Url> {
 #[derive(Default, Clone)]
 pub(crate) struct Source {
     mirrors: Option<Arc<mirrors::Policy>>,
+    personal_revision: Option<Arc<str>>,
     pub(crate) key: String,
     disabled: bool,
     pub(crate) adult: bool,
@@ -102,6 +104,7 @@ impl Source {
             let name = v["name"].as_str().unwrap_or(key);
             sources.push(Source {
                 mirrors: None,
+                personal_revision: None,
                 key: key.into(),
                 disabled: v["disabled"] == true,
                 // CMS subscriptions can label whole sources in their names without a flag.
@@ -214,8 +217,8 @@ pub(crate) fn mixed_adult_categories(value: &Value) -> bool {
 /// Viewer-level permissions take precedence over user groups and then the site defaults.
 pub(crate) struct SourceAccess<'a> {
     adults: bool,
-    enabled: Vec<&'a Value>,
-    emby: Vec<&'a Value>,
+    enabled: Option<Vec<&'a Value>>,
+    emby: Option<Vec<&'a Value>>,
 }
 impl<'a> SourceAccess<'a> {
     pub(crate) fn new(value: &'a Value, username: &str) -> Self {
@@ -257,7 +260,13 @@ impl<'a> SourceAccess<'a> {
                         .flat_map(|g| g[field].as_array().into_iter().flatten()),
                 );
             }
-            keys
+            if keys.is_empty() {
+                viewer
+                    .and_then(|u| u.get("oidcSourceDefaults"))
+                    .map(|defaults| defaults[field].as_array().into_iter().flatten().collect())
+            } else {
+                Some(keys)
+            }
         };
         Self {
             adults,
@@ -268,18 +277,28 @@ impl<'a> SourceAccess<'a> {
     pub(crate) fn permits_adult(&self) -> bool {
         self.adults
     }
+    pub(crate) fn permits_personal(&self) -> bool {
+        self.enabled.is_none()
+    }
     pub(crate) fn permits(&self, key: &str, adult: bool) -> bool {
         (!adult || self.adults)
-            && (self.enabled.is_empty() || self.enabled.iter().any(|v| v.as_str() == Some(key)))
+            && self
+                .enabled
+                .as_ref()
+                .is_none_or(|keys| keys.iter().any(|v| v.as_str() == Some(key)))
     }
     pub(crate) fn permits_emby(&self, key: &str, adult: bool) -> bool {
         (!adult || self.adults)
-            && (self.emby.is_empty() || self.emby.iter().any(|v| v.as_str() == Some(key)))
+            && self
+                .emby
+                .as_ref()
+                .is_none_or(|keys| keys.iter().any(|v| v.as_str() == Some(key)))
     }
 }
 struct Sources {
     username: String,
     sites: Vec<Source>,
+    version: String,
     lives: Vec<Source>,
     ttl: Duration,
     pages: usize,
@@ -308,16 +327,16 @@ impl Sources {
         username: &str,
     ) -> std::result::Result<Self, crate::Error> {
         let disabled = crate::plugins::disabled(state, username).await?;
-        Self::with_preferences(state, value, username, &disabled)
+        Self::with_preferences(state, value, username, &disabled).await
     }
-    fn with_preferences(
+    async fn with_preferences(
         state: &AppState,
         value: &Value,
         username: &str,
         disabled: &HashSet<String>,
     ) -> std::result::Result<Self, crate::Error> {
         let access = SourceAccess::new(value, username);
-        let sites = state
+        let mut sites = state
             .plugins
             .service::<CmsProviders>()?
             .enabled(value, &access, disabled);
@@ -325,7 +344,16 @@ impl Sources {
             .plugins
             .service::<IptvProviders>()?
             .enabled(value, &access, disabled);
-        Ok(Self::from_sources(value, username, sites, lives))
+        let personal = personal::sources(state, value, username, &access).await?;
+        let version = personal::catalog_version(value, &personal);
+        sites.extend(
+            personal
+                .into_iter()
+                .filter(|source| !disabled.contains(&format!("cms:{}", source.key))),
+        );
+        let mut sources = Self::from_sources(value, username, sites, lives);
+        sources.version = version;
+        Ok(sources)
     }
     fn from_sources(
         value: &Value,
@@ -334,7 +362,10 @@ impl Sources {
         lives: Vec<Source>,
     ) -> Self {
         if let Some(policies) = value["VerifiedHlsMirrors"].as_object() {
-            for source in &mut sites {
+            for source in sites
+                .iter_mut()
+                .filter(|source| source.personal_revision.is_none())
+            {
                 source.mirrors = policies.get(&source.key).and_then(mirrors::Policy::load);
             }
         }
@@ -355,6 +386,7 @@ impl Sources {
         Self {
             username: username.to_owned(),
             sites,
+            version: crate::config::version(value),
             lives,
             ttl: Duration::from_secs(
                 value["cache_time"]
@@ -382,7 +414,8 @@ impl Sources {
         self.include_filtered = false;
         self.lives.clear();
         self.sites.retain(|source| {
-            rules.has_types()
+            source.personal_revision.is_none()
+                && rules.has_types()
                 && source.child_allowed()
                 && (!source.short_drama || rules.permits(parental::MediaType::ShortDrama))
         });
@@ -408,13 +441,15 @@ impl Sources {
         }
         Ok(())
     }
-    fn redact_result(&self, row: &mut Value) {
-        if self.child.is_some()
+    fn redact_result(&self, source: &Source, row: &mut Value) {
+        if (self.child.is_some() || source.personal_revision.is_some())
             && let Some(fields) = row.as_object_mut()
         {
             fields.remove("episodes");
             fields.remove("episodes_titles");
-            fields.remove("desc");
+            if self.child.is_some() {
+                fields.remove("desc");
+            }
         }
     }
     fn site(&self, key: &str) -> Result<&Source> {
@@ -454,15 +489,15 @@ impl axum::extract::FromRequestParts<AppState> for Sources {
             .config()
             .await
             .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "读取配置失败"))?;
-        if expected_version.is_some_and(|version| version != crate::config::version(&config)) {
+        let mut sources = Self::for_user(state, &config, &user.username)
+            .await
+            .map_err(|err| Failure(err.0, "读取片源设置失败"))?;
+        if expected_version.is_some_and(|version| version != sources.version) {
             return Err(Failure(
                 StatusCode::PRECONDITION_FAILED,
                 "Catalog configuration changed",
             ));
         }
-        let mut sources = Self::for_user(state, &config, &user.username)
-            .await
-            .map_err(|err| Failure(err.0, "读取片源设置失败"))?;
         if user.role == "child" {
             let session = crate::account::session_digest(&parts.headers)
                 .map_err(|error| Failure(error.0, "Unauthorized"))?;
@@ -579,7 +614,7 @@ impl Catalog {
     ) -> std::result::Result<reqwest::Response, crate::Error> {
         Ok(self
             .relay
-            .response(configured, "", address, Some(headers))
+            .response(Some(configured), "", address, Some(headers))
             .await?
             .1)
     }
@@ -601,11 +636,15 @@ impl VideoAsset {
         state: &AppState,
         headers: &axum::http::HeaderMap,
     ) -> std::result::Result<reqwest::Response, crate::Error> {
+        let configured = url(&self.source.address)?;
         Ok(state
             .catalog
             .relay
             .response(
-                &url(&self.source.address)?,
+                self.source
+                    .personal_revision
+                    .is_none()
+                    .then_some(&configured),
                 &self.source.ua,
                 self.address.clone(),
                 Some(headers),
@@ -691,6 +730,7 @@ fn http_failure(err: reqwest::Error) -> Failure {
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(personal::routes())
         .route("/api/sources", get(sources))
         .route("/api/source-test", get(diagnostics::probe))
         .route("/api/admin/performance", get(diagnostics::performance))
@@ -771,7 +811,7 @@ pub(crate) async fn smart_detail(
         if disabled.contains("smart-source") {
             return Err(crate::Error::forbidden());
         }
-        Sources::with_preferences(state, &config, user, &disabled)
+        Sources::with_preferences(state, &config, user, &disabled).await
     };
     let cfg = access().await?;
     let site = cfg.site(source)?;

@@ -4,9 +4,9 @@
 .child-playback-time {
   position: absolute;
   z-index: 45;
-  inset-block-start: 0.7rem;
-  inset-inline-end: 0.7rem;
-  max-inline-size: min(20rem, calc(100% - 1.4rem));
+  inset-block-start: calc(0.7rem + var(--cinema-safe-top, 0px));
+  inset-inline-end: calc(0.7rem + var(--cinema-safe-right, 0px));
+  max-inline-size: min(20rem, calc(100% - 1.4rem - var(--cinema-safe-left, 0px) - var(--cinema-safe-right, 0px)));
   display: grid;
   justify-items: end;
   gap: 0.35rem;

@@ -281,13 +281,19 @@ async fn list(
     let (config, exceptions) = tokio::try_join!(state.config(), async {
         Ok(preferences::exceptions(&state.db, &user.username).await?)
     })?;
+    let personal = catalog::personal::plugin_sources(&state, &config, &user).await?;
     let mut entries = state.plugins.entries(&config, &user)?;
+    entries.extend(
+        personal
+            .iter()
+            .map(|source| Entry::cms(&source.key, &source.name, source.adult)),
+    );
     for entry in &mut entries {
         entry.enabled = preferences::default_enabled(&entry.id) != exceptions.contains(&entry.id);
     }
     Ok(Json(json!({
         "plugins": entries,
-        "configVersion": crate::config::version(&config),
+        "configVersion": catalog::personal::catalog_version(&config, &personal),
     })))
 }
 
@@ -306,12 +312,20 @@ async fn update(
 ) -> Result<Json<Choice>, Error> {
     check.verify(&user)?;
     let config = state.config().await?;
-    if !state
+    let site_plugin = state
         .plugins
         .entries(&config, &user)?
         .iter()
-        .any(|e| e.id == choice.id)
-    {
+        .any(|e| e.id == choice.id);
+    let private_source = if let Some(key) = choice.id.strip_prefix("cms:personal-cms-") {
+        catalog::personal::plugin_sources(&state, &config, &user)
+            .await?
+            .iter()
+            .any(|source| source.key.strip_prefix("personal-cms-") == Some(key))
+    } else {
+        false
+    };
+    if !site_plugin && !private_source {
         return Err(Error(StatusCode::NOT_FOUND, "Plugin unavailable".into()));
     }
     let db = state.db.clone();

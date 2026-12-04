@@ -379,6 +379,13 @@ html:lang(en) .brand {
   margin-top: 0.3rem;
   width: 100%;
 }
+.owner-setup-actions {
+  display: grid;
+  gap: 0.6rem;
+}
+.owner-setup-actions .secondary {
+  justify-self: center;
+}
 .auth-form > .text-action {
   margin-top: 14px;
 }
@@ -396,6 +403,45 @@ html:lang(en) .brand {
   margin: 0 auto;
   padding-left: clamp(20px, 4.3vw, 66px);
   padding-right: clamp(20px, 4.3vw, 66px);
+}
+.owner-recovery-notice {
+  --warning: #8b4f09;
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  margin-block: 0.75rem 1rem;
+  padding: 0.65rem 1rem 0.65rem 0.85rem;
+  color: var(--text);
+  background: color-mix(in srgb, var(--warning) 8%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--line));
+  border-radius: 0.75rem;
+  font-size: 0.875rem;
+}
+[data-theme="dark"] .owner-recovery-notice {
+  --warning: #efbe78;
+}
+.owner-recovery-notice > svg {
+  color: var(--warning);
+}
+.owner-recovery-notice p {
+  margin: 0.15rem 0 0;
+  color: var(--muted);
+}
+.owner-recovery-notice > a {
+  color: var(--warning);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+@media (max-width: 42rem) {
+  .owner-recovery-notice {
+    grid-template-columns: 1.25rem minmax(0, 1fr);
+    align-items: start;
+  }
+  .owner-recovery-notice > a {
+    grid-column: 2;
+    justify-self: start;
+  }
 }
 .nav-wrap {
   height: 100%;

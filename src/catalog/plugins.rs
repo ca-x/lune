@@ -107,10 +107,9 @@ pub(crate) async fn device_sites(
         }),
         enabled: device["enabledApis"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .collect(),
-        emby: Vec::new(),
+            .filter(|keys| !keys.is_empty())
+            .map(|keys| keys.iter().collect()),
+        emby: None,
     };
     if let Some(user) = bound_user {
         let sources = cms_for_user(state, config, user).await?;

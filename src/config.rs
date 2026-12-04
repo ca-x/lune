@@ -4,6 +4,9 @@ mod playback;
 mod subscription;
 use std::env;
 pub(crate) use subscription::refresh_subscriptions;
+pub(crate) use subscription::{
+    decode as decode_subscription, read_payload as read_subscription_payload,
+};
 
 use anyhow::Context;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -53,6 +56,7 @@ pub(crate) fn validate(config: &Value) -> Result<(), Error> {
     if !config.is_object() {
         return Err(Error::bad("Configuration must be a JSON object"));
     }
+    crate::account::validate_oidc_defaults(config)?;
     for (group, field) in [
         ("api_site", "api"),
         ("lives", "url"),
@@ -121,6 +125,10 @@ pub(super) async fn initialize(state: &AppState) -> anyhow::Result<()> {
             target.extend(fields);
         }
     }
+    state
+        .licenses
+        .check_group_change(&Value::Null, &value)
+        .map_err(|e| anyhow::anyhow!(e.1))?;
     storage::seed_config(&state.db, value).await?;
     Ok(())
 }
@@ -138,9 +146,10 @@ pub(super) async fn public(State(state): State<AppState>) -> Reply {
     let site = &value["SiteConfig"];
     let users = &value["UserConfig"];
     let require = users["RequireInviteCode"].as_bool().unwrap_or(false);
+    let setup = crate::account::setup_pending(&state.db).await?;
     Ok(Json(
         json!({"providerRoutes":crate::discovery::provider_defaults(&value),"SiteName":site["SiteName"].as_str().unwrap_or("月白"),"Announcement":site["Announcement"].as_str().unwrap_or_default(),
-        "StorageType":match state.db.get_database_backend() {sea_orm::DbBackend::Sqlite => "sqlite", sea_orm::DbBackend::Postgres => "postgres", _ => "unknown"},"Version":env!("CARGO_PKG_VERSION"),"AllowRegister":users["AllowRegister"].as_bool().unwrap_or(true),"RequireInviteCode":require,"requireInviteCode":require,
+        "StorageType":match state.db.get_database_backend() {sea_orm::DbBackend::Sqlite => "sqlite", sea_orm::DbBackend::Postgres => "postgres", _ => "unknown"},"Version":env!("CARGO_PKG_VERSION"),"SetupPending":setup,"AllowRegister":!setup && users["AllowRegister"].as_bool().unwrap_or(true),"RequireInviteCode":require,"requireInviteCode":require,
         "FluidSearch":site["FluidSearch"].as_bool().unwrap_or(true),"custom_category":category_rows(&value).iter().filter(|c| c["disabled"] != true).map(|c|json!({"name":c["name"].as_str().filter(|s| !s.is_empty()).or_else(|| c["query"].as_str()),"type":c["type"].as_str(),"query":c["query"].as_str()})).collect::<Vec<_>>() }),
     ))
 }
@@ -199,6 +208,9 @@ async fn save(
     validate(&value)?;
     let tx = state.db.begin().await?;
     let current = storage::locked_config(&tx).await?;
+    state.licenses.check_group_change(&current, &value)?;
+    check_personal_subscription_change(&state, &current, &value)?;
+    crate::account::preserve_owner_sign_in(&tx, &state.owner, &current, &value).await?;
     if let Some(tag) = headers.get(header::IF_MATCH)
         && tag.as_bytes() != b"*"
         && tag.as_bytes() != version(&current).as_bytes()
@@ -243,12 +255,34 @@ async fn site(
 
 async fn edit(state: &AppState, apply: impl FnOnce(&mut Value) -> Result<(), Error>) -> Reply {
     let tx = state.db.begin().await?;
-    let mut value = storage::locked_config(&tx).await?;
+    let current = storage::locked_config(&tx).await?;
+    let mut value = current.clone();
     apply(&mut value)?;
     validate(&value)?;
+    state.licenses.check_group_change(&current, &value)?;
+    check_personal_subscription_change(state, &current, &value)?;
+    crate::account::preserve_owner_sign_in(&tx, &state.owner, &current, &value).await?;
     storage::save_config(&tx, &value).await?;
     tx.commit().await?;
     Ok(Json(json!({"success":true})))
+}
+
+fn check_personal_subscription_change(
+    state: &AppState,
+    current: &Value,
+    next: &Value,
+) -> Result<(), Error> {
+    let path = "/SiteConfig/AllowPersonalSubscriptions";
+    if next.pointer(path) == Some(&Value::Bool(true))
+        && next.pointer(path) != current.pointer(path)
+        && !state.licenses.personal_subscriptions()
+    {
+        return Err(Error(
+            StatusCode::FORBIDDEN,
+            "LICENSE_ULTIMATE_REQUIRED".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]

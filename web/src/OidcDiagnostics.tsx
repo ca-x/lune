@@ -26,11 +26,11 @@ function options(draft: string, deployments: string[]): Option[] {
     const source = legacy ? [cfg.OIDCAuthConfig] : cfg.OIDCProviders;
     if (Array.isArray(source))
       source.forEach((p, i) => {
-        if (p && typeof p === "object" && !Array.isArray(p))
+        if (p && typeof p === "object" && !Array.isArray(p) && p.protocol !== "github")
           rows.push({
             key: `draft-${i}`,
             label: String(p.name || p.id || "OIDC"),
-            request: { draft: p, legacy },
+            request: { draft: p, legacy: legacy || p.legacyCallback === true },
           });
       });
   } catch {

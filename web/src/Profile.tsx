@@ -90,7 +90,7 @@ export default function Profile({ user }: { user: Session }) {
         ))}
       </nav>
       {section === "account" ? (
-        <AccountSettings key={user.username} user={user} />
+        <AccountSettings key={`${user.username}:${params.get("account") ?? ""}`} user={user} />
       ) : section === "settings" ? (
         <LocalRoutes />
       ) : section === "history" ? (

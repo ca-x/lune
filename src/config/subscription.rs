@@ -157,13 +157,26 @@ async fn download(client: &reqwest::Client, url: &str) -> Result<Value, Error> {
     if !http_url(url) {
         return Err(Error::bad("invalid subscription URL"));
     }
-    let mut response = client
+    let response = client
         .get(url)
         .timeout(Duration::from_secs(15))
         .send()
         .await
         .and_then(|r| r.error_for_status())
         .map_err(|_| Error::bad("subscription request failed"))?;
+    let bytes = read_payload(response).await?;
+    tokio::task::spawn_blocking(move || decode(&bytes))
+        .await
+        .map_err(Error::internal)?
+}
+
+pub(crate) async fn read_payload(mut response: reqwest::Response) -> Result<Vec<u8>, Error> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_JSON as u64)
+    {
+        return Err(Error::bad("subscription is too large"));
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -175,12 +188,10 @@ async fn download(client: &reqwest::Client, url: &str) -> Result<Value, Error> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    tokio::task::spawn_blocking(move || decode(&bytes))
-        .await
-        .map_err(Error::internal)?
+    Ok(bytes)
 }
 
-fn decode(bytes: &[u8]) -> Result<Value, Error> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<Value, Error> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| Error::bad("invalid subscription encoding"))?
         .trim()

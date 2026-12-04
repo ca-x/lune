@@ -298,6 +298,8 @@ fn provider_with_scopes(
                     "expired" => claims["exp"] = (now - 1).into(),
                     "wrong-azp" => claims["azp"] = "other".into(),
                     "wrong-hash" => claims["at_hash"] = "other".into(),
+                    "setup-owner" => claims["groups"] = json!(["ADMIN"]),
+                    "setup-member" => claims["groups"] = json!(["MEMBER"]),
                     "ok" => {
                         claims["at_hash"] = URL_SAFE_NO_PAD
                             .encode(&sha2::Sha512::digest(b"fixture-access")[..32])
@@ -455,6 +457,77 @@ async fn complete_profile_login(
     );
     *auth.lock().unwrap() = params;
     call(app, &path, &[("cookie", cookie(&start))], None).await
+}
+
+#[tokio::test]
+async fn github_login_uses_pkce_and_keeps_the_account_when_the_login_name_changes() {
+    let state = state(&json!({"OIDCProviders":[{
+        "id":"github", "protocol":"github", "issuer":github::ISSUER, "clientId":"lune",
+        "clientSecret":"fixture-only", "enabled":true, "enableRegistration":true,
+    }]}))
+    .await;
+    let authorization = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+    let expected = authorization.clone();
+    let transport = oidc::Transport(Box::new(move |req| {
+        let url = req.uri().to_string();
+        let value = match url.as_str() {
+            "https://github.com/login/oauth/access_token" => {
+                let form: HashMap<_, _> = url::form_urlencoded::parse(req.body()).collect();
+                let expected = expected.lock().unwrap();
+                assert_eq!(form["redirect_uri"], expected["redirect_uri"]);
+                assert_eq!(form["client_id"], expected["client_id"]);
+                assert_eq!(form["client_secret"], "fixture-only");
+                assert_eq!(
+                    URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes())),
+                    expected["code_challenge"]
+                );
+                json!({"access_token":form["code"], "token_type":"bearer"})
+            }
+            "https://api.github.com/user" => {
+                let login = req.headers()[header::AUTHORIZATION]
+                    .to_str()
+                    .unwrap()
+                    .strip_prefix("Bearer ")
+                    .unwrap();
+                json!({"id":42, "login":login, "name":"Fixture user"})
+            }
+            _ => panic!("unexpected GitHub fixture endpoint {url}"),
+        };
+        Box::pin(std::future::ready(Ok(axum::http::Response::new(
+            value.to_string().into_bytes(),
+        ))))
+    }));
+    let app =
+        router_with_policy(Some(SITE.into()), transport, None, false).with_state(state.clone());
+    for name in ["fixturefirst", "fixturerenamed"] {
+        let start = call(&app, "/api/auth/oidc/login?provider=github", &[], None).await;
+        let url = Url::parse(location(&start)).unwrap();
+        assert_eq!(url.path(), "/login/oauth/authorize");
+        let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(params["code_challenge_method"], "S256");
+        assert_eq!(
+            params["redirect_uri"],
+            format!("{SITE}/api/auth/oidc/callback/github")
+        );
+        let path = format!(
+            "/api/auth/oidc/callback/github?code={name}&state={}",
+            params["state"]
+        );
+        *authorization.lock().unwrap() = params;
+        let response = call(&app, &path, &[("cookie", cookie(&start))], None).await;
+        assert_eq!(location(&response), "/");
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, cookie(&response).parse().unwrap());
+        let user = account::authenticate(&state, &headers).await.unwrap();
+        assert_eq!(user.role, "user");
+        let row = viewer::Entity::find_by_id(user.username)
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.login_name(), "fixturefirst");
+    }
+    assert_eq!(viewer::Entity::find().count(&state.db).await.unwrap(), 1);
 }
 
 #[tokio::test]
@@ -825,7 +898,7 @@ async fn provider_session_can_set_a_local_secret_once_and_keep_its_binding() {
 }
 
 #[tokio::test]
-async fn fresh_default_owner_bootstrap_is_single_use_and_never_reopens_on_upgrade() {
+async fn local_bootstrap_never_delegates_owner_or_administrator_on_oidc_login() {
     let cfg = json!({"OIDCAuthConfig":{"issuer":ISSUER,"enabled":true,"clientId":"lune","enableRegistration":true}});
     let mut fresh = state(&cfg).await;
     fresh.owner = "admin".into();
@@ -848,7 +921,7 @@ async fn fresh_default_owner_bootstrap_is_single_use_and_never_reopens_on_upgrad
         roles.push(u.role);
     }
     roles.sort();
-    assert_eq!(roles, ["admin", "user"]);
+    assert_eq!(roles, ["user", "user"]);
     let mut upgraded = state(&cfg).await;
     upgraded.owner = "admin".into();
     account::create_fixture(
@@ -875,6 +948,89 @@ async fn fresh_default_owner_bootstrap_is_single_use_and_never_reopens_on_upgrad
         account::authenticate(&upgraded, &h).await.unwrap().role,
         "user"
     );
+}
+
+#[tokio::test]
+async fn trusted_oidc_setup_can_save_a_local_secret_when_creating_the_owner() {
+    let cfg = json!({"OIDCProviders":[{"id":"work","issuer":ISSUER,"clientId":"lune","clientSecret":"fixture","enabled":true,"enableRegistration":true} ]});
+    let state = state(&cfg).await;
+    storage::save_setting(
+        &state.db,
+        "owner_deployment",
+        &json!({"username":"owner","pendingOidc":true}),
+    )
+    .await
+    .unwrap();
+    let auth = Arc::new(Mutex::new(HashMap::new()));
+    let oauth = router_with_policy(
+        Some(SITE.into()),
+        provider_with_scopes(auth.clone(), &["openid", "profile", "groups"]),
+        Some(bootstrap::Authority::test_group("work", "ADMIN")),
+        true,
+    )
+    .with_state(state.clone());
+    let member = complete_profile_login(&oauth, &auth, "setup-member", "openid groups").await;
+    assert_eq!(location(&member), "/login?federation=denied");
+    assert!(!member.headers().contains_key(header::SET_COOKIE));
+    let proof = complete_profile_login(&oauth, &auth, "setup-owner", "openid groups").await;
+    assert_eq!(location(&proof), "/login?setup=oidc");
+    assert_eq!(viewer::Entity::find().count(&state.db).await.unwrap(), 0);
+    assert_eq!(session::Entity::find().count(&state.db).await.unwrap(), 0);
+    let cookies = proof
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().split(';').next().unwrap())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let status =
+        json_body(call(&oauth, "/api/auth/providers", &[("cookie", &cookies)], None).await).await;
+    assert_eq!(status["setupUsername"], "owner");
+
+    let secret = random();
+    let credentials = json!({"password":secret,"confirmPassword":secret});
+    let setup_path = "/api/auth/oidc/setup";
+    let headers = [("cookie", cookies.as_str()), ("origin", SITE)];
+    let wrong = call(
+        &oauth,
+        setup_path,
+        &headers,
+        Some(json!({"password":"short","confirmPassword":"short"})),
+    )
+    .await;
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+    let first = call(&oauth, setup_path, &headers, Some(credentials.clone())).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let duplicate = call(&oauth, setup_path, &headers, Some(credentials)).await;
+    assert_eq!(duplicate.status(), StatusCode::UNAUTHORIZED);
+    let mut headers = HeaderMap::new();
+    headers.insert(header::COOKIE, cookie(&first).parse().unwrap());
+    assert_eq!(
+        account::authenticate(&state, &headers).await.unwrap().role,
+        "owner"
+    );
+    let owner = viewer::Entity::find_by_id("owner")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(account::verify(secret, owner.hash).await.unwrap());
+    let return_login = complete_profile_login(&oauth, &auth, "ok", "openid profile").await;
+    assert_eq!(location(&return_login), "/");
+    headers.insert(header::COOKIE, cookie(&return_login).parse().unwrap());
+    assert_eq!(
+        account::authenticate(&state, &headers).await.unwrap().role,
+        "owner"
+    );
+    let disabled = router_with_policy(
+        Some(SITE.into()),
+        provider_transport(auth.clone()),
+        None,
+        false,
+    )
+    .with_state(state.clone());
+    let denied = complete_profile_login(&disabled, &auth, "ok", "openid profile").await;
+    assert_eq!(location(&denied), "/login?federation=denied");
 }
 
 #[test]
@@ -957,7 +1113,7 @@ async fn binding_requires_original_local_session_and_survives_a_closed_registrat
     assert_eq!(listed.status(), StatusCode::OK);
     assert_eq!(
         json_body(listed).await,
-        json!({"bindings":[], "providers":[{"id":"oidc","name":"oidc"}], "siteReady":true, "localSession":true})
+        json!({"bindings":[], "providers":[{"id":"oidc","name":"oidc"}], "siteReady":true, "localSession":true, "allowed":true})
     );
     let begin = "/api/auth/oidc/bind";
     let body = || Some(json!({"provider":"oidc"}));

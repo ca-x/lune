@@ -27,7 +27,7 @@ pub(super) async fn weights(cfg: Sources) -> Json<Value> {
 pub(super) async fn sources(cfg: Sources, Extension(user): Extension<User>) -> Result<Json<Value>> {
     admin(&user)?;
     Ok(Json(
-        json!({"sources":cfg.sites.iter().map(|s|json!({"key":s.key,"name":s.name,"disabled":s.disabled})).collect::<Vec<_>>()}),
+        json!({"sources":cfg.sites.iter().filter(|s|s.personal_revision.is_none()).map(|s|json!({"key":s.key,"name":s.name,"disabled":s.disabled})).collect::<Vec<_>>()}),
     ))
 }
 
@@ -68,6 +68,9 @@ pub(super) async fn probe(
     let q = field(&params, "q")?;
     let key = field(&params, "source")?;
     let source = cfg.site(key)?;
+    if source.personal_revision.is_some() {
+        return Err(super::BAD_SOURCE);
+    }
     let start = Instant::now();
     let data = cms::payload(
         &state,

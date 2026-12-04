@@ -85,6 +85,14 @@ impl Edition {
             Self::Ultimate => None,
         }
     }
+
+    fn group_limit(self) -> Option<usize> {
+        match self {
+            Self::Selfhost => Some(3),
+            Self::Professional => Some(6),
+            Self::Ultimate => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -189,7 +197,7 @@ struct Store {
 
 impl Licenses {
     #[cfg(test)]
-    pub(super) fn test_ultimate() -> Self {
+    pub(crate) fn test_ultimate() -> Self {
         Self(Arc::new(Store {
             configured: domain::HostState::from_url(Some("http://localhost")),
             current: RwLock::new(Installed::Signed(Grant {
@@ -241,6 +249,43 @@ impl Licenses {
             .read()
             .expect("license state lock")
             .blocked(site, &self.0.configured)
+    }
+
+    pub(crate) fn personal_subscriptions(&self) -> bool {
+        self.current().effective(unix_time()) == Edition::Ultimate
+    }
+
+    pub(super) fn group_limit(&self) -> Option<usize> {
+        self.current().effective(unix_time()).group_limit()
+    }
+
+    /// Call while holding the authoritative configuration lock for group writes.
+    pub(crate) fn check_group_change(
+        &self,
+        current: &serde_json::Value,
+        next: &serde_json::Value,
+    ) -> Result<(), Error> {
+        let group_path = "/UserConfig/Tags";
+        let before = current
+            .pointer(group_path)
+            .and_then(serde_json::Value::as_array);
+        let Some(after) = next
+            .pointer(group_path)
+            .and_then(serde_json::Value::as_array)
+        else {
+            return Ok(());
+        };
+        if let Some(cap) = self.group_limit()
+            && after.len() > cap
+            && (after.len() > before.map_or(0, Vec::len)
+                || after.iter().any(|group| {
+                    !before
+                        .is_some_and(|groups| groups.iter().any(|old| old["name"] == group["name"]))
+                }))
+        {
+            return Err(Error(StatusCode::CONFLICT, "LICENSE_GROUP_LIMIT".into()));
+        }
+        Ok(())
     }
 
     pub(crate) fn origin_policy<'a>(&self, site: Option<&'a str>) -> SiteOrigin<'a> {
@@ -759,6 +804,7 @@ async fn change(
         let tx = state.db.begin().await?;
         storage::lock_viewer(&tx, &state.owner).await?;
         super::lock_live_session(&tx, &state.owner, &headers).await?;
+        storage::locked_config(&tx).await?;
         login_name::lock_namespace(&tx).await?;
         let previous = licenses.current();
         if previous.blocked(&site, &licenses.0.configured) {

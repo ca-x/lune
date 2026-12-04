@@ -1,4 +1,4 @@
-use super::Provider;
+use super::{Protocol, Provider};
 
 const ID: &str = "lazycat";
 
@@ -25,6 +25,7 @@ pub(super) fn merge(providers: &mut Vec<Provider>, env: impl Fn(&str) -> Option<
         name: "LazyCat".into(),
         button_text: String::new(),
         enabled: true,
+        protocol: Protocol::Oidc,
         issuer,
         client_id,
         client_secret,

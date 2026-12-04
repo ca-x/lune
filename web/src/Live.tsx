@@ -87,9 +87,8 @@ export default function Live() {
   const directory = useRef<HTMLElement>(null),
     favoriteFilter = useRef<HTMLButtonElement>(null),
     channelViewport = useRef<HTMLDivElement>(null),
-    channelRail = useRef<HTMLButtonElement>(null),
-    dockedToggle = useRef<HTMLButtonElement>(null),
-    panelFocus = useRef<"rail" | "toggle">(null),
+    panelToggle = useRef<HTMLButtonElement>(null),
+    focusDockedToggle = useRef(false),
     heading = useRef<HTMLHeadingElement>(null),
     resumeButton = useRef<HTMLButtonElement>(null),
     returnToResume = useRef(false),
@@ -132,6 +131,9 @@ export default function Live() {
   const visibleChannels = matches.slice(0, limit);
   const pinnedChannel = current && !visibleChannels.includes(current) ? current : undefined;
   const presentation = desktop && current ? panel : "docked";
+  const collapseLabel = t("收起频道列表", "Collapse channel list");
+  const expandLabel = t("展开频道列表", "Expand channel list");
+  const dockLabel = t("固定频道列表", "Dock channel list");
   const groupName = (value: string) =>
     value === "无分组"
       ? t("未分组", "Ungrouped")
@@ -152,12 +154,16 @@ export default function Live() {
     el?.scrollIntoView({ block: "start" });
   };
   useLayoutEffect(() => {
-    const target = panelFocus.current;
-    panelFocus.current = null;
-    if (target) (target === "rail" ? channelRail : dockedToggle).current?.focus({ preventScroll: true });
+    if (presentation === "docked" && focusDockedToggle.current) {
+      focusDockedToggle.current = false;
+      panelToggle.current?.focus({ preventScroll: true });
+    }
   }, [presentation]);
   useEffect(() => {
-    if (panel === "floating" && (!desktop || !current)) setPanel("collapsed");
+    if (panel === "floating" && (!desktop || !current)) {
+      setPanel("collapsed");
+      if (current) directory.current?.focus({ preventScroll: true });
+    }
   }, [desktop, current?.id, panel]);
   useEffect(() => {
     if (current) {
@@ -300,6 +306,7 @@ export default function Live() {
     <section
       className="live-directory"
       ref={directory}
+      id="live-channel-directory"
       tabIndex={-1}
       aria-labelledby="channel-heading"
     >
@@ -311,22 +318,6 @@ export default function Live() {
             `${matches.length} ${matches.length === 1 ? "channel" : "channels"}`,
           )}
         </span>
-        {current && desktop && (
-          <button
-            ref={dockedToggle}
-            type="button"
-            className={`live-panel-button${presentation === "docked" ? " live-panel-edge" : ""}`}
-            aria-label={presentation === "floating" ? t("固定频道列表", "Dock channel list") : t("收起频道列表", "Collapse channel list")}
-            title={presentation === "floating" ? t("固定频道列表", "Dock channel list") : t("收起频道列表", "Collapse channel list")}
-            onClick={() => {
-              const docking = presentation === "floating";
-              panelFocus.current = docking ? "toggle" : "rail";
-              setPanel(docking ? "docked" : "collapsed");
-            }}
-          >
-            {presentation === "floating" ? <PanelRightOpen size={17} aria-hidden="true" /> : <PanelRightClose size={17} aria-hidden="true" />}
-          </button>
-        )}
       </div>
       <div className="channel-filters">
         <label className="channel-searchbox">
@@ -550,23 +541,45 @@ export default function Live() {
                   {t("收藏频道", "Favorite channel")}
                 </button>
               </header>
-              <PlayerStage title={t("直播播放", "Live playback")}>
-                <Media
-                  key={`${source.key}/${current.favoriteKey}`}
-                  url={current.url}
-                  relay={current.playback_url}
-                  live
-                  title={current.name}
-                  autoplay={continueOn.current === current.favoriteKey}
-                  onElement={setMedia}
-                  onStarted={() => resume.remember({ source: source.key, channel: current.favoriteKey })}
-                />
-              </PlayerStage>
+              <div className="live-player-frame">
+                <PlayerStage title={t("直播播放", "Live playback")}>
+                  <Media
+                    key={`${source.key}/${current.favoriteKey}`}
+                    url={current.url}
+                    relay={current.playback_url}
+                    live
+                    title={current.name}
+                    autoplay={continueOn.current === current.favoriteKey}
+                    onElement={setMedia}
+                    onStarted={() => resume.remember({ source: source.key, channel: current.favoriteKey })}
+                  />
+                </PlayerStage>
+                {desktop && (
+                  <button
+                    ref={panelToggle}
+                    className="live-panel-edge"
+                    type="button"
+                    aria-label={presentation === "docked" ? collapseLabel : expandLabel}
+                    title={presentation === "docked" ? collapseLabel : expandLabel}
+                    aria-controls="live-channel-directory"
+                    aria-haspopup={presentation === "docked" ? undefined : "dialog"}
+                    aria-expanded={presentation !== "collapsed"}
+                    onClick={(event) => {
+                      if (presentation === "docked") setPanel("collapsed");
+                      else openFloating(event.currentTarget);
+                    }}
+                  >
+                    {presentation === "docked" ? <PanelRightClose size={17} aria-hidden /> : <PanelRightOpen size={17} aria-hidden />}
+                  </button>
+                )}
+              </div>
               <nav
                 className="channel-controls"
                 aria-label={t("切换频道", "Channel controls")}
               >
-                <button type="button" onClick={(event) => showDirectory(event.currentTarget)}>
+                <button type="button"
+                  aria-haspopup={desktop && presentation !== "docked" ? "dialog" : undefined}
+                  onClick={(event) => showDirectory(event.currentTarget)}>
                   <ListVideo size={18} aria-hidden="true" />
                   {t("选台", "Channel list")}
                 </button>
@@ -605,30 +618,25 @@ export default function Live() {
               />
             </section>
           )}
-          {presentation === "docked" ? channelDirectory : (
-            <>
-              <button
-                ref={channelRail}
-                className="live-panel-button live-panel-rail"
-                type="button"
-                aria-label={t("展开频道列表", "Expand channel list")}
-                title={t("展开频道列表", "Expand channel list")}
-                aria-haspopup="dialog"
-                aria-expanded={presentation === "floating"}
-                onClick={(event) => openFloating(event.currentTarget)}
-              >
-                <PanelRightOpen size={17} aria-hidden="true" />
-              </button>
-              {presentation === "floating" && (
-                <IdentityDialog
-                  title={t("频道", "Channels")}
-                  onDismiss={() => setPanel("collapsed")}
-                  className="live-channel-dialog"
-                >
-                  {channelDirectory}
-                </IdentityDialog>
-              )}
-            </>
+          {presentation === "docked" && channelDirectory}
+          {presentation === "floating" && (
+            <IdentityDialog
+              title={t("频道", "Channels")}
+              onDismiss={() => setPanel("collapsed")}
+              className="live-channel-dialog"
+              dismissOnBackdrop
+              headerActions={
+                <button type="button" className="icon-btn" aria-label={dockLabel} title={dockLabel}
+                  onClick={() => {
+                    focusDockedToggle.current = true;
+                    setPanel("docked");
+                  }}>
+                  <PanelRightOpen size={18} aria-hidden />
+                </button>
+              }
+            >
+              {channelDirectory}
+            </IdentityDialog>
           )}
         </div>
       )}

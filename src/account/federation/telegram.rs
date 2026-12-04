@@ -156,7 +156,7 @@ pub(super) async fn verify(
     if grant.config_hash != tg.config_hash() {
         return Err(Error::forbidden());
     }
-    identity::sign_in(
+    identity::sign_in_with_binding(
         &state,
         &site,
         ["telegram", tg.bot_id(), &grant.user_id.to_string()],
@@ -167,6 +167,7 @@ pub(super) async fn verify(
                 .ok_or_else(Error::forbidden)?;
             Ok(registration(cfg, current.auto_register))
         },
+        false,
     )
     .await
     .map(|auth| auth.response)

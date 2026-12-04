@@ -1,17 +1,109 @@
 import { localizedOidcName } from "./messages";
-import { useEffect, useRef, useState } from "react";
-import { ApiError, post, useApi } from "./api";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { ApiError, message, post, useApi } from "./api";
 import { useText } from "./preferences";
-import { ArrowUpRight, KeyRound, Send } from "lucide-react";
-import { Button, Problem } from "./ui";
+import { ArrowRight, ArrowUpRight, KeyRound, Send } from "lucide-react";
+import { Button, Problem, TextInput, Waiting } from "./ui";
 import IdentityDialog from "./IdentityDialog";
 
 type Providers = {
   oidc: { id: string; name: string }[];
   telegram: boolean;
   autoLogin?: string;
+  setupUsername?: string;
 };
 type Failure = "denied" | "failed" | "magic" | null;
+
+function loginUrl(id: string) {
+  return `/api/auth/oidc/login?provider=${encodeURIComponent(id)}`;
+}
+
+export function OwnerSetup() {
+  const t = useText();
+  const providers = useApi<Providers>("/api/auth/providers");
+  const params = new URLSearchParams(window.location.search);
+  const returned = params.has("federation") || params.has("setup") || params.has("method");
+  const started = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const data = providers.data;
+  const provider = data?.oidc[0];
+  useEffect(() => {
+    if (returned || started.current || !data?.autoLogin || data.setupUsername) return;
+    started.current = true;
+    window.location.replace(loginUrl(data.autoLogin));
+  }, [data, returned]);
+
+  async function finish(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = new FormData(event.currentTarget);
+    const secret = String(form.get("password") ?? "");
+    setError("");
+    if (Array.from(secret.trim()).length < 12 || new TextEncoder().encode(secret).length > 1024) {
+      setError(t("密码至少需要 12 个字符，且不能超过 1024 字节。", "Use at least 12 characters and at most 1,024 bytes."));
+      return;
+    }
+    if (secret !== form.get("confirmPassword")) {
+      setError(t("两次输入的密码不一致。", "Passwords do not match."));
+      return;
+    }
+    await complete({ password: secret, confirmPassword: secret });
+  }
+
+  async function complete(body: Record<string, unknown>) {
+    if (busy) return;
+    setError("");
+    setBusy(true);
+    try {
+      await post("/api/auth/oidc/setup", body);
+      window.location.replace("/");
+    } catch (cause) {
+      const expired = cause instanceof ApiError && [401, 403].includes(cause.status);
+      setError(expired ? t("建站验证已失效，请重新验证外部账号。", "Setup verification expired. Verify your external account again.") : message(cause));
+      if (expired) void providers.refetch();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <h1>{data?.setupUsername ? t("设置站长密码", "Set the site owner password") : t("初始化站点", "Set up your site")}</h1>
+    {providers.isPending && <Waiting />}
+    {providers.isError && <Problem retry={providers.refetch}>{t("无法读取登录方式。", "Could not load sign-in options.")}</Problem>}
+    {data?.setupUsername ? <>
+      <p>{t("已验证站长身份。此密码也可用于外部登录服务不可用时恢复访问。", "Your identity is verified. Keep this password for access if the external sign-in provider is unavailable.")}</p>
+      <form onSubmit={finish}>
+        <label>{t("本地登录用户名", "Local username")}<TextInput name="username" value={data.setupUsername} autoComplete="username" readOnly /></label>
+        <label>{t("新密码", "New password")}
+          <TextInput type="password" name="password" required minLength={12} autoComplete="new-password" aria-describedby="owner-setup-secret-hint" />
+          <small id="owner-setup-secret-hint">{t("至少 12 个字符", "At least 12 characters")}</small>
+        </label>
+        <label>{t("确认密码", "Confirm password")}
+          <TextInput type="password" name="confirmPassword" required autoComplete="new-password" />
+        </label>
+        {error && <Problem>{error}</Problem>}
+        <div className="owner-setup-actions">
+          <Button className="primary" type="submit" disabled={busy}>
+            {busy ? t("正在处理…", "Please wait…") : t("保存并进入站点", "Save and open site")}<ArrowRight size={17} aria-hidden />
+          </Button>
+          <Button className="secondary" type="button" disabled={busy} onPress={() => void complete({ defer: true })}>
+            {t("稍后设置", "Set later")}
+          </Button>
+        </div>
+      </form>
+    </> : data && <>
+      {params.get("federation") === "denied" ? <Problem>{t("当前外部账号没有建站权限。请换用部署方指定的账号。", "This external account is not authorized to set up the site. Sign in with an approved account.")}</Problem>
+        : (returned || error) && <Problem>{error || t("验证未完成，请重新验证外部账号。", "Verification did not finish. Verify your external account again.")}</Problem>}
+      {provider ? <>
+        <p>{t("先验证身份。你可以现在或稍后设置用于恢复访问的本地密码。", "Verify your identity first. You can set a local recovery password now or later.")}</p>
+        <a className="federated-option" href={loginUrl(provider.id)}><KeyRound size={17} aria-hidden />
+          <span>{t(`使用 ${localizedOidcName(provider.name)} 验证`, `Verify with ${provider.name}`)}</span><ArrowUpRight size={16} aria-hidden />
+        </a>
+      </> : <Problem retry={providers.refetch}>{t("建站所需的登录提供商不可用，请检查部署配置。", "The setup provider is unavailable. Check the deployment configuration.")}</Problem>}
+    </>}
+  </>;
+}
 
 export default function FederatedLogin() {
   const t = useText(),
@@ -61,7 +153,7 @@ export default function FederatedLogin() {
       return;
     manual.current = true;
     window.location.replace(
-      `/api/auth/oidc/login?provider=${encodeURIComponent(id)}`,
+      loginUrl(id),
     );
   }, [providers.data]);
 
@@ -119,7 +211,7 @@ export default function FederatedLogin() {
         <a
           key={provider.id}
           className="federated-option"
-          href={`/api/auth/oidc/login?provider=${encodeURIComponent(provider.id)}`}
+          href={loginUrl(provider.id)}
         >
           <KeyRound size={17} aria-hidden />
           <span>

@@ -6,8 +6,8 @@ services:
     ports:
       - "${LUNE_PORT:-3000}:3000"
     environment:
-      USERNAME: ${USERNAME:-admin}
-      PASSWORD: ${PASSWORD:?Set PASSWORD in .env}
+      USERNAME: ${USERNAME:-}
+      PASSWORD: ${PASSWORD:-}
       NEXT_PUBLIC_SITE_NAME: ${NEXT_PUBLIC_SITE_NAME:-月白}
       ANNOUNCEMENT: ${ANNOUNCEMENT:-}
       SITE_BASE: ${SITE_BASE:-}

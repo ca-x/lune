@@ -10,12 +10,13 @@ export type Site = {
   Version?: string;
   Announcement?: string;
   AllowRegister?: boolean;
+  SetupPending?: boolean;
   RequireInviteCode?: boolean;
   requireInviteCode?: boolean;
   FluidSearch?: boolean;
   custom_category?: Array<{ name: string; type: string; query: string }>;
 };
-export type Session = { username: string; admin: boolean; role: string };
+export type Session = { username: string; admin: boolean; role: string; needsLocalPassword?: boolean };
 export type Film = {
   id: string;
   title: string;

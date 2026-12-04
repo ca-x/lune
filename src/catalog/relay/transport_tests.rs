@@ -12,7 +12,10 @@ async fn configured_source_honors_process_proxy_and_local_sources_stay_direct() 
             (local.as_str(), "direct"),
         ] {
             let target = Url::parse(address).unwrap();
-            let (_, response) = relay.document(&target, "", target.clone()).await.unwrap();
+            let (_, response) = relay
+                .document(Some(&target), "", target.clone())
+                .await
+                .unwrap();
             assert_eq!(response.text().await.unwrap(), expected);
         }
         return;
@@ -88,7 +91,7 @@ async fn catalog_negotiates_and_decodes_gzip_but_media_preserves_range_bytes() {
     let task = tokio::spawn(async move { axum::serve(socket, upstream).await.unwrap() });
     let relay = Relay::default();
     let (_, doc) = relay
-        .document(&base, "", base.join("cms").unwrap())
+        .document(Some(&base), "", base.join("cms").unwrap())
         .await
         .unwrap();
     assert_eq!(doc.bytes().await.unwrap().as_ref(), br#"{"list":[]}"#);
@@ -96,7 +99,7 @@ async fn catalog_negotiates_and_decodes_gzip_but_media_preserves_range_bytes() {
     headers.insert(header::RANGE, "bytes=2-4".parse().unwrap());
     headers.insert(header::IF_RANGE, "\"v1\"".parse().unwrap());
     let (_, media) = relay
-        .response(&base, "", base.join("media").unwrap(), Some(&headers))
+        .response(Some(&base), "", base.join("media").unwrap(), Some(&headers))
         .await
         .unwrap();
     assert_eq!(media.status(), StatusCode::PARTIAL_CONTENT);

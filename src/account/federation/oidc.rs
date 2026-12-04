@@ -1,7 +1,7 @@
 use super::{
-    Flows, bind_cookie, bindings, bound_key, browser, browser_result,
-    config::{Provider, https_url, providers, registration},
-    identity, random,
+    Flows, bind_cookie, bindings, bootstrap, bound_key, browser, browser_result,
+    config::{Protocol, Provider, https_url, providers, registration},
+    github, identity, random,
 };
 use crate::{AppState, Error, account::digest};
 use axum::{
@@ -11,14 +11,14 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use openidconnect::{
-    AccessTokenHash, AdditionalProviderMetadata, AuthType, AuthorizationCode, ClientId,
-    ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpRequest,
+    AccessTokenHash, AdditionalClaims, AdditionalProviderMetadata, AuthType, AuthorizationCode,
+    ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpRequest,
     HttpResponse, IssuerUrl, JsonWebKey, JwsSigningAlgorithm, LocalizedClaim, Nonce,
     OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, ProviderMetadata, RedirectUrl, Scope,
-    SubjectIdentifier, TokenResponse,
+    SubjectIdentifier, TokenResponse, UserInfoClaims,
     core::{
         CoreAuthDisplay, CoreAuthenticationFlow, CoreClaimName, CoreClaimType, CoreClient,
-        CoreClientAuthMethod, CoreGrantType, CoreIdTokenClaims, CoreJsonWebKey,
+        CoreClientAuthMethod, CoreGenderClaim, CoreGrantType, CoreIdTokenClaims, CoreJsonWebKey,
         CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm, CoreJwsSigningAlgorithm,
         CoreResponseMode, CoreResponseType, CoreSubjectIdentifierType, CoreTokenResponse,
         CoreUserInfoClaims,
@@ -66,6 +66,7 @@ pub(super) struct ProviderClient {
 }
 pub(super) enum Purpose {
     Login,
+    Setup { groups: bool },
     Bind(bindings::Target),
     Probe(Box<Provider>, String),
 }
@@ -73,6 +74,7 @@ pub(super) struct Grant {
     purpose: Purpose,
     issuer: String,
     client_id: String,
+    protocol: Protocol,
     provider: String,
     callback_path: String,
     nonce: Nonce,
@@ -278,6 +280,14 @@ fn authorize(provider: &ProviderClient, p: &Provider, purpose: Purpose) -> (Url,
     let request = match &purpose {
         Purpose::Login if provider.profile_scope => request.add_scope(Scope::new("profile".into())),
         Purpose::Login => request,
+        Purpose::Setup { groups } => {
+            let request = request.add_prompt(openidconnect::core::CoreAuthPrompt::SelectAccount);
+            if *groups {
+                request.add_scope(Scope::new("groups".into()))
+            } else {
+                request
+            }
+        }
         _ => request.add_prompt(openidconnect::core::CoreAuthPrompt::SelectAccount),
     };
     let (url, state, nonce) = request.url();
@@ -289,6 +299,7 @@ fn authorize(provider: &ProviderClient, p: &Provider, purpose: Purpose) -> (Url,
             issuer: p.issuer.clone(),
             provider: p.id.clone(),
             client_id: p.client_id.clone(),
+            protocol: p.protocol,
             callback_path: p.callback_path(),
             nonce,
             pkce,
@@ -304,11 +315,22 @@ pub(super) async fn login(
 ) -> Response {
     browser_result(
         async move {
+            let setup = if crate::account::deployment::pending(&state.db).await? {
+                Some(flows.setup.as_ref().ok_or_else(Error::forbidden)?)
+            } else {
+                None
+            };
             let p = providers(&state.config().await?)
                 .into_iter()
-                .find(|p| query.provider.as_ref().is_none_or(|id| id == &p.id))
+                .find(|p| {
+                    query.provider.as_ref().is_none_or(|id| id == &p.id)
+                        && setup.is_none_or(|setup| p.id == setup.provider)
+                })
                 .ok_or_else(Error::forbidden)?;
-            begin(&flows, &p, &headers, Purpose::Login).await
+            let purpose = setup.map_or(Purpose::Login, |setup| Purpose::Setup {
+                groups: setup.group().is_some(),
+            });
+            begin(&flows, &p, &headers, purpose).await
         }
         .await,
     )
@@ -320,13 +342,36 @@ pub(super) async fn begin(
     headers: &HeaderMap,
     purpose: Purpose,
 ) -> Result<Response, Error> {
-    let client = if matches!(purpose, Purpose::Probe(_, _)) {
-        probe_discovery(flows, p).await?
+    let linking = matches!(purpose, Purpose::Bind(_) | Purpose::Probe(..));
+    let (url, state, grant) = if p.protocol == Protocol::Github {
+        if matches!(purpose, Purpose::Setup { .. } | Purpose::Probe(..)) {
+            return Err(Error::forbidden());
+        }
+        let state = CsrfToken::new_random();
+        let (challenge, pkce) = PkceCodeChallenge::new_random_sha256();
+        let url = github::authorize(flows.site()?, p, state.secret(), challenge.as_str());
+        (
+            url,
+            state,
+            Grant {
+                purpose,
+                issuer: p.issuer.clone(),
+                client_id: p.client_id.clone(),
+                protocol: p.protocol,
+                provider: p.id.clone(),
+                callback_path: p.callback_path(),
+                nonce: Nonce::new_random(),
+                pkce,
+            },
+        )
     } else {
-        discover(flows, p).await?
+        let client = if matches!(purpose, Purpose::Probe(_, _)) {
+            probe_discovery(flows, p).await?
+        } else {
+            discover(flows, p).await?
+        };
+        authorize(&client, p, purpose)
     };
-    let linking = !matches!(purpose, Purpose::Login);
-    let (url, state, grant) = authorize(&client, p, purpose);
     let secret = browser(headers).map(str::to_owned).unwrap_or_else(random);
     flows
         .oidc
@@ -346,6 +391,7 @@ async fn exchange(
     p: &Provider,
     code: String,
     purpose: &Purpose,
+    setup: Option<&bootstrap::Authority>,
 ) -> Result<(SubjectIdentifier, Option<identity::Profile>), Error> {
     let tokens = client
         .exchange_code(AuthorizationCode::new(code))
@@ -355,12 +401,75 @@ async fn exchange(
         .await
         .map_err(|_| Error::unauthorized())?;
     let claims = verified_claims(client, &tokens, &grant.nonce, p)?;
+    if matches!(purpose, Purpose::Setup { .. }) {
+        let setup = setup
+            .filter(|setup| setup.provider == p.id)
+            .ok_or_else(Error::forbidden)?;
+        let allowed = if let Some(group) = setup.group() {
+            setup_group(http, client, &tokens, claims.subject(), group).await
+        } else {
+            setup.matches_subject(claims.subject().as_str())
+        };
+        if !allowed {
+            return Err(Error::forbidden());
+        }
+    }
     let profile = if matches!(purpose, Purpose::Login) {
         Some(profile(http, client, &tokens, claims).await)
     } else {
         None
     };
     Ok((claims.subject().clone(), profile))
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct SetupGroups {
+    #[serde(default)]
+    groups: serde_json::Value,
+}
+impl AdditionalClaims for SetupGroups {}
+
+async fn setup_group(
+    http: &Transport,
+    client: &Client,
+    tokens: &CoreTokenResponse,
+    subject: &SubjectIdentifier,
+    group: &str,
+) -> bool {
+    // The exact group may be an additional signed ID token claim. Claims are used only after
+    // signature, nonce, issuer, audience and subject checks have succeeded for this token.
+    if tokens
+        .id_token()
+        .and_then(|token| {
+            token.to_string().split('.').nth(1).and_then(|claims| {
+                use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+                serde_json::from_slice::<SetupGroups>(&URL_SAFE_NO_PAD.decode(claims).ok()?).ok()
+            })
+        })
+        .is_some_and(|claims| has_group(&claims.groups, group))
+    {
+        return true;
+    }
+    if client
+        .user_info_url()
+        .and_then(|url| https_url(url.as_str()))
+        .is_none()
+    {
+        return false;
+    }
+    let Ok(request) = client.user_info(tokens.access_token().clone(), Some(subject.clone())) else {
+        return false;
+    };
+    type Info = UserInfoClaims<SetupGroups, CoreGenderClaim>;
+    let result: Result<Result<Info, _>, _> =
+        tokio::time::timeout(Duration::from_secs(3), request.request_async(http)).await;
+    matches!(result, Ok(Ok(info)) if has_group(&info.additional_claims().groups, group))
+}
+
+fn has_group(groups: &serde_json::Value, group: &str) -> bool {
+    groups
+        .as_array()
+        .is_some_and(|groups| groups.iter().any(|name| name.as_str() == Some(group)))
 }
 
 fn verified_claims<'token>(
@@ -411,7 +520,7 @@ fn localized<T>(values: &LocalizedClaim<T>) -> Option<&T> {
         .or_else(|| values.iter().next().map(|(_, value)| value))
 }
 
-fn profile_names(
+pub(super) fn profile_names(
     preferred_username: Option<&str>,
     nickname: Option<&str>,
     full_name: Option<&str>,
@@ -504,6 +613,7 @@ pub(super) async fn callback(
                         && p.callback_path() == grant.callback_path
                         && p.issuer == grant.issuer
                         && p.client_id == grant.client_id
+                        && p.protocol == grant.protocol
                 })
                 .ok_or_else(Error::forbidden)?
         };
@@ -517,26 +627,54 @@ pub(super) async fn callback(
             .code
             .filter(|c| !c.is_empty())
             .ok_or_else(Error::unauthorized)?;
-        let client = if probing {
-            probe_discovery(&flows, &p).await?
-        } else {
-            discover(&flows, &p).await?
-        };
-        let (sub, profile) = {
+        let (sub, profile) = if p.protocol == Protocol::Github {
             let _permit = flows.network.try_acquire().map_err(|_| upstream())?;
-            exchange(&flows.http, &client.client, grant, &p, code, &purpose).await?
+            let (sub, profile) =
+                github::identity(&flows.http, flows.site()?, &p, &code, &grant.pkce).await?;
+            (sub, Some(profile))
+        } else {
+            let client = if probing {
+                probe_discovery(&flows, &p).await?
+            } else {
+                discover(&flows, &p).await?
+            };
+            let _permit = flows.network.try_acquire().map_err(|_| upstream())?;
+            exchange(
+                &flows.http,
+                &client.client,
+                grant,
+                &p,
+                code,
+                &purpose,
+                flows.setup.as_ref(),
+            )
+            .await?
         };
         if probing {
             return Ok(super::diagnostics::result(true));
         }
         if let Purpose::Bind(target) = purpose {
-            bindings::complete(&state, &headers, &p, sub.as_str(), target).await?;
+            bindings::complete(
+                &state,
+                &headers,
+                &p,
+                sub.as_str(),
+                target,
+                flows.allow_owner_binding,
+            )
+            .await?;
             return Ok(Redirect::to(&format!("{}&oidc=linked", bindings::SETTINGS)).into_response());
         }
-        let mut session = identity::sign_in(
+        if matches!(purpose, Purpose::Setup { .. }) {
+            if !crate::account::deployment::pending(&state.db).await? {
+                return Err(Error::forbidden());
+            }
+            return bootstrap::challenge(&flows, &headers, p, sub.as_str().into());
+        }
+        let mut session = identity::sign_in_with_binding(
             &state,
             &site,
-            ["oidc", &p.issuer, sub.as_str()],
+            [p.method(), &p.issuer, sub.as_str()],
             profile,
             |cfg| {
                 if !providers(cfg).contains(&p) {
@@ -544,6 +682,7 @@ pub(super) async fn callback(
                 }
                 Ok(registration(cfg, p.enable_registration))
             },
+            flows.allow_owner_binding,
         )
         .await?;
         let destination = if session.name_conflict {

@@ -1,4 +1,18 @@
-# 月白 0.3.19 · LUNE 0.3.19
+# 月白 0.3.20 · LUNE 0.3.20
+
+- 改进手机横竖屏的视频播放。点播、直播和儿童模式共用「适应」和「铺满」控制，直播频道栏可从播放器右侧展开或收起。
+- 站点管理支持配置多个登录提供商，含 Google、GitHub 和自定义 OIDC。可按部署设置允许站长通过 OIDC 初始化或绑定账号。首次设密可跳过，站内会提醒站长补设。
+- 用户组支持按来源筛选和批量选择，站长可以设置新 OIDC 用户的片源范围。自托管版支持 3 组，专业版支持 6 组，旗舰版不限。
+- 旗舰版站长可允许成员添加个人影视订阅。每个账号可在「我的播放源」添加、刷新和移除自己的来源。
+- 懒猫全新安装跳过部署向导。旧站沿用现有账号，部署参数可用于临时恢复密码和管理 OIDC。
+
+- Mobile video adapts to portrait and landscape. On-demand video, Live TV and kids mode share fit and fill controls. Open or collapse the live channel list from the right edge of the player.
+- Configure multiple sign-in providers, including Google, GitHub and custom OIDC. Deployment options control OIDC setup and identity linking for the site owner. Owners can set a local password during setup or follow the in-app reminder later.
+- Filter and bulk-select sources for a user group. Set the default source access for new OIDC accounts. Selfhost supports three groups, Professional supports six and Ultimate has no group limit.
+- Ultimate site owners can let members add personal video subscriptions. Members can add, refresh and remove their sources under **My playback sources**.
+- Fresh LazyCat installs skip the deployment wizard. Existing sites keep their accounts. Deployment parameters remain available for account recovery and OIDC settings.
+
+## 月白 0.3.19 · LUNE 0.3.19
 
 - 播放影片时，电脑和手机的主导航继续高亮「片库」。修复「发现」的浏览方式下拉框，支持鼠标点击、触屏点选和键盘切换。
 - 点播、直播和儿童模式共用播放器，控制栏提供网页全屏和浏览器全屏。

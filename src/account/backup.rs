@@ -108,12 +108,17 @@ async fn snapshot(db: &DatabaseConnection, owner: String) -> Result<Snapshot, Er
     }
     let result = Snapshot {
         version: SNAPSHOT_VERSION,
-        owner,
+        owner: owner.clone(),
         created: now(),
         config,
         users,
         entries: entry::Entity::find()
             .filter(entry::Column::Kind.ne(crate::player_tools::ARCHIVE_KIND))
+            .filter(
+                sea_orm::Condition::any()
+                    .add(entry::Column::Username.ne(owner))
+                    .add(entry::Column::Kind.ne(super::federation::IDENTITY_KIND)),
+            )
             .all(&tx)
             .await?,
         invites: invite::Entity::find().all(&tx).await?,
@@ -371,8 +376,19 @@ async fn restore_checked(
         licenses
             .check_restore(&tx, owner, &data.users, &data.owner)
             .await?;
+        let current = storage::locked_config(&tx).await?;
+        licenses.check_group_change(&current, &data.config)?;
+        super::preserve_owner_sign_in(&tx, owner, &current, &data.config).await?;
     }
-    super::federation::bootstrap::close(&tx).await?;
+    let owner_links = super::federation::owner_links(&tx, owner).await?;
+    if data.entries.iter().any(|entry| {
+        entry.kind == super::federation::IDENTITY_KIND
+            && owner_links.iter().any(|link| link.value == entry.value)
+    }) {
+        return Err(Error::bad(
+            "An external identity in the backup is already linked to the destination owner",
+        ));
+    }
     crate::nas::index::restore(&tx, data.nas).await?;
     session::Entity::delete_many().exec(&tx).await?;
     entry::Entity::delete_many().exec(&tx).await?;
@@ -395,6 +411,9 @@ async fn restore_checked(
             return Err(Error::bad("备份中含重复用户"));
         }
         u.into_active_model().reset_all().insert(&tx).await?;
+    }
+    for link in owner_links {
+        link.into_active_model().reset_all().insert(&tx).await?;
     }
     data.child_time_policies.restore(&tx).await?;
     data.children.restore(&tx).await?;
@@ -424,6 +443,9 @@ async fn restore_checked(
             }
             crate::cloud_drives::ENTRY_KIND => {
                 crate::cloud_drives::valid_backup_entry(&item.key, &item.value)
+            }
+            crate::catalog::personal::KIND => {
+                crate::catalog::personal::valid_backup_entry(&item.key, &item.value)
             }
             "stats" | "favorite" | "record" | "skip" | "episode_skip" | "reminder" => {
                 item.value.is_object()

@@ -60,6 +60,7 @@ fn new_epoch() -> String {
 struct Key {
     source: String,
     configured: Url,
+    personal_revision: Option<Arc<str>>,
     target: Url,
     ua: String,
     ttl: Duration,
@@ -249,6 +250,7 @@ impl Catalog {
         let key = Key {
             source: source.key.clone(),
             configured: configured.clone(),
+            personal_revision: source.personal_revision.clone(),
             target: target.clone(),
             ua: source.ua.clone(),
             ttl,
@@ -262,11 +264,15 @@ impl Catalog {
                 .rev()
                 .find(|e| e.key == key && Instant::now() < e.expires)
             {
-                self.metrics.cache_read(target, false);
+                if key.personal_revision.is_none() {
+                    self.metrics.cache_read(target, false);
+                }
                 return Ok(entry.document.clone());
             }
             if let Some(rx) = cache.pending.get(&key).filter(|r| r.has_changed().is_ok()) {
-                self.metrics.cache_read(target, true);
+                if key.personal_revision.is_none() {
+                    self.metrics.cache_read(target, true);
+                }
                 rx.clone()
             } else {
                 let permit = self
@@ -281,7 +287,7 @@ impl Catalog {
                 let remote_key = catalog
                     .redis
                     .as_ref()
-                    .filter(|_| !ttl.is_zero())
+                    .filter(|_| !ttl.is_zero() && key.personal_revision.is_none())
                     .map(|remote| remote.key(&key, &cache.epochs[kind.group()]));
                 let probe_slot = PROBE_SLOT.try_with(Arc::clone).ok();
                 tokio::spawn(async move {
@@ -340,10 +346,17 @@ impl Catalog {
     }
     async fn download(&self, key: &Key) -> Outcome {
         let _permit = self.slots.acquire().await.map_err(|_| UPSTREAM)?;
-        let mut measured = self.metrics.upstream(&key.target);
+        let mut measured = key
+            .personal_revision
+            .is_none()
+            .then(|| self.metrics.upstream(&key.target));
         let (url, response) = self
             .relay
-            .document(&key.configured, &key.ua, key.target.clone())
+            .document(
+                key.personal_revision.is_none().then_some(&key.configured),
+                &key.ua,
+                key.target.clone(),
+            )
             .await?;
         let mut response = response.error_for_status().map_err(http_failure)?;
         if response
@@ -354,13 +367,17 @@ impl Catalog {
         }
         let mut data = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(http_failure)? {
-            measured.bytes += chunk.len() as u64;
+            if let Some(measured) = &mut measured {
+                measured.bytes += chunk.len() as u64;
+            }
             if data.len() + chunk.len() > RESPONSE_LIMIT {
                 return Err(UPSTREAM);
             }
             data.extend_from_slice(&chunk);
         }
-        measured.ok = true;
+        if let Some(measured) = &mut measured {
+            measured.ok = true;
+        }
         Ok(Document {
             url,
             bytes: data.into(),

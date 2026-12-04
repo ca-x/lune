@@ -3,9 +3,13 @@
 mod admin;
 mod backup;
 mod credentials;
+mod deployment;
+pub(crate) use deployment::Deployment;
+pub(crate) use deployment::pending as setup_pending;
 pub(crate) mod remote_backup;
 pub(crate) use credentials::{lock_live_session, require_live_session};
 mod federation;
+pub(crate) use federation::preserve_owner_sign_in;
 mod home_douban;
 mod home_layout;
 mod library;
@@ -15,6 +19,7 @@ mod live;
 mod login_name;
 pub(crate) mod parental;
 mod permissions;
+pub(crate) use permissions::validate_oidc_defaults;
 mod profile;
 mod stats;
 #[cfg(test)]
@@ -95,6 +100,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(library::routes())
         .merge(licensing::routes())
         .merge(admin::routes())
+        .merge(federation::admin_routes())
         .merge(backup::routes())
         .merge(remote_backup::routes())
         .merge(stats::routes())
@@ -134,7 +140,8 @@ pub(crate) fn validate_owner_credentials(owner: &str, secret: &str) -> anyhow::R
     Ok(())
 }
 
-pub(crate) use credentials::initialize;
+#[cfg(test)]
+pub(crate) use deployment::initialize;
 
 async fn kdf<T: Send + 'static>(
     operation: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
@@ -224,7 +231,7 @@ async fn insert_viewer(
 }
 
 #[cfg(test)]
-async fn create_fixture(
+pub(crate) async fn create_fixture(
     db: &sea_orm::DatabaseConnection,
     name: &str,
     hash: String,
@@ -406,11 +413,13 @@ pub(crate) async fn guard_restore(
     }
     Ok(next.run(request).await)
 }
-async fn current_session(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<User>, Error> {
-    Ok(Json(authenticate(&state, &headers).await?))
+async fn current_session(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    let user = authenticate(&state, &headers).await?;
+    let mut value = json!(user);
+    if user.role == "owner" && deployment::needs_local_credential(&state.db).await? {
+        value["needsLocalPassword"] = true.into();
+    }
+    Ok(Json(value))
 }
 async fn login(
     State(state): State<AppState>,
@@ -454,7 +463,6 @@ async fn login(
             .exec(&tx)
             .await?;
     }
-    federation::bootstrap::close(&tx).await?;
     credentials::mark_local(&tx, &current.username).await?;
     let token = issue(&tx, &current.username).await?;
     stats::note_login(&tx, &current.username, now()).await?;
@@ -490,6 +498,9 @@ async fn register(
     let tx = state.db.begin().await?;
     // Registration settings may have changed while Argon2 ran outside the transaction.
     let cfg = crate::storage::locked_config(&tx).await?;
+    if deployment::pending(&tx).await? {
+        return Err(Error::forbidden());
+    }
     if registration(&cfg, c.invite_code.as_deref())? {
         admin::redeem(
             &tx,
@@ -508,7 +519,7 @@ async fn register(
         }
         return Err(e.into());
     }
-    permissions::new_viewer(&tx, &c.username, None).await?;
+    permissions::new_viewer(&tx, &c.username, None, false).await?;
     let token = issue(&tx, &c.username).await?;
     stats::note_login(&tx, &c.username, now()).await?;
     tx.commit().await?;

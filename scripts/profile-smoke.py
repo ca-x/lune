@@ -250,6 +250,11 @@ def run(app, browsers, upstream):
     app.stop()
     app.env["PASSWORD"] = redeploy
     app.start()
+    assert owner.request.get("/api/session").json()["role"] == "owner"
+    assert mobile.request.get("/api/session").ok
+    app.stop()
+    app.env["LUNE_RESET_PASSWORD"] = "true"
+    app.start()
     assert (
         owner.request.get("/api/session").status == 401
         and mobile.request.get("/api/session").ok
@@ -259,7 +264,7 @@ def run(app, browsers, upstream):
     login(admin, app.owner, redeploy)
     assert not errors, errors
     print(
-        "PASS encrypted restore, actual restart, deployment credential precedence and owner-only revocation",
+        "PASS encrypted restore, preserved owner across restart, and explicit recovery revokes only the owner session",
         flush=True,
     )
 

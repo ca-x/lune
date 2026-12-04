@@ -335,7 +335,7 @@ function UsernameFields({
       ) : (
         <p>
           {user.role === "owner"
-            ? t("站长的登录用户名由部署配置管理。", "The deployment config manages the owner’s sign-in username.")
+            ? t("站长用户名在首次初始化时确定。", "The site owner’s username is set during initial setup.")
             : t("已使用自助改名。如需再次修改，请联系管理员。", "An administrator can change your username again.")}
         </p>
       )}
@@ -354,6 +354,7 @@ function PasswordFields({
   const t = useText(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState<Error | null>(null);
+  const minimum = user.role === "owner" && profile.canSetPassword ? 12 : 6;
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
@@ -395,8 +396,8 @@ function PasswordFields({
       {user.role === "owner" && (
         <p>
           {t(
-            "重启会保留此处设置的密码。更换部署环境的 PASSWORD 后，下次启动将使用部署密码。",
-            "Your password survives restarts. Changing the deployment’s PASSWORD replaces it at the next startup.",
+            "这里设置的密码会在重启后保留。忘记密码时，可通过部署环境启动一次密码恢复。",
+            "This password survives restarts. If you forget it, you can request a one-time reset in the deployment environment.",
           )}
         </p>
       )}
@@ -444,14 +445,14 @@ function PasswordFields({
             name="newPassword"
             autoComplete="new-password"
             required
-            minLength={6}
+            minLength={minimum}
             aria-describedby="secret-hint"
           />
         </label>
         <small id="secret-hint">
           {t(
-            "至少 6 个字符，最多 1024 字节。保存后所有设备都需重新登录。",
-            "At least 6 characters, up to 1024 bytes. Saving signs you out on all devices.",
+            `至少 ${minimum} 个字符，最多 1024 字节。保存后所有设备都需重新登录。`,
+            `At least ${minimum} characters, up to 1024 bytes. Saving signs you out on all devices.`,
           )}
         </small>
         <label>

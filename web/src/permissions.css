@@ -1,0 +1,106 @@
+.permissions:not(.source-permissions) { margin-block-start: 0; }
+
+.permissions .settings-tabs[data-orientation="horizontal"] > .settings-tab-list {
+  flex-wrap: nowrap;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.permissions .settings-tab { flex: none; white-space: nowrap; }
+.permissions .settings-tab span { overflow-wrap: normal; }
+
+.perm-tab-body {
+  display: grid;
+  gap: 1rem;
+  min-inline-size: 0;
+}
+.permissions .perm-tab-body > header p { margin-block-start: 0.35rem; color: var(--muted); }
+.perm-section-heading,
+.perm-choice-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+.perm-choice-heading h3 { font-size: 1rem; line-height: 1.4; }
+.perm-group-actions,
+.perm-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem 0.75rem;
+}
+.perm-group-actions > label { flex: 1 1 14rem; max-inline-size: 22rem; }
+.perm-group-actions button { flex: none; }
+.permissions .perm-filter {
+  position: relative;
+  display: grid;
+  align-items: center;
+  color: var(--muted);
+}
+.perm-filter svg { position: absolute; inset-inline-start: 0.72rem; pointer-events: none; }
+.permissions .perm-filter input { padding-inline-start: 2.2rem; max-inline-size: none; }
+.perm-bulk button { min-block-size: 44px; }
+.perm-bulk button[aria-disabled="true"] { color: var(--muted); opacity: 0.65; cursor: default; }
+.permissions .perm-choices { align-content: start; padding: 0.25rem; overscroll-behavior-y: contain; }
+.permissions .perm-choices .perm-choice { scroll-margin-block: 0.35rem; }
+.permissions .perm-choice > :last-child { min-inline-size: 0; }
+.permissions .perm-choice small { overflow-wrap: anywhere; }
+
+.perm-member {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.35rem;
+}
+.perm-member > form + form { padding-block-start: 1rem; border-block-start: 1px solid var(--line); }
+.perm-media-scope { display: grid; gap: 0.65rem; min-inline-size: 0; }
+.perm-media-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  align-items: start;
+  gap: 1rem;
+}
+.permissions .perm-defaults-tab:not([data-inert]) { display: grid; gap: 1.5rem; }
+.perm-defaults-tab > section + section {
+  display: grid;
+  gap: 0.7rem;
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 1.2rem;
+}
+.perm-scope {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.5rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.perm-scope legend { margin-block-end: 0.4rem; font-weight: 650; }
+.perm-scope > label {
+  display: flex;
+  gap: 0.6rem;
+  align-items: start;
+  min-block-size: 44px;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+.perm-scope label:has(:checked) { border-color: var(--accent); background: var(--soft); }
+.perm-scope label:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.perm-scope label > span { display: grid; gap: 0.15rem; }
+.permissions .perm-scope input[type="radio"] { flex: none; inline-size: 1rem; block-size: 1rem; margin: 0.2rem 0 0; accent-color: var(--accent-fill); }
+
+@media (max-width: 23rem) {
+  .permissions .settings-tab { padding-inline: 0.4rem; }
+  .permissions .settings-tab svg { display: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .perm-bulk button:not([aria-disabled="true"]), .perm-group-actions button:not([disabled]) { transition: scale 120ms var(--ease-out); }
+  .perm-bulk button:active:not([aria-disabled="true"]), .perm-group-actions button:active:not([disabled]) { scale: 0.97; }
+}

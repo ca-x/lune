@@ -9,87 +9,11 @@ use crate::{
 };
 use axum::{Extension, Json, extract::State, http::HeaderMap};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseTransaction,
-    DbBackend, EntityTrait, QueryFilter, QuerySelect, TransactionTrait,
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect,
+    TransactionTrait,
 };
 use serde::Deserialize;
 use serde_json::json;
-
-/// Keep a salted verifier of the last deployment input outside portable snapshots.
-/// An unchanged deployment preserves a self-service rotation. A changed input takes precedence.
-pub(crate) async fn initialize(state: &AppState, secret: &str) -> anyhow::Result<()> {
-    super::validate_owner_credentials(&state.owner, secret)?;
-    let name = &state.owner;
-    let tx = state.db.begin().await?;
-    if tx.get_database_backend() == DbBackend::Postgres {
-        tx.execute_unprepared("SELECT pg_advisory_xact_lock(1279413829, 2)")
-            .await?;
-    }
-    storage::lock_viewer(&tx, name).await?;
-    let mut current = viewer::Entity::find_by_id(name).one(&tx).await?;
-    anyhow::ensure!(
-        current
-            .as_ref()
-            .is_none_or(|row| row.hash != super::parental::CHILD_VIEWER),
-        "USERNAME is already assigned to a managed child account"
-    );
-    let previous = storage::setting_value(&tx, "owner_deployment").await?;
-    if let Some(viewer) = &mut current
-        && viewer.login_name.is_some()
-    {
-        // If a deployment explicitly promotes an existing viewer key, use that key for login.
-        super::login_name::lock_namespace(&tx).await?;
-        let mut account: viewer::ActiveModel = viewer.clone().into();
-        account.login_name = Set(None);
-        account.name_change = Set(viewer::NameChange::Original);
-        *viewer = account.update(&tx).await?;
-    }
-    if current.is_none() && previous.is_none() {
-        super::federation::bootstrap::initialize(&tx).await?;
-    }
-    let previous_hash = previous
-        .as_ref()
-        .filter(|v| v["username"].as_str() == Some(name))
-        .and_then(|v| v["hash"].as_str());
-    if let Some(row) = &current
-        && (previous.is_none() || previous_hash.is_some())
-        && !row.banned
-    {
-        let known = previous_hash.unwrap_or(&row.hash);
-        if verify(secret.into(), known.into()).await? {
-            // Adopt the original deployment on the first boot after upgrading from v1.
-            if previous_hash.is_none() {
-                storage::save_setting(
-                    &tx,
-                    "owner_deployment",
-                    &json!({"username":name,"hash":known}),
-                )
-                .await?;
-            }
-            tx.commit().await?;
-            return Ok(());
-        }
-    }
-    let hash = hash_secret(secret.into()).await?;
-    storage::save_setting(
-        &tx,
-        "owner_deployment",
-        &json!({"username":name,"hash":hash}),
-    )
-    .await?;
-    if let Some(row) = current {
-        let mut row: viewer::ActiveModel = row.into();
-        row.hash = Set(hash);
-        row.banned = Set(false);
-        row.admin = Set(false);
-        row.update(&tx).await?;
-        revoke(&tx, name).await?;
-    } else {
-        super::create(&tx, name, hash).await?;
-    }
-    tx.commit().await?;
-    Ok(())
-}
 
 const FEDERATION: &str = "federation_identity";
 pub(super) const LOCAL: &str = "local_password_set";
@@ -121,9 +45,13 @@ pub(super) async fn can_initialize(
 ) -> Result<bool, Error> {
     // Pre-upgrade identity rows have a random Argon2 hash indistinguishable from a user-set one.
     // Only a verified provider sign-in can claim first setup until a local credential is confirmed.
-    Ok(user.role != "owner"
-        && cookie_token(headers).is_some_and(|t| t.starts_with("f."))
-        && unconfirmed_provider(db, &user.username).await?)
+    if !cookie_token(headers).is_some_and(|t| t.starts_with("f.")) {
+        return Ok(false);
+    }
+    if user.role == "owner" {
+        return Ok(super::deployment::needs_local_credential(db).await?);
+    }
+    Ok(unconfirmed_provider(db, &user.username).await?)
 }
 
 #[derive(Deserialize)]
@@ -147,6 +75,9 @@ pub(super) async fn change(
         .await?
         .ok_or_else(Error::unauthorized)?;
     let setup = can_initialize(&s.db, &user, &headers).await?;
+    if setup && user.role == "owner" {
+        super::deployment::validate_recovery_secret(&change.new_password)?;
+    }
     if !setup {
         let old = change
             .current_password
@@ -177,6 +108,9 @@ pub(super) async fn change(
         return Err(Error::unauthorized());
     }
     mark_local(&tx, name).await?;
+    if setup && user.role == "owner" {
+        super::deployment::set_owner(&tx, name).await?;
+    }
     revoke(&tx, name).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true,"success":true})))

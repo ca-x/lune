@@ -259,9 +259,49 @@ async fn http_register_login_group_scope_and_owner_rotation() {
     }
     let cfg = state.config().await.expect("read config");
     assert_eq!(cfg["UserConfig"]["Users"][0]["tags"], json!(["儿童"]));
-    initialize(&state, "rotated-secret")
+    let resolved = Deployment {
+        username: Some("visitor".into()),
+        secret: Some("ignored-secret".into()),
+        reset: false,
+    }
+    .resolve(&state)
+    .await
+    .expect("restart");
+    assert_eq!(resolved, "owner");
+    let existing = app
+        .clone()
+        .oneshot(req(Method::GET, "/api/session", Value::Null, owner_cookie))
         .await
-        .expect("rotation");
+        .unwrap();
+    assert_eq!(existing.status(), StatusCode::OK);
+    let recover = |name: &str| Deployment {
+        username: Some(name.into()),
+        secret: Some("rotated-secret".into()),
+        reset: true,
+    };
+    assert!(recover("missing").resolve(&state).await.is_err());
+    assert_eq!(recover("visitor").resolve(&state).await.unwrap(), "owner");
+    let model = viewer::Entity::find_by_id("visitor")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!model.admin && !model.banned);
+    assert!(verify("rotated-secret".into(), model.hash).await.unwrap());
+    let next = issue(&state.db, "visitor").await.unwrap();
+    assert_eq!(recover("visitor").resolve(&state).await.unwrap(), "owner");
+    let retained = app
+        .clone()
+        .oneshot(req(
+            Method::GET,
+            "/api/session",
+            Value::Null,
+            &format!("user_auth={next}"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(retained.status(), StatusCode::OK);
+    assert_eq!(recover("owner").resolve(&state).await.unwrap(), "owner");
     let r = app
         .clone()
         .oneshot(req(Method::GET, "/api/session", Value::Null, owner_cookie))

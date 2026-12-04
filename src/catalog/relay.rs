@@ -41,6 +41,7 @@ static URI: LazyLock<Regex> =
 pub(super) enum Feed {
     Vod,
     Live,
+    Poster,
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Grant {
@@ -48,6 +49,8 @@ struct Grant {
     mirror: Option<mirrors::Scope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     child: Option<ChildGrant>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    personal: bool,
     u: String,
     s: String,
     v: String,
@@ -71,6 +74,9 @@ pub(super) fn fingerprint(source: &Source) -> String {
     for field in [&source.address, &source.detail, &source.ua] {
         digest.update((field.len() as u64).to_be_bytes());
         digest.update(field.as_bytes());
+    }
+    if let Some(revision) = &source.personal_revision {
+        digest.update(revision.as_bytes());
     }
     URL_SAFE_NO_PAD.encode(&digest.finalize()[..12])
 }
@@ -120,6 +126,29 @@ fn internet(ip: IpAddr) -> bool {
         }
     }
 }
+
+fn public_host(target: &Url) -> bool {
+    match target.host() {
+        Some(url::Host::Ipv4(ip)) => internet(ip.into()),
+        Some(url::Host::Ipv6(ip)) => internet(ip.into()),
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name.contains('.')
+                && ![".localhost", ".local", ".lan", ".internal", ".home.arpa"]
+                    .into_iter()
+                    .any(|suffix| name.ends_with(suffix))
+                && name != "home.arpa"
+        }
+        None => false,
+    }
+}
+
+pub(super) fn public_http(target: &Url) -> bool {
+    matches!(target.scheme(), "http" | "https")
+        && target.username().is_empty()
+        && target.password().is_none()
+        && public_host(target)
+}
 // Only an operator-configured origin may delegate destination DNS to an egress proxy.
 // Each redirect is classified again before any connection or request headers are sent.
 struct OriginClients {
@@ -150,23 +179,9 @@ impl OriginClients {
                 .build()?,
         })
     }
-    fn for_hop(&self, configured: &Url, target: &Url) -> Result<&Client> {
-        let host = target.host().ok_or(DENIED)?;
-        let local = match host {
-            url::Host::Ipv4(ip) => !internet(ip.into()),
-            url::Host::Ipv6(ip) => !internet(ip.into()),
-            url::Host::Domain(name) => {
-                let name = name.trim_end_matches('.');
-                !name.contains('.')
-                    || name.ends_with(".localhost")
-                    || name.ends_with(".local")
-                    || name.ends_with(".lan")
-                    || name.ends_with(".internal")
-                    || name == "home.arpa"
-                    || name.ends_with(".home.arpa")
-            }
-        };
-        if configured.origin() == target.origin() {
+    fn for_hop(&self, configured: Option<&Url>, target: &Url) -> Result<&Client> {
+        let local = !public_host(target);
+        if configured.is_some_and(|origin| origin.origin() == target.origin()) {
             return Ok(if local { &self.local } else { &self.configured });
         }
         if local {
@@ -182,7 +197,7 @@ struct Clients {
 pub(super) struct Relay {
     pub(super) segment_slots: Arc<tokio::sync::Semaphore>,
     key: [u8; 32],
-    child_key: [u8; 32],
+    sealed_key: [u8; 32],
     clients: std::sync::OnceLock<reqwest::Result<Clients>>,
 }
 impl Default for Relay {
@@ -190,7 +205,7 @@ impl Default for Relay {
         Self {
             segment_slots: Arc::new(tokio::sync::Semaphore::new(mirrors::SLOTS)),
             key: rand::random(),
-            child_key: rand::random(),
+            sealed_key: rand::random(),
             clients: Default::default(),
         }
     }
@@ -212,13 +227,14 @@ impl Relay {
         if grant.a.len() > MAX_GRANT_URL
             || !target.username().is_empty()
             || target.password().is_some()
+            || (grant.personal && !public_http(&target))
         {
             return Err(DENIED);
         }
         let payload = serde_json::to_vec(grant).map_err(|_| UPSTREAM)?;
-        let token = if grant.child.is_some() {
+        let token = if grant.child.is_some() || grant.personal {
             let nonce: [u8; 24] = rand::random();
-            let cipher = XChaCha20Poly1305::new((&self.child_key).into());
+            let cipher = XChaCha20Poly1305::new((&self.sealed_key).into());
             let data = cipher
                 .encrypt(XNonce::from_slice(&nonce), payload.as_slice())
                 .map_err(|_| UPSTREAM)?;
@@ -250,7 +266,7 @@ impl Relay {
         if let Some(encoded) = token.strip_prefix("c.") {
             let data = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| DENIED)?;
             let (nonce, payload) = data.split_at_checked(24).ok_or(DENIED)?;
-            let cipher = XChaCha20Poly1305::new((&self.child_key).into());
+            let cipher = XChaCha20Poly1305::new((&self.sealed_key).into());
             return cipher
                 .decrypt(XNonce::from_slice(nonce), payload)
                 .map_err(|_| DENIED);
@@ -267,6 +283,7 @@ impl Relay {
         Grant {
             mirror: None,
             child: None,
+            personal: source.personal_revision.is_some(),
             u: cfg.username.clone(),
             s: source.key.clone(),
             v: fingerprint(source),
@@ -309,6 +326,30 @@ impl Relay {
             }
             return video;
         }
+        if site.personal_revision.is_some() {
+            self.personal_poster(cfg, site, &mut video);
+            let playable: Vec<_> = video["episodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter_map(|(index, address)| {
+                    let signed = self
+                        .sign(&self.grant(cfg, site, Feed::Vod, address.as_str()?))
+                        .ok()?;
+                    let title = video["episodes_titles"][index]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| (index + 1).to_string());
+                    Some((signed, title))
+                })
+                .collect();
+            let (urls, titles): (Vec<_>, Vec<_>) = playable.into_iter().unzip();
+            video["playback_urls"] = json!(urls);
+            video["episodes"] = json!(urls);
+            video["episodes_titles"] = json!(titles);
+            return video;
+        }
         if let Some(policy) = &site.mirrors {
             let urls: Vec<_> = video["episodes"]
                 .as_array()
@@ -341,9 +382,23 @@ impl Relay {
     pub(super) fn live(&self, cfg: &Sources, site: &Source, address: &str) -> String {
         self.mint(cfg, site, Feed::Live, address)
     }
+
+    pub(super) fn personal_poster(&self, cfg: &Sources, site: &Source, row: &mut Value) {
+        if site.personal_revision.is_some() {
+            row["poster"] = self
+                .mint(
+                    cfg,
+                    site,
+                    Feed::Poster,
+                    row["poster"].as_str().unwrap_or_default(),
+                )
+                .into();
+        }
+    }
+
     pub(super) async fn document(
         &self,
-        configured: &Url,
+        configured: Option<&Url>,
         ua: &str,
         target: Url,
     ) -> Result<(Url, reqwest::Response)> {
@@ -351,7 +406,7 @@ impl Relay {
     }
     pub(super) async fn response(
         &self,
-        configured: &Url,
+        configured: Option<&Url>,
         ua: &str,
         mut target: Url,
         media_headers: Option<&HeaderMap>,
@@ -411,7 +466,7 @@ impl Relay {
         let mut request = self
             .clients()?
             .media
-            .for_hop(configured, target)?
+            .for_hop(Some(configured), target)?
             .get(target.clone())
             .header(header::ACCEPT_ENCODING, "identity");
         if let Some(range) = range {
@@ -543,13 +598,17 @@ pub(super) async fn serve(
         _ => return Err(DENIED),
     }
     let source = match grant.f {
-        Feed::Vod => cfg.site(&grant.s)?,
+        Feed::Vod | Feed::Poster => cfg.site(&grant.s)?,
         Feed::Live => cfg.live(&grant.s)?,
     };
-    if grant.v != fingerprint(source) {
+    if grant.v != fingerprint(source) || grant.personal != source.personal_revision.is_some() {
         return Err(EXPIRED);
     }
+    if matches!(grant.f, Feed::Poster) {
+        return poster(relay, url(&grant.a)?).await;
+    }
     let configured = url(&source.address)?;
+    let allowed_origin = source.personal_revision.is_none().then_some(&configured);
     if method == axum::http::Method::GET
         && !headers.contains_key(header::RANGE)
         && !headers.contains_key(header::IF_RANGE)
@@ -567,7 +626,7 @@ pub(super) async fn serve(
         .await;
     }
     let (mut target, mut origin) = relay
-        .response(&configured, &source.ua, url(&grant.a)?, Some(&headers))
+        .response(allowed_origin, &source.ua, url(&grant.a)?, Some(&headers))
         .await?;
     let mut content_type = media_type(&origin);
     if headers.contains_key(header::RANGE)
@@ -581,7 +640,7 @@ pub(super) async fn serve(
         // Reclassify every redirect on the retry and never parse a fragment of a playlist.
         drop(origin);
         (target, origin) = relay
-            .response(&configured, &source.ua, target, Some(&HeaderMap::new()))
+            .response(allowed_origin, &source.ua, target, Some(&HeaderMap::new()))
             .await?;
         content_type = media_type(&origin);
     }
@@ -683,6 +742,39 @@ pub(super) async fn serve(
         HeaderValue::from_static("nosniff"),
     );
     Ok(response)
+}
+
+async fn poster(relay: &Relay, target: Url) -> Result<Response> {
+    const MAX_POSTER: usize = 2 * 1024 * 1024;
+    let (_, mut origin) = relay.document(None, "", target).await?;
+    let kind = media_type(&origin);
+    if !origin.status().is_success()
+        || !matches!(
+            kind.as_str(),
+            "image/jpeg" | "image/png" | "image/avif" | "image/webp" | "image/gif"
+        )
+        || origin
+            .content_length()
+            .is_some_and(|len| len > MAX_POSTER as u64)
+    {
+        return Err(UPSTREAM);
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = origin.chunk().await.map_err(http_failure)? {
+        if data.len() + chunk.len() > MAX_POSTER {
+            return Err(UPSTREAM);
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Response::builder()
+        .header(header::CONTENT_TYPE, kind)
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; sandbox",
+        )
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::from(data))
+        .map_err(|_| UPSTREAM)
 }
 
 async fn check_quota(state: &AppState, user: &str, headers: &HeaderMap) -> Result<()> {
@@ -817,6 +909,7 @@ mod tests {
         let grant = Grant {
             mirror: None,
             child: None,
+            personal: false,
             u: "viewer".into(),
             s: "a".into(),
             v: fingerprint(source),

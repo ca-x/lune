@@ -68,7 +68,8 @@ async fn from_site(
             && seen.insert(row["id"].as_str().unwrap_or_default().to_owned())
     });
     for row in &mut rows {
-        cfg.redact_result(row);
+        cfg.redact_result(site, row);
+        state.catalog.relay.personal_poster(cfg, site, row);
     }
     Ok(rows)
 }

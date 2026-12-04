@@ -25,6 +25,7 @@ import {
 } from "react-router-dom";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   ArrowRight,
   Bookmark,
   Compass,
@@ -72,6 +73,7 @@ const KidsEntryNotice = lazy(() => import("./KidsLogin").then((module) => ({ def
 const PlaybackSources = lazy(() => import("./PlaybackSources"));
 const Profile = lazy(() => import("./Profile"));
 const FederatedLogin = lazy(() => import("./FederatedLogin"));
+const OwnerSetup = lazy(() => import("./FederatedLogin").then((module) => ({ default: module.OwnerSetup })));
 const Player = lazy(() => import("./Player"));
 const Live = lazy(() => import("./Live"));
 const Admin = lazy(() => import("./Admin"));
@@ -146,6 +148,7 @@ function Auth({ site, kidsEnabled }: { site: Site; kidsEnabled: boolean }) {
       <main className="auth-layout">
         <DailyArtwork bing={bing} />
         <div className="auth-form">
+          {site.SetupPending ? <ScreenBoundary><Suspense fallback={<Waiting />}><OwnerSetup /></Suspense></ScreenBoundary> : <>
           <h1>
             {signup
               ? t("创建账号", "Create account")
@@ -231,6 +234,7 @@ function Auth({ site, kidsEnabled }: { site: Site; kidsEnabled: boolean }) {
                 : t("创建账号", "Create an account")}
             </Link>
           )}
+          </>}
         </div>
       </main>
     </div>
@@ -350,6 +354,14 @@ function Shell({
         key={loc.pathname}
         ref={progress.main}
       >
+        {user.needsLocalPassword && <aside className="owner-recovery-notice" aria-label={t("站长密码提醒", "Owner password reminder")}>
+          <AlertTriangle size={19} aria-hidden />
+          <div>
+            <strong>{t("尚未设置站长的本地密码", "The site owner has no local password")}</strong>
+            <p>{t("设置本地密码，可在外部登录服务不可用时恢复访问。", "Set a local password to keep access if your sign-in provider is unavailable.")}</p>
+          </div>
+          <Link className="text-action" to="/play-stats?section=account&account=password">{t("设置本地密码", "Set local password")}</Link>
+        </aside>}
         <TabProgressContext.Provider value={progress.visit}>{children}</TabProgressContext.Provider>
       </main>
       <nav
@@ -506,6 +518,8 @@ function App() {
       account={viewer.role === "owner" ? "owner" : "adult"} retry={() => void kids.refetch()} adultUrl={adultUrl} />;
   }
   if (!session.data) {
+    if (site.isPending) return <Startup />;
+    if (site.data?.SetupPending) return <Auth site={site.data} kidsEnabled={false} />;
     const params = new URLSearchParams(loc.search);
     const needsAdult = loc.pathname === "/register" || (loc.pathname === "/login" && (
       params.get("mode") === "adult" || params.has("federation") || loc.hash.startsWith("#telegram=") ||

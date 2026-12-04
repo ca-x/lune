@@ -1,0 +1,30 @@
+.login-providers {
+  display: grid;
+  gap: 1rem;
+  min-inline-size: 0;
+}
+.login-providers > header,
+.login-providers li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+}
+.login-providers :is(h2, h3, p), .login-providers ul { margin: 0; }
+.login-providers :is(p, small), .login-provider-dialog small { color: var(--muted); }
+.login-providers ul { list-style: none; padding: 0; }
+.login-providers li { padding-block: 0.9rem; border-block-start: 1px solid var(--line); }
+.login-providers li > div:first-child { min-inline-size: 0; overflow-wrap: anywhere; }
+.login-providers h3 { font-size: 1rem; }
+.provider-actions, .provider-managed { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.provider-managed { color: var(--muted); font-size: 0.9rem; }
+.login-provider-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: 0.75rem; }
+.login-provider-callback { display: flex; align-items: stretch; gap: 0.5rem; }
+.login-provider-callback input { flex: 1; min-inline-size: 0; }
+.login-provider-callback button { flex: none; }
+.login-provider-switches { display: grid; border-block-start: 1px solid var(--line); padding-block-start: 0.35rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .login-providers button:active { scale: 0.97; }
+  .login-providers button { transition: scale 120ms var(--ease-out); }
+}

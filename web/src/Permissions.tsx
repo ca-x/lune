@@ -1,7 +1,8 @@
 import IdentityDialog from "./IdentityDialog";
 import { useId, useRef, useState } from "react";
-import { Checkbox, CheckboxGroup, Label } from "react-aria-components";
-import { Check } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Checkbox, CheckboxGroup, TabPanel } from "react-aria-components";
+import { Check, ListFilter, Plus, UserRound, UserRoundPlus, UsersRound } from "lucide-react";
 import {
   ApiError,
   api,
@@ -16,6 +17,8 @@ import { useText } from "./preferences";
 import { refreshPluginCatalog } from "./plugins";
 import { ListSkeleton } from "./ListSkeleton";
 import { Button, Problem, TextInput, Waiting } from "./ui";
+import SettingsTabs from "./SettingsTabs";
+import "./permissions.css";
 
 const USERS = "/api/admin/user";
 const CONFIG = "/api/admin/config_file";
@@ -35,8 +38,16 @@ type Member = Rules & {
   banned: boolean;
   tags?: string[];
   sourceRulesRevision: string;
+  oidcSourceDefaults?: Rules;
 };
-type Directory = { users: Member[]; tags: Group[] };
+type OidcDefaults = Rules & { sourceScope: "all" | "selected"; tags: string[] };
+type Directory = {
+  users: Member[];
+  tags: Group[];
+  groupLimit: number | null;
+  oidcDefaults?: OidcDefaults;
+  oidcDefaultsRevision?: string;
+};
 type Option = {
   key: string;
   name: string;
@@ -48,7 +59,6 @@ type Sources = { cms: Option[]; emby: Option[] };
 type SourceKeys = { cms: string[]; emby: string[] };
 type Config = {
   UserConfig?: Record<string, unknown>;
-  SiteConfig?: { DefaultUserTags?: string[] };
 };
 type T = ReturnType<typeof useText>;
 type Save = (
@@ -69,17 +79,22 @@ function canEditRules(me: Session, user: Member) {
     (me.role === "owner" && user.role === "owner" && me.username === user.username)
   );
 }
+function groupOptions(groups: Group[], t: T): Option[] {
+  return groups.map((group) => {
+    const count = (group.enabledApis?.length ?? 0) + (group.enabledEmbySources?.length ?? 0);
+    const sources = count
+      ? t(`${count} 个来源`, `${count} ${count === 1 ? "source" : "sources"}`)
+      : t("无来源限制", "No source restriction");
+    const adult = group.showAdultContent == null
+      ? t("18+ 随站点设置", "18+ follows site settings")
+      : group.showAdultContent ? t("允许 18+", "Allows 18+") : t("隐藏 18+", "Hides 18+");
+    return { key: group.name, name: group.name, detail: `${sources} · ${adult}` };
+  });
+}
 function same(a?: string[], b?: string[]) {
   return (
     JSON.stringify([...(a ?? [])].sort()) ===
     JSON.stringify([...(b ?? [])].sort())
-  );
-}
-function sameRules(a: Rules, b: Rules) {
-  return (
-    a.showAdultContent === b.showAdultContent &&
-    same(a.enabledApis, b.enabledApis) &&
-    same(a.enabledEmbySources, b.enabledEmbySources)
   );
 }
 function sourceKeys(rules?: Rules): SourceKeys {
@@ -97,10 +112,9 @@ async function currentMember(
   me: Session,
   name: string,
   t: T,
-  allowed = manageable,
 ) {
   const { users } = await api<Directory>(USERS);
-  const user = users.find((u) => u.username === name && allowed(me, u));
+  const user = users.find((u) => u.username === name && manageable(me, u));
   if (!user) throw changed(t);
   return user;
 }
@@ -144,15 +158,20 @@ function Choices({
   saved,
   onChange,
   hint,
+  describedBy,
+  bulk = false,
 }: {
   label: string;
   options: Option[];
   selected: string[];
   saved?: string[];
   onChange: (keys: string[]) => void;
-  hint: string;
+  hint?: string;
+  describedBy?: string;
+  bulk?: boolean;
 }) {
   const t = useText(),
+    heading = useId(),
     description = useId(),
     [filter, setFilter] = useState("");
   // Keep legacy or currently unavailable keys editable. A filtered list is never the save payload.
@@ -172,34 +191,57 @@ function Choices({
   const visible = rows.filter((o) =>
     `${o.name} ${o.key}`.toLocaleLowerCase().includes(term),
   );
+  const selectedKeys = new Set(selected);
+  const visibleKeys = new Set(visible.map(({ key }) => key));
+  const selectedShown = visible.filter(({ key }) => selectedKeys.has(key)).length;
   return (
     <div className="perm-field">
+      <div className="perm-choice-heading">
+        <h3 id={heading}>{label}</h3>
+        {bulk && <small aria-live="polite">{t(`已选 ${selected.length} 项`, `${selected.length} selected`)}</small>}
+      </div>
+      {hint && <small id={description}>{hint}</small>}
       {searchable && (
-        <label>
-          {t("筛选", "Filter")} · {label}
+        <label className="perm-filter">
+          <ListFilter size={17} aria-hidden />
+          <span className="sr-only">{t(`筛选${label}`, `Filter ${label}`)}</span>
           <TextInput
             type="search"
+            placeholder={t("搜索名称或标识", "Search names or keys")}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
           />
         </label>
       )}
+      {bulk && rows.length > 0 && <div className="perm-bulk">
+        <Button type="button" className="secondary" aria-disabled={selectedShown === visible.length}
+          onPress={() => { if (selectedShown < visible.length) onChange([...new Set([...selected, ...visibleKeys])]); }}>
+          {term ? t("全选筛选结果", "Select shown") : t("全选", "Select all")}
+        </Button>
+        <Button type="button" className="secondary" aria-disabled={selectedShown === 0}
+          onPress={() => { if (selectedShown > 0) onChange(selected.filter((key) => !visibleKeys.has(key))); }}>
+          {term ? t("清除筛选结果", "Clear shown") : t("清除选择", "Clear selection")}
+        </Button>
+      </div>}
+      {visible.length > 0 && (
       <CheckboxGroup
         className="perm-choices"
-        aria-describedby={description}
+        aria-labelledby={heading}
+        aria-describedby={hint ? description : describedBy}
         value={selected}
         onChange={onChange}
       >
-        <Label>{label}</Label>
         {visible.map(({ key, name, disabled, adult, detail }) => (
           <Choice
             key={key}
             value={key}
-            detail={adult ? t("成人内容 · 18+", "Adult content · 18+") : detail}
-            label={`${name === key ? key : `${name} · ${key}`}${disabled ? t("（已停用）", " (disabled)") : ""}`}
+            detail={[name === key ? undefined : key, adult ? t("成人内容 · 18+", "Adult content · 18+") : detail].filter(Boolean).join(" · ")}
+            label={`${name}${disabled ? t("（已停用）", " (disabled)") : ""}`}
           />
         ))}
       </CheckboxGroup>
+      )}
       {!visible.length && (
         <small>
           {term
@@ -207,9 +249,37 @@ function Choices({
             : t("暂无可选项", "No options available")}
         </small>
       )}
-      <small id={description}>{hint}</small>
     </div>
   );
+}
+
+function MediaChoices({ sources, keys, saved, setKeys, hint, showEmpty }: {
+  sources: Sources;
+  keys: SourceKeys;
+  saved: SourceKeys;
+  setKeys: (value: SourceKeys) => void;
+  hint: string;
+  showEmpty?: boolean;
+}) {
+  const t = useText();
+  const description = useId();
+  const kinds = (["cms", "emby"] as const).filter((kind) => showEmpty || sources[kind].length || saved[kind].length);
+  if (!kinds.length) return null;
+  return <div className="perm-media-scope">
+    <small id={description}>{hint}</small>
+    <div className="perm-media-choices">
+      {kinds.map((kind) => <Choices
+      key={kind}
+      label={kind === "cms" ? t("CMS 播放源", "CMS playback sources") : t("Emby 服务器", "Emby servers")}
+      options={sources[kind]}
+      selected={keys[kind]}
+      saved={saved[kind]}
+      onChange={(value) => setKeys({ ...keys, [kind]: value })}
+      describedBy={description}
+      bulk
+      />)}
+    </div>
+  </div>;
 }
 
 type Adult = "inherit" | "allow" | "hide";
@@ -258,19 +328,7 @@ function RuleFields({
           <option value="allow">{t("允许", "Allow")}</option>
         </select>
       </label>
-      {(["cms", "emby"] as const).map((kind) =>
-        (sources[kind].length > 0 || saved[kind].length > 0) && (
-          <Choices
-            key={kind}
-            label={kind === "cms" ? t("CMS 播放源", "CMS playback sources") : t("Emby 服务器", "Emby servers")}
-            options={sources[kind]}
-            selected={keys[kind]}
-            saved={saved[kind]}
-            onChange={(value) => setKeys({ ...keys, [kind]: value })}
-            hint={hint}
-          />
-        ),
-      )}
+      <MediaChoices sources={sources} keys={keys} saved={saved} setKeys={setKeys} hint={hint} />
     </>
   );
 }
@@ -312,6 +370,9 @@ function MemberRules({
         );
       }}
     >
+      {user.oidcSourceDefaults && (
+        <small>{t("该账号的 OIDC 初始来源在个人和组规则均未指定时生效。", "The initial OIDC selection applies where neither member nor group rules specify sources.")}</small>
+      )}
       <RuleFields
         sources={sources}
         keys={keys}
@@ -347,48 +408,21 @@ function Memberships({
         e.preventDefault();
         if (!dirty) return;
         void save(
-          async () => {
-            const latest = await api<Directory>(USERS);
-            const target = latest.users.find(
-              (u) => u.username === user.username && canEditRules(me, u),
-            );
-            if (
-              !target ||
-              target.role !== user.role ||
-              !same(target.tags, user.tags) ||
-              tags.some((name) => {
-                if (user.tags?.includes(name)) return false;
-                const original = groups.find((g) => g.name === name);
-                const current = latest.tags.find((g) => g.name === name);
-                return !original || !current || !sameRules(original, current);
-              })
-            )
-              throw changed(t);
-            return post(USERS, {
+          () => post(USERS, {
               action: "updateUserGroups",
+              expectedUser: me.username,
               targetUsername: user.username,
+              expectedRulesRevision: user.sourceRulesRevision,
+              expectedGroups: groups.filter((group) => tags.includes(group.name) && !user.tags?.includes(group.name)),
               userGroups: tags,
-            });
-          },
+          }),
           t("已保存所属用户组", "Memberships saved"),
         );
       }}
     >
       <Choices
         label={t("所属用户组", "Group membership")}
-        options={groups.map((g) => {
-          const count = (g.enabledApis?.length ?? 0) + (g.enabledEmbySources?.length ?? 0);
-          const sources = count
-            ? t(`${count} 个来源`, `${count} source${count === 1 ? "" : "s"}`)
-            : t("无来源限制", "No source restriction");
-          const adult =
-            g.showAdultContent == null
-              ? t("成人内容随站点设置", "Site adult setting")
-              : g.showAdultContent
-                ? t("允许成人内容", "Adult content allowed")
-                : t("隐藏成人内容", "Adult content hidden");
-          return { key: g.name, name: g.name, detail: `${sources} · ${adult}` };
-        })}
+        options={groupOptions(groups, t)}
         selected={tags}
         saved={user.tags}
         onChange={setTags}
@@ -571,6 +605,7 @@ function GroupEditor({
   sources,
   save,
   busy,
+  atLimit,
   onSelect,
 }: {
   group?: Group;
@@ -578,73 +613,38 @@ function GroupEditor({
   sources: Sources;
   save: Save;
   busy: boolean;
+  atLimit: boolean;
   onSelect: (id: string) => void;
 }) {
   const t = useText(),
+    nameError = useId(),
     [name, setName] = useState(group?.name ?? ""),
     [keys, setKeys] = useState(() => sourceKeys(group));
-  const [adult, setAdult] = useState<Adult>(group ? adultValue(group) : "hide"),
+  const [adult, setAdult] = useState<Adult>(group ? adultValue(group) : "inherit"),
     [deleting, setDeleting] = useState(false),
     [error, setError] = useState("");
   const id = group?.name ?? name.trim();
-  const extended =
-    group &&
-    Object.keys(group).some(
-      (k) => !["name", "enabledApis", "enabledEmbySources", "showAdultContent"].includes(k),
-    );
   const duplicate = !group && directory.tags.some((g) => g.name === id);
   const tooLong = new TextEncoder().encode(id).length > 256;
   const members = groupMembers(directory.users, id);
   const dirty = !group || !same(keys.cms, group.enabledApis) ||
     !same(keys.emby, group.enabledEmbySources) || adult !== adultValue(group);
+  const canSave = !!id && !duplicate && !tooLong && dirty && (!!group || !atLimit);
   async function submit(remove: boolean) {
-    if (
-      !id ||
-      duplicate ||
-      tooLong ||
-      (!remove && (!dirty || extended))
-    )
-      return;
+    if (remove ? !group : !canSave) return;
     const ok = await save(
-      async () => {
-        const fresh = await api<Directory>(USERS);
-        const matches = fresh.tags.filter((g) => g.name === id);
-        if (
-          group
-            ? matches.length !== 1 ||
-              JSON.stringify(matches[0]) !== JSON.stringify(group)
-            : matches.length > 0
-        )
-          throw changed(t);
-        if (remove) {
-          if (!group || !same(members, groupMembers(fresh.users, id)))
-            throw changed(t);
-          const cfg = await api<Config>(CONFIG, { cache: "no-store" });
-          const defaults = cfg.SiteConfig?.DefaultUserTags;
-          if (
-            defaults != null &&
-            (!Array.isArray(defaults) || defaults.includes(id))
-          ) {
-            throw Error(
-              t(
-                "请先在站点配置中检查默认用户组并移除此组。",
-                "Review the default groups in site configuration and remove this group there first.",
-              ),
-            );
-          }
-        }
-        return post(USERS, {
+      () => post(USERS, {
           action: "userGroup",
           groupAction: remove ? "delete" : group ? "edit" : "add",
           groupName: id,
-          expectedGroup: group,
+          expectedGroup: group ?? null,
+          ...(remove && { expectedMembers: members }),
           ...(!remove && {
             enabledApis: keys.cms,
             ...(same(keys.emby, group?.enabledEmbySources) ? {} : { enabledEmbySources: keys.emby }),
             showAdultContent: adult === "inherit" ? null : adult === "allow",
           }),
-        });
-      },
+      }),
       remove
         ? t("已删除用户组", "Group deleted")
         : t("已保存用户组", "Group saved"),
@@ -654,14 +654,6 @@ function GroupEditor({
   }
   return (
     <div className="perm-form">
-      {extended ? (
-        <p>
-          {t(
-            "此组含有附加字段，请在站点配置中编辑，以保留这些字段。",
-            "Edit this group in site configuration to preserve its additional fields.",
-          )}
-        </p>
-      ) : (
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -673,23 +665,18 @@ function GroupEditor({
               {t("组名", "Group name")}
               <TextInput
                 required
+                autoFocus
+                aria-invalid={duplicate || tooLong || undefined}
+                aria-describedby={duplicate || tooLong ? nameError : undefined}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
           )}
-          {duplicate && (
-            <small role="alert">
-              {t("组名已存在。", "This group name already exists.")}
-            </small>
-          )}
-          {tooLong && (
-            <small role="alert">
-              {t(
-                "组名不能超过 256 字节。",
-                "Group names may contain up to 256 bytes.",
-              )}
-            </small>
+          {(duplicate || tooLong) && (
+            <small role="alert" id={nameError}>{duplicate
+              ? t("组名已存在。", "This group name already exists.")
+              : t("组名不能超过 256 字节。", "Group names may contain up to 256 bytes.")}</small>
           )}
           <RuleFields
             sources={sources}
@@ -701,18 +688,15 @@ function GroupEditor({
             group
           />
           <Button
-            className="secondary"
+            className="primary"
             type="submit"
-            disabled={
-              !id || duplicate || tooLong || !dirty
-            }
+            disabled={!canSave}
           >
             {group
               ? t("保存用户组", "Save group")
               : t("创建用户组", "Create group")}
           </Button>
         </form>
-      )}
       {group && (
         <Button
           className="text-action perm-delete"
@@ -736,6 +720,10 @@ function GroupEditor({
               `This group has ${members.length} ${members.length === 1 ? "member" : "members"}. Deleting it can change their source and adult content access.`,
             )}
           </p>
+          {directory.oidcDefaults?.tags.includes(id) && <p>{t(
+            "新 OIDC 用户也将不再自动加入此组。",
+            "New OIDC users will no longer join this group automatically.",
+          )}</p>}
           {error && <Problem>{error}</Problem>}
           <footer>
             <Button
@@ -772,36 +760,110 @@ function Groups({
 }) {
   const t = useText(),
     [selected, setSelected] = useState("");
+  const groupSelector = useRef<HTMLSelectElement>(null);
+  const addGroup = useRef<HTMLButtonElement>(null);
   const group = directory.tags.find((g) => `group:${g.name}` === selected);
+  const limit = directory.groupLimit;
+  const count = directory.tags.length;
+  const atLimit = limit != null && count >= limit;
   return (
-    <section>
-      <h2>{t("用户组规则", "Group rules")}</h2>
-      <label>
-        {t("选择用户组", "Select group")}
-        <select
-          value={selected === "new" || group ? selected : ""}
-          onChange={(e) => setSelected(e.target.value)}
-        >
-          <option value="">{t("请选择", "Select…")}</option>
-          <option value="new">{t("新建用户组", "New group")}</option>
-          {directory.tags.map((g) => (
-            <option key={g.name} value={`group:${g.name}`}>
-              {g.name}
-            </option>
-          ))}
-        </select>
-      </label>
+    <section className="perm-tab-body">
+      <header className="perm-section-heading">
+        <h2>{t("用户组规则", "Group rules")}</h2>
+        <small>{limit == null ? t(`${count} 个用户组`, `${count} ${count === 1 ? "group" : "groups"}`)
+          : t(`已用 ${count} / ${limit} 个名额`, `${count} of ${limit} groups used`)}</small>
+      </header>
+      <div className="perm-group-actions">
+        {!!count && <label>
+          {t("选择用户组", "Select group")}
+          <select ref={groupSelector} value={group ? selected : ""} onChange={(e) => setSelected(e.target.value)}>
+            <option value="">{t("选择要编辑的组", "Choose a group to edit")}</option>
+            {directory.tags.map((g) => <option key={g.name} value={`group:${g.name}`}>{g.name}</option>)}
+          </select>
+        </label>}
+        {selected === "new" ? (
+          <Button type="button" className="secondary" onPress={() => setSelected("")}>{t("取消新建", "Cancel creation")}</Button>
+        ) : (
+          <Button ref={addGroup} type="button" className={count ? "secondary" : "primary"} disabled={atLimit} onPress={() => setSelected("new")}>
+            <Plus size={16} aria-hidden />{t("新建用户组", "New group")}
+          </Button>
+        )}
+      </div>
+      {atLimit && <small>{t(
+        "已达到当前授权的用户组上限。可以继续编辑或删除现有组。",
+        "Your current license has reached its group limit. Existing groups can still be edited or deleted.",
+      )}</small>}
       {(selected === "new" || group) && (
         <GroupEditor
           key={JSON.stringify(group) ?? "new"}
           busy={busy}
+          atLimit={atLimit}
           group={group}
           directory={directory}
           sources={sources}
           save={save}
-          onSelect={setSelected}
+          onSelect={(next) => {
+            setSelected(next);
+            requestAnimationFrame(() => (groupSelector.current ?? addGroup.current)?.focus({ preventScroll: true }));
+          }}
         />
       )}
+    </section>
+  );
+}
+
+function OidcDefaultEditor({ defaults, revision, groups, sources, save, me }: {
+  defaults: OidcDefaults;
+  revision: string;
+  groups: Group[];
+  sources: Sources;
+  save: Save;
+  me: Session;
+}) {
+  const t = useText();
+  const [scope, setScope] = useState(defaults.sourceScope);
+  const [keys, setKeys] = useState(() => sourceKeys(defaults));
+  const [tags, setTags] = useState(defaults.tags);
+  const scopeGroup = useId();
+  const dirty = scope !== defaults.sourceScope || !same(tags, defaults.tags) ||
+    (scope === "selected" && (!same(keys.cms, defaults.enabledApis) || !same(keys.emby, defaults.enabledEmbySources)));
+  return (
+    <section className="perm-tab-body">
+      <header>
+        <h2>{t("OIDC 新用户权限", "Access for new OIDC users")}</h2>
+        <p>{t("设置首次登录创建的账号。18+ 按站点设置和所属组生效。", "Set access for accounts created at first sign-in. The site and group rules determine 18+ access.")}</p>
+      </header>
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        if (!dirty) return;
+        void save(() => post(USERS, {
+          action: "updateOidcDefaults",
+          expectedUser: me.username,
+          expectedOidcDefaultsRevision: revision,
+          expectedGroups: groups.filter((group) => tags.includes(group.name)),
+          oidcDefaults: { sourceScope: scope, enabledApis: keys.cms, enabledEmbySources: keys.emby, tags },
+        }), t("已保存 OIDC 默认权限", "Default OIDC access saved"));
+      }}>
+        <fieldset className="perm-scope">
+          <legend>{t("播放源范围", "Playback source access")}</legend>
+          <label><input name={scopeGroup} type="radio" checked={scope === "all"} onChange={() => setScope("all")} />
+            <span><strong>{t("全部站点播放源", "All site sources")}</strong><small>{t("自动包含以后新增的站点源。", "Includes site sources added later.")}</small></span>
+          </label>
+          <label><input name={scopeGroup} type="radio" checked={scope === "selected"} onChange={() => setScope("selected")} />
+            <span><strong>{t("指定播放源", "Selected sources")}</strong><small>{t("只开放勾选的来源。", "Grants access to the checked sources.")}</small></span>
+          </label>
+        </fieldset>
+        {scope === "selected" && <MediaChoices
+          sources={sources} keys={keys} saved={sourceKeys(defaults)} setKeys={setKeys} showEmpty
+          hint={t("留空将关闭这类来源的默认访问。", "An empty selection starts with no access to this source type.")}
+        />}
+        {(groups.length > 0 || defaults.tags.length > 0) && <Choices
+          label={t("自动加入用户组", "Default group membership")}
+          options={groupOptions(groups, t)} selected={tags} saved={defaults.tags} onChange={setTags}
+          hint={t("如果所选用户组已有播放源范围，则优先使用组规则。", "Source rules from the assigned groups take precedence over this initial selection.")}
+        />}
+        <Button type="submit" className="primary" disabled={!dirty}>{t("保存 OIDC 默认权限", "Save default OIDC access")}</Button>
+      </form>
     </section>
   );
 }
@@ -972,7 +1034,12 @@ function validDirectory(value: Directory) {
 function Panel({ me, sourcesOnly }: { me: Session; sourcesOnly: boolean }) {
   const t = useText(),
     owner = me.role === "owner";
-  const users = useApi<Directory>(USERS),
+  const users = useQuery({
+    queryKey: [USERS],
+    queryFn: ({ signal }) => api<Directory>(USERS, { signal, cache: "no-store" }),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  }),
     sources = useApi<Sources>(SOURCES),
     site = useApi<Site>(SITE, owner && !sourcesOnly);
   const [name, setName] = useState(""),
@@ -980,6 +1047,10 @@ function Panel({ me, sourcesOnly }: { me: Session; sourcesOnly: boolean }) {
     locked = useRef(false);
   const [notice, setNotice] = useState(""),
     [error, setError] = useState("");
+  function clearFeedback() {
+    setNotice("");
+    setError("");
+  }
   const save: Save = async (write, success, reportError = setError) => {
     if (locked.current) return false;
     locked.current = true;
@@ -992,9 +1063,10 @@ function Panel({ me, sourcesOnly }: { me: Session; sourcesOnly: boolean }) {
       return true;
     } catch (e) {
       reportError(
-        e instanceof ApiError && e.status === 412
-          ? changed(t).message
-          : message(e),
+        e instanceof ApiError && e.status === 412 ? changed(t).message
+          : e instanceof ApiError && e.message === "LICENSE_GROUP_LIMIT"
+            ? t("已达到当前授权的用户组上限。", "Your current license has reached its group limit.")
+            : message(e),
       );
       return false;
     } finally {
@@ -1041,6 +1113,31 @@ function Panel({ me, sourcesOnly }: { me: Session; sourcesOnly: boolean }) {
     );
   const targets = directory.users.filter((u) => canEditRules(me, u)),
     user = targets.find((u) => u.username === name);
+  const members = <section className="perm-tab-body">
+    {!sourcesOnly && <h2>{t("用户权限", "Member access")}</h2>}
+    <label>
+      {t("选择用户", "Select member")}
+      <select value={user?.username ?? ""} onChange={(e) => { setName(e.target.value); clearFeedback(); }}>
+        <option value="">{t("选择要编辑的账号", "Choose an account to edit")}</option>
+        {targets.map((u) => <option value={u.username} key={u.username}>
+          {u.loginName}
+          {u.role === "owner" ? t("（站长）", " (Site owner)")
+            : u.role === "admin" ? t("（管理员）", " (administrator)") : ""}
+          {u.banned ? t("（已封禁）", " (suspended)") : ""}
+        </option>)}
+      </select>
+    </label>
+    {!targets.length && <small>{t("暂无可管理的用户。", "No accounts available to manage.")}</small>}
+    {user && (
+      <div className="perm-member" key={JSON.stringify([user.username, user.role, user.banned])}>
+        <MemberRules key={user.sourceRulesRevision} me={me} user={user} sources={sources.data} save={save} />
+        {!sourcesOnly && <>
+          <Memberships key={JSON.stringify(user.tags)} me={me} user={user} groups={directory.tags} save={save} />
+          {manageable(me, user) && <AccountActions busy={busy} user={user} me={me} save={save} />}
+        </>}
+      </div>
+    )}
+  </section>;
   return (
     <section
       className={sourcesOnly ? "admin-section permissions source-permissions" : "admin-section permissions"}
@@ -1051,89 +1148,24 @@ function Panel({ me, sourcesOnly }: { me: Session; sourcesOnly: boolean }) {
         disabled={busy}
         aria-label={t("权限设置", "Permission settings")}
       >
-        <section>
-          {!sourcesOnly && <h2>{t("用户权限", "Member access")}</h2>}
-          <label>
-            {t("选择用户", "Select member")}
-            <select
-              value={user?.username ?? ""}
-              onChange={(e) => {
-                setName(e.target.value);
-                setError("");
-                setNotice("");
-              }}
-            >
-              <option value="">{t("请选择", "Select…")}</option>
-              {targets.map((u) => (
-                <option value={u.username} key={u.username}>
-                  {u.loginName}
-                  {u.role === "owner"
-                    ? t("（站长）", " (Site owner)")
-                    : u.role === "admin"
-                      ? t("（管理员）", " (administrator)")
-                      : ""}
-                  {u.banned ? t("（已封禁）", " (suspended)") : ""}
-                </option>
-              ))}
-            </select>
-          </label>
-          {targets.length === 0 && (
-            <small>
-              {t("暂无可管理的用户。", "No accounts available to manage.")}
-            </small>
-          )}
-          {user && (
-            <div
-              className="perm-member"
-              key={JSON.stringify([user.username, user.role, user.banned])}
-            >
-              <MemberRules
-                key={user.sourceRulesRevision}
-                me={me}
-                user={user}
-                sources={sources.data}
-                save={save}
-              />
-              {!sourcesOnly && (
-                <>
-                  <Memberships
-                    key={JSON.stringify(user.tags)}
-                    me={me}
-                    user={user}
-                    groups={directory.tags}
-                    save={save}
-                  />
-                  {manageable(me, user) && (
-                    <AccountActions busy={busy} user={user} me={me} save={save} />
-                  )}
-                </>
-              )}
-            </div>
-          )}
-        </section>
-        {owner && !sourcesOnly && (
-          <>
-            <Groups
-              busy={busy}
-              directory={directory}
-              sources={sources.data}
-              save={save}
-            />
-            {site.isError ? (
-              <Problem retry={() => void site.refetch()}>
-                {message(site.error)}
-              </Problem>
-            ) : site.data ? (
-              <Registration
-                key={`${site.data.AllowRegister}/${site.data.RequireInviteCode}`}
-                site={site.data}
-                save={save}
-              />
-            ) : (
-              <Waiting />
-            )}
-          </>
-        )}
+        {owner && !sourcesOnly ? (
+          <SettingsTabs compact label={t("权限分区", "Access sections")} defaultSelectedKey="members" onSelectionChange={clearFeedback} items={[
+            { id: "members", label: t("成员", "Members"), icon: UserRound },
+            { id: "groups", label: t("用户组", "Groups"), icon: UsersRound },
+            { id: "defaults", label: t("新用户默认权限", "New user access"), icon: UserRoundPlus },
+          ]}>
+            <TabPanel id="members" shouldForceMount>{members}</TabPanel>
+            <TabPanel id="groups" shouldForceMount><Groups busy={busy} directory={directory} sources={sources.data} save={save} /></TabPanel>
+            <TabPanel id="defaults" className="perm-defaults-tab" shouldForceMount>
+              {directory.oidcDefaults && directory.oidcDefaultsRevision && <OidcDefaultEditor
+                key={directory.oidcDefaultsRevision} defaults={directory.oidcDefaults} revision={directory.oidcDefaultsRevision}
+                sources={sources.data} groups={directory.tags} save={save} me={me}
+              />}
+              {site.isError ? <Problem retry={() => void site.refetch()}>{message(site.error)}</Problem>
+                : site.data ? <Registration key={`${site.data.AllowRegister}/${site.data.RequireInviteCode}`} site={site.data} save={save} /> : <Waiting />}
+            </TabPanel>
+          </SettingsTabs>
+        ) : members}
       </fieldset>
       <div role="status">{busy ? t("正在保存…", "Saving…") : notice}</div>
       {error && <Problem>{error}</Problem>}

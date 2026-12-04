@@ -13,6 +13,7 @@ import SettingsTabs from "./SettingsTabs";
 import { DiscoverySettings, TVBoxSettings } from "./AdminServiceSettings";
 import { useSearchParams } from "react-router-dom";
 import { SourcePreferences } from "./PlaybackSources";
+import { PersonalSubscriptionSettings } from "./PersonalSubscriptions";
 import { cmsSourceEntries, DelegatedSourceMaintenance, OwnerSourceBulk } from "./SitePlaybackSources";
 import { LiveSourceChecks, LiveSourceSetup } from "./LiveSources";
 import Backup from "./Backup";
@@ -20,7 +21,7 @@ import AdminEmby, { withEmbyTokens } from "./AdminEmby";
 import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
 import OidcDiagnostics from "./OidcDiagnostics";
 import { ListSkeleton } from "./ListSkeleton";
-import { Archive, Check, Clapperboard, Compass, Info, List, Plus, Radio, RotateCcw, Save, Settings2, ShieldCheck, Trash2, TvMinimalPlay, UsersRound } from "lucide-react";
+import { Archive, Check, Clapperboard, Compass, Info, KeyRound, List, Plus, Radio, RotateCcw, Save, Settings2, ShieldCheck, Trash2, TvMinimalPlay, UsersRound } from "lucide-react";
 import {
   ApiError,
   api,
@@ -43,6 +44,7 @@ import { refreshPluginCatalog, usePluginEnabled } from "./plugins";
 import { notifyDownloadChange } from "./DownloadAction";
 const Permissions = lazy(() => import("./Permissions"));
 const SourceDiagnostics = lazy(() => import("./SourceDiagnostics"));
+const LoginProviders = lazy(() => import("./LoginProviders"));
 type Config = Record<string, unknown>;
 type User = {
   username: string;
@@ -1084,6 +1086,7 @@ export default function Admin() {
   );
   const items = [
     ...(owner ? [{ id: "config", label: t("站点配置", "Site settings"), icon: Settings2 }] : []),
+    ...(owner ? [{ id: "login", label: t("登录提供商", "Login providers"), icon: KeyRound }] : []),
     { id: "users", label: t("用户", "Accounts"), icon: UsersRound },
     { id: "access", label: t("权限", "Permissions"), icon: ShieldCheck },
     { id: "sources", label: t("播放源", "Playback sources"), icon: Clapperboard },
@@ -1200,6 +1203,12 @@ export default function Admin() {
             <Permissions />
           </Suspense>
         </TabPanel>
+        {owner && <TabPanel id="login">
+          <Suspense fallback={<ListSkeleton count={3} label={t("正在读取登录提供商…", "Loading login providers…")} />}>
+            <LoginProviders />
+            {config.data && <OidcDiagnostics draft={JSON.stringify(config.data.value)} />}
+          </Suspense>
+        </TabPanel>}
         {owner && (
           <TabPanel id="backup">
             <Backup />
@@ -1216,11 +1225,8 @@ export default function Admin() {
             ) : (
               <section className="admin-section identity-config">
                 <SiteSettings draft={draft} edit={editDraft} />
-                <section className="identity-block config-tools">
-                  <h2>{t("连接检查", "Connection checks")}</h2>
-                  <OidcDiagnostics draft={draft} />
-                </section>
                 <form onSubmit={save}>{configFeedback}</form>
+                <PersonalSubscriptionSettings />
               </section>
             )}
           </TabPanel>

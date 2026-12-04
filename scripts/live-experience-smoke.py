@@ -21,6 +21,11 @@ def assert_aligned(*controls):
     centers = [box['y'] + box['height'] / 2 for box in boxes]
     assert max(centers) - min(centers) < 1, boxes
 
+def assert_player_handle(stage, handle):
+    video, button = stage.locator('.art-media').bounding_box(), handle.bounding_box()
+    assert abs(video['y'] + video['height'] / 2 - button['y'] - button['height'] / 2) < 1, (video, button)
+    assert abs(video['x'] + video['width'] - button['x']) < 1 and button['width'] >= 44, (video, button)
+
 class Upstream(FixtureHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
@@ -192,6 +197,7 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     rail = other.get_by_role('button', name='Expand channel list', exact=True)
     stage = other.locator('.live-player .cinema-stage')
     expect(collapse).to_be_visible()
+    assert_player_handle(stage, collapse)
     assert_aligned(other.get_by_role('button', name='Back to channels', exact=True),
                    other.get_by_role('link', name='Manage sources'),
                    other.get_by_role('combobox', name='Live source', exact=True))
@@ -201,6 +207,7 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     collapse.press('Enter')
     expect(rail).to_be_focused()
     expect(rail).to_have_attribute('aria-expanded', 'false')
+    assert_player_handle(stage, rail)
     expect(other.get_by_role('region', name='Channels', exact=True)).to_have_count(0)
     assert stage.bounding_box()['width'] > docked_width + 100
     if evidence:
@@ -208,8 +215,14 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     rail.press('Enter')
     modal = other.get_by_role('dialog', name='Channels', exact=True)
     expect(modal).to_be_visible()
+    other.wait_for_function('''() => document.querySelector('.live-channel-dialog')
+        ?.getAnimations().every(animation => animation.playState !== 'running')''')
     bounds = modal.bounding_box()
     assert bounds['x'] > 0 and abs(bounds['x'] + bounds['width'] - other.viewport_size['width']) < 1
+    dock = modal.get_by_role('button', name='Dock channel list', exact=True)
+    dismiss = modal.get_by_role('button', name='Close', exact=True)
+    expect(dismiss).to_be_focused()
+    assert_aligned(dock, dismiss)
     search = modal.get_by_role('searchbox', name='Search channels')
     group = modal.get_by_role('combobox', name='Group', exact=True)
     show_favorites = modal.get_by_role('button', name='Show favorites', exact=True)
@@ -239,7 +252,15 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     expect(other.get_by_role('heading', name='Fixture Music', exact=True)).to_be_focused()
     other.get_by_role('button', name='Channel list', exact=True).press('Enter')
     expect(modal.get_by_role('button', name='Fixture Music B', exact=True)).to_have_attribute('aria-pressed', 'true')
-    modal.get_by_role('button', name='Dock channel list', exact=True).press('Enter')
+    dismiss.click()
+    expect(modal).to_have_count(0)
+    expect(other.get_by_role('button', name='Channel list', exact=True)).to_be_focused()
+    rail.press('Enter')
+    other.mouse.click(20, bounds['height'] / 2)
+    expect(modal).to_have_count(0)
+    expect(rail).to_be_focused()
+    rail.press('Enter')
+    dock.press('Enter')
     expect(modal).to_have_count(0)
     expect(collapse).to_be_focused()
     assert abs(stage.bounding_box()['width'] - docked_width) < 1

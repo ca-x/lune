@@ -31,7 +31,9 @@ pub(super) struct Provider {
     pub name: String,
     #[serde(default)]
     pub button_text: String,
-    enabled: bool,
+    pub enabled: bool,
+    #[serde(default)]
+    pub protocol: Protocol,
     pub issuer: String,
     pub client_id: String,
     #[serde(default)]
@@ -45,24 +47,45 @@ pub(super) struct Provider {
     #[serde(skip)]
     pub auto_login: bool,
 }
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Protocol {
+    #[default]
+    Oidc,
+    Github,
+}
+
 impl Provider {
     pub(super) fn parse(value: &Value, legacy: bool) -> Option<Self> {
+        Self::details(value, legacy).filter(|p| p.enabled)
+    }
+    pub(super) fn details(value: &Value, legacy: bool) -> Option<Self> {
         let mut p: Self = serde_json::from_value(value.clone()).ok()?;
         if legacy {
             p.id = "oidc".into();
-            p.legacy = true;
         }
+        p.legacy = p.id == "oidc" && (legacy || value["legacyCallback"] == true);
         p.validate()
     }
     fn validate(self) -> Option<Self> {
         let issuer = https_url(&self.issuer)?;
-        (self.enabled
-            && self.min_trust_level == 0
+        (self.min_trust_level == 0
             && issuer.query().is_none()
             && !self.client_id.trim().is_empty()
             && (1..=64).contains(&self.id.len())
-            && self.id.bytes().all(url_char))
+            && self.id.bytes().all(url_char)
+            && (self.protocol != Protocol::Github
+                || (!self.legacy
+                    && self.issuer == super::github::ISSUER
+                    && !self.client_secret.trim().is_empty())))
         .then_some(self)
+    }
+    pub(super) fn method(&self) -> &'static str {
+        match self.protocol {
+            Protocol::Oidc => "oidc",
+            Protocol::Github => "github",
+        }
     }
     pub fn label(&self) -> &str {
         [&self.name, &self.button_text, &self.id]
@@ -77,6 +100,19 @@ impl Provider {
         } else {
             format!("{path}/{}", self.id)
         }
+    }
+}
+
+pub(super) fn saved_rows(cfg: &Value) -> Vec<Value> {
+    match cfg.get("OIDCProviders") {
+        Some(rows) => rows.as_array().cloned().unwrap_or_default(),
+        None if cfg["OIDCAuthConfig"].is_object() => {
+            let mut legacy = cfg["OIDCAuthConfig"].clone();
+            legacy["id"] = "oidc".into();
+            legacy["legacyCallback"] = true.into();
+            vec![legacy]
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -104,7 +140,7 @@ pub(super) fn providers(cfg: &Value) -> Vec<Provider> {
     result
 }
 
-fn url_char(b: u8) -> bool {
+pub(super) fn url_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 

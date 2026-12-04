@@ -15,7 +15,7 @@ use sea_orm::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-pub(super) const KIND: &str = "federation_identity";
+pub(in crate::account) const KIND: &str = "federation_identity";
 pub(super) fn identifier(binding: &Value) -> String {
     format!(
         "ext-{}",
@@ -76,12 +76,24 @@ pub(super) struct SignIn {
     pub name_conflict: bool,
 }
 
+#[cfg(test)]
 pub(super) async fn sign_in(
     state: &AppState,
     site: &account::licensing::RequestSite,
     identity: [&str; 3],
     profile: Option<Profile>,
     registration: impl Fn(&Value) -> Result<bool, Error>,
+) -> Result<SignIn, Error> {
+    sign_in_with_binding(state, site, identity, profile, registration, false).await
+}
+
+pub(super) async fn sign_in_with_binding(
+    state: &AppState,
+    site: &account::licensing::RequestSite,
+    identity: [&str; 3],
+    profile: Option<Profile>,
+    registration: impl Fn(&Value) -> Result<bool, Error>,
+    allow_owner_binding: bool,
 ) -> Result<SignIn, Error> {
     let binding = json!(identity);
     let key = identifier(&binding);
@@ -103,11 +115,18 @@ pub(super) async fn sign_in(
     lock_links(&tx).await?;
     let linked = assigned(&tx, &key, &binding).await?;
     let name = linked.as_deref().unwrap_or(&key);
-    if name == state.owner {
-        return Err(Error::forbidden());
-    }
     storage::lock_viewer(&tx, name).await?;
     let cfg = storage::locked_config(&tx).await?;
+    if account::deployment::pending(&tx).await? {
+        return Err(Error::forbidden());
+    }
+    if name == state.owner
+        && !(supports_binding(identity[0])
+            && linked.is_some()
+            && (allow_owner_binding || account::deployment::needs_local_credential(&tx).await?))
+    {
+        return Err(Error::forbidden());
+    }
     let allowed = registration(&cfg)?;
     let row = viewer::Entity::find_by_id(name).one(&tx).await?;
     if linked.is_some() {
@@ -129,8 +148,6 @@ pub(super) async fn sign_in(
         {
             return Err(Error::forbidden());
         }
-        let admin = identity[0] == "oidc"
-            && super::bootstrap::claim(&tx, &state.owner, identity[1]).await?;
         state
             .licenses
             .reserve_account(&tx, &state.owner, site)
@@ -141,7 +158,7 @@ pub(super) async fn sign_in(
         viewer::ActiveModel {
             username: Set(name.into()),
             hash: Set(hash.ok_or_else(Error::forbidden)?),
-            admin: Set(admin),
+            admin: Set(false),
             banned: Set(false),
             created: Set(account::now()),
             ..Default::default()
@@ -149,7 +166,7 @@ pub(super) async fn sign_in(
         .insert(&tx)
         .await?;
         storage::put(&tx, name, KIND, "subject", binding).await?;
-        account::permissions::new_viewer(&tx, name, None).await?;
+        account::permissions::new_viewer(&tx, name, None, supports_binding(identity[0])).await?;
     }
     let mut name_conflict = false;
     let mut seeded_name = None;
@@ -186,6 +203,21 @@ pub(super) async fn sign_in(
     })
 }
 
+pub(super) fn supports_binding(method: &str) -> bool {
+    matches!(method, "oidc" | "github")
+}
+
+pub(in crate::account) async fn owner_links(
+    db: &impl ConnectionTrait,
+    owner: &str,
+) -> Result<Vec<entry::Model>, sea_orm::DbErr> {
+    entry::Entity::find()
+        .filter(entry::Column::Username.eq(owner))
+        .filter(entry::Column::Kind.eq(KIND))
+        .all(db)
+        .await
+}
+
 pub(in crate::account) fn validate_backup(
     entries: &[entry::Model],
     source_owner: &str,
@@ -214,6 +246,12 @@ pub(in crate::account) fn validate_backup(
                 v.parse::<u64>()
                     .is_ok_and(|n| n > 0 && n.to_string() == v.as_str())
             }),
+            "github" => {
+                issuer == super::github::ISSUER
+                    && subject
+                        .parse::<u64>()
+                        .is_ok_and(|n| n > 0 && n.to_string() == subject.as_str())
+            }
             _ => false,
         };
         let key = identifier(&row.value);
@@ -224,7 +262,7 @@ pub(in crate::account) fn validate_backup(
             || if row.key == "subject" {
                 row.username != key
             } else {
-                method != "oidc" || row.key != key
+                !supports_binding(method) || row.key != key
             }
         {
             return Err(invalid());

@@ -41,11 +41,11 @@ pub(super) fn admin(user: &User) -> Result<(), Error> {
 }
 async fn users(State(s): State<AppState>, Extension(user): Extension<User>) -> Reply {
     admin(&user)?;
-    let config = s.config().await?;
+    let tx = super::read_snapshot(&s.db).await?;
+    let config = storage::config(&tx).await?.unwrap_or_default();
     let permissions = config
         .pointer("/UserConfig/Users")
         .and_then(Value::as_array);
-    let tx = super::read_snapshot(&s.db).await?;
     let nicknames: std::collections::HashMap<_, _> = super::profile::nicknames(&tx).await?;
     let users: Vec<_> = viewer::Entity::find()
         .filter(viewer::Column::Hash.ne(super::parental::CHILD_VIEWER))
@@ -73,6 +73,7 @@ async fn users(State(s): State<AppState>, Extension(user): Extension<User>) -> R
                 "enabledApis",
                 "enabledEmbySources",
                 "showAdultContent",
+                super::permissions::OIDC_SOURCE_DEFAULTS,
             ] {
                 if let Some(value) = policy.get(field) {
                     row[field] = value.clone();
@@ -82,9 +83,13 @@ async fn users(State(s): State<AppState>, Extension(user): Extension<User>) -> R
         })
         .collect();
     tx.commit().await?;
-    Ok(Json(
-        json!({"users":users,"tags":config.pointer("/UserConfig/Tags").cloned().unwrap_or_else(||json!([]))}),
-    ))
+    let mut result = json!({"users":users,"tags":config.pointer("/UserConfig/Tags").cloned().unwrap_or_else(||json!([])),"groupLimit":s.licenses.group_limit()});
+    if user.role == "owner" {
+        let (defaults, revision) = super::permissions::oidc_defaults(&config)?;
+        result["oidcDefaults"] = defaults;
+        result["oidcDefaultsRevision"] = revision.into();
+    }
+    Ok(Json(result))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,11 +130,16 @@ async fn manage(
     let action = body.action.as_str();
     if matches!(
         action,
-        "userGroup" | "updateUserApis" | "updateUserGroups" | "batchUpdateUserGroups"
+        "userGroup"
+            | "updateUserApis"
+            | "updateUserGroups"
+            | "batchUpdateUserGroups"
+            | "updateOidcDefaults"
     ) {
         return super::permissions::update(
             &s,
             &operator,
+            &headers,
             action,
             &body.target_username,
             Value::Object(body.options),
@@ -222,6 +232,7 @@ async fn manage(
             &tx,
             &name,
             body.options.get("userGroup").and_then(Value::as_str),
+            false,
         )
         .await?;
     } else {

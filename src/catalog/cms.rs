@@ -546,6 +546,7 @@ async fn browse(
             {
                 row["desc"] = Value::from(clean(description).chars().take(240).collect::<String>());
             }
+            state.catalog.relay.personal_poster(&cfg, site, &mut row);
             row
         })
         .collect();

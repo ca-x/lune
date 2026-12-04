@@ -1,0 +1,75 @@
+.personal-subscriptions {
+  padding-block: 0.9rem 1.2rem;
+  border-block-end: 1px solid var(--line);
+  margin-block-end: 1.2rem;
+}
+.identity-admin .personal-subscriptions {
+  margin-block-end: 1.2rem;
+}
+.personal-subscriptions-heading,
+.personal-subscription-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+.personal-subscriptions-heading h2,
+.personal-subscription-row h3 {
+  margin: 0;
+}
+.personal-subscriptions-heading p,
+.personal-subscription-row p {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+}
+.personal-subscription-row > div:first-child {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.personal-subscriptions-list {
+  padding: 0;
+  margin: 0.8rem 0 0;
+  list-style: none;
+}
+.personal-subscriptions-list > li {
+  border-block-start: 1px solid var(--line);
+  padding-block: 0.75rem;
+}
+.personal-subscription-row p {
+  font-size: 0.88rem;
+}
+.personal-subscription-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+.personal-subscriptions-heading button,
+.personal-subscription-actions button,
+.personal-subscription-field input {
+  min-block-size: 44px;
+}
+.personal-subscriptions button[aria-disabled="true"] {
+  opacity: 0.65;
+}
+.personal-subscription-field {
+  display: grid;
+  gap: 0.35rem;
+}
+.personal-subscription-field input {
+  font-size: 1rem;
+}
+.personal-subscription-field small,
+.personal-subscription-settings p,
+.personal-subscriptions-status {
+  color: var(--muted);
+}
+.personal-subscriptions-status:not(:empty) {
+  margin-block-start: 0.65rem;
+}
+.personal-subscription-settings .plugin-toggle {
+  max-inline-size: 34rem;
+  padding-inline: 0;
+}

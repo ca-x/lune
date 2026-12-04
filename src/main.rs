@@ -182,10 +182,7 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "lune=info".into()),
         )
         .init();
-    let owner = env::var("USERNAME").unwrap_or_else(|_| "admin".into());
-    let secret = env::var("PASSWORD")
-        .context("set PASSWORD for the site owner in the environment or .env")?;
-    account::validate_owner_credentials(&owner, &secret)?;
+    let deployment = account::Deployment::from_env()?;
     let redis = catalog::RedisCache::from_env()?;
     let port: u16 = env::var("PORT")
         .unwrap_or_else(|_| "3000".into())
@@ -219,17 +216,17 @@ async fn main() -> anyhow::Result<()> {
     let plugins = plugins::Runtime::start().await?;
     let site = env::var("SITE_BASE").ok();
     let licenses = account::licensing::Licenses::load(&data_dir, site.as_deref()).await;
-    let state = AppState {
+    let mut state = AppState {
         plugins: plugins.clone(),
         db,
         http,
-        owner,
+        owner: String::new(),
         catalog,
         rooms: Default::default(),
         licenses,
     };
     config::initialize(&state).await?;
-    account::initialize(&state, &secret).await?;
+    state.owner = deployment.resolve(&state).await?;
     let tracking = account::tracking::start(state.clone());
     let backups = account::remote_backup::start(state.clone());
     let subscriptions = tokio::spawn(config::refresh_subscriptions(state.clone()));

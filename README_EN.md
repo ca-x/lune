@@ -15,11 +15,11 @@ The screenshots show a local demo collection of photo essays made from [NASA arc
 
 ## Editions and offline licensing
 
-| Edition | Account capacity | Child accounts | Validity | Domain |
-| --- | ---: | ---: | --- | --- |
-| Selfhost | 20 | 1 | Included, with no expiry | Set by the site owner |
-| Professional | 200 | 5 | Set by the signed license | One exact hostname required |
-| Ultimate | Unlimited | Unlimited | Set by the signed license | One exact hostname or `*` for any domain |
+| Edition | Account capacity | Child accounts | Groups | Personal video subscriptions | Validity | Domain |
+| --- | ---: | ---: | ---: | --- | --- | --- |
+| Selfhost | 20 | 1 | 3 | — | Included, with no expiry | Set by the site owner |
+| Professional | 200 | 5 | 6 | — | Set by the signed license | One exact hostname required |
+| Ultimate | Unlimited | Unlimited | Unlimited | Owner can enable | Set by the signed license | One exact hostname or `*` for any domain |
 
 Account capacity includes children, administrators and accounts created by external sign-in. The deployment owner has a separate account. Open the gear on the **Site license** card in **Administration → About** to manage the license.
 
@@ -51,11 +51,15 @@ To use the published image, add `LUNE_IMAGE=ghcr.io/ca-x/lune:0.3.2` to `.env`, 
 
 The LazyCat MicroServer package, installation guide and release history are available in the [LazyCat packaging repository](https://github.com/lazycat-contrib/lune-lzcapp).
 
-### LazyCat sign-in and local accounts
+### External sign-in and local accounts
 
-The LazyCat package gets its OIDC issuer, client ID and secret from the platform and starts authorization when a user chooses **Continue with LazyCat** on the sign-in page. On a fresh installation with registration open, the first user created through OIDC becomes an administrator. Subsequent users join as members. Existing installations keep their roles. The local deployment owner can sign in at `/login?method=local`. Explicit sign-out returns to that page.
+All LazyCat deployment parameters are optional, so a fresh install skips the deployment wizard. A LazyCat administrator can open LUNE and verify their identity to set up the site. The owner can set a local password during setup or continue with LazyCat sign-in and set it later. LUNE displays a reminder until the owner sets one. To sign in locally, use `/login?method=local`. Upgraded sites keep the owner account and password from the database. The deployment parameters remain available for account recovery and OIDC settings.
 
-Members with an existing account can sign in with their password, open **Profile → Account settings** and link or unlink an identity. Linking requires authorization at the identity provider. For a manual platform integration, set `LUNE_OIDC_ISSUER`, `LUNE_OIDC_CLIENT_ID` and `LUNE_OIDC_CLIENT_SECRET`, and register `SITE_BASE/api/auth/oidc/callback/lazycat` at the provider. Set `LUNE_OIDC_AUTO_LOGIN=true` to enable automatic redirection. For a private CA, add its root certificate to the trust store in the LUNE runtime environment.
+Add Google OIDC, GitHub OAuth or a custom OIDC provider in **Administration → Login providers**. Copy the callback URL shown there into the provider's app configuration, then enter its client credentials. The sign-in page supports multiple enabled providers. Environment-managed LazyCat settings are read-only in this view. For a private CA, add its root certificate to the LUNE runtime trust store.
+
+Sign in with a local password to link or unlink an identity in **Profile → Account settings → Linked sign-ins**. The site owner also needs `LUNE_OIDC_ALLOW_OWNER_BINDING` enabled and must confirm their current password. Subsequent sign-ups follow the site and provider registration policies. Use **Administration → Permissions** to manage groups and choose all or specific site sources for newly created OIDC accounts.
+
+To recover a forgotten local password, set `USERNAME` to the account's current sign-in name and `PASSWORD` to a new password of at least 12 characters. Start once with `LUNE_RESET_PASSWORD=true`. Recovery revokes that account's sessions and preserves its role and suspension status. Clear the flag and remove the temporary deployment credential afterward.
 
 ### Run the binary
 
@@ -109,7 +113,11 @@ Go to **Plugins → Smart source selection → Settings** to enable **Prepare so
 
 | Variable | Purpose |
 | --- | --- |
-| `USERNAME`, `PASSWORD` | Owner login and required deployment password. Changes in **Profile → Account settings** survive restarts with the same deployment value. Changing `PASSWORD` resets the owner’s password and revokes all owner sessions at the next startup. |
+| `USERNAME`, `PASSWORD` | Create the local owner on a fresh deployment. The username defaults to `admin`. Existing sites use the stored credentials. Recovery uses these two values to choose an existing account and its new password. |
+| `LUNE_RESET_PASSWORD` | Defaults to `false`. Set to `true` to reset the password of the exact existing account and revoke its sessions. |
+| `LUNE_OIDC_ALLOW_SETUP` | Defaults to `false`. Enable OIDC first-run setup on an empty site without local credentials. Set HTTPS `SITE_BASE`, `LUNE_OIDC_SETUP_PROVIDER`, and exactly one of `LUNE_OIDC_SETUP_SUBJECT` or `LUNE_OIDC_SETUP_GROUP`. |
+| `LUNE_OIDC_ALLOW_OWNER_BINDING` | Defaults to `false`. Enables external identity linking and sign-in for the site owner. |
+| `LUNE_OIDC_ISSUER`, `LUNE_OIDC_CLIENT_ID`, `LUNE_OIDC_CLIENT_SECRET` | Environment-managed provider with callback `/api/auth/oidc/callback/lazycat`. `LUNE_OIDC_AUTO_LOGIN=true` enables automatic redirect from the regular sign-in page. |
 | `HOST`, `PORT` | The binary listens on `0.0.0.0:3000` by default. |
 | `DATA_DIR` | Directory for `lune.sqlite3`. Defaults to `data` on the host and `/app/data` in the container. |
 | `DATABASE_URL` | Optional PostgreSQL connection string, for example `postgresql://lune@db/lune`. Provision the database and role first. |

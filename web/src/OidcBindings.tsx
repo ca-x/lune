@@ -1,8 +1,8 @@
 import { localizedOidcName } from "./messages";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, clearAuthenticatedSession, post, query } from "./api";
-import { Button, Problem, Waiting } from "./ui";
+import { api, clearAuthenticatedSession, message, post, query } from "./api";
+import { Button, Problem, TextInput } from "./ui";
 import IdentityDialog from "./IdentityDialog";
 import { ListSkeleton } from "./ListSkeleton";
 import { useText } from "./preferences";
@@ -13,6 +13,7 @@ type Methods = {
   providers: { id: string; name: string }[];
   siteReady: boolean;
   localSession: boolean;
+  allowed?: boolean;
 };
 const base = "/api/auth/oidc";
 export default function OidcBindings({ accountKey, owner, needsPassword, goToPassword }: {
@@ -32,6 +33,8 @@ export default function OidcBindings({ accountKey, owner, needsPassword, goToPas
   });
   const [pending, setPending] = useState(false),
     [remove, setRemove] = useState<Binding>();
+  const [link, setLink] = useState<Methods["providers"][number]>();
+  const [error, setError] = useState("");
   const inFlight = useRef(false);
   const [status, setStatus] = useState(
     () => new URLSearchParams(location.search).get("oidc") || "",
@@ -54,6 +57,7 @@ export default function OidcBindings({ accountKey, owner, needsPassword, goToPas
     inFlight.current = true;
     setPending(true);
     setStatus("");
+    setError("");
     try {
       const result = await api<{ url?: string }>(`${base}/${path}`, {
         method: "POST",
@@ -68,9 +72,9 @@ export default function OidcBindings({ accountKey, owner, needsPassword, goToPas
       await methods.refetch();
       setRemove(undefined);
       setStatus("removed");
-    } catch {
-      setStatus("failed");
-      setRemove(undefined);
+    } catch (cause) {
+      if (owner || path === "unbind") setError(message(cause));
+      else setStatus("failed");
     } finally {
       inFlight.current = false;
       setPending(false);
@@ -103,15 +107,15 @@ export default function OidcBindings({ accountKey, owner, needsPassword, goToPas
         {t("外部登录账号", "Linked sign-in accounts")}
       </h2>
       {methods.isPending ? (
-        owner ? <Waiting /> : <ListSkeleton count={2} label={t("正在读取外部登录账号…", "Loading linked sign-in accounts…")} />
+        <ListSkeleton count={2} label={t("正在读取外部登录账号…", "Loading linked sign-in accounts…")} />
       ) : methods.isError ? (
         <Problem retry={methods.refetch}>
           {t("无法读取绑定信息。", "Could not load linked accounts.")}
         </Problem>
-      ) : owner ? (
+      ) : owner && methods.data?.allowed !== true ? (
         <p>{t(
-          "部署站长账号使用本地密码，以便在外部登录服务不可用时恢复站点。",
-          "The deployment owner uses a local password so the site can be recovered if an external sign-in service is unavailable.",
+          "站长的外部登录绑定尚未开启。部署时可设置 LUNE_OIDC_ALLOW_OWNER_BINDING。",
+          "External sign-in for the site owner can be enabled with LUNE_OIDC_ALLOW_OWNER_BINDING.",
         )}</p>
       ) : (
         methods.data && (
@@ -127,7 +131,7 @@ export default function OidcBindings({ accountKey, owner, needsPassword, goToPas
                 <Button
                   className="secondary"
                   disabled={!methods.data.siteReady || !methods.data.localSession || pending}
-                  onPress={() => setRemove(b)}
+                  onPress={() => { setError(""); setRemove(b); }}
                   aria-label={t(`解除 ${b.issuer} 的绑定`, `Unlink ${b.issuer}`)}
                 >
                   {t("解除绑定", "Unlink account")}
@@ -148,7 +152,10 @@ export default function OidcBindings({ accountKey, owner, needsPassword, goToPas
                     key={p.id}
                     className="secondary"
                     disabled={pending}
-                    onPress={() => void act("bind", { provider: p.id })}
+                    onPress={() => {
+                      if (!owner) void act("bind", { provider: p.id });
+                      else { setError(""); setLink(p); }
+                    }}
                   >
                     {t(`关联 ${localizedOidcName(p.name)}`, `Link ${p.name}`)}
                   </Button>
@@ -192,12 +199,33 @@ export default function OidcBindings({ accountKey, owner, needsPassword, goToPas
       {status === "removed" && (
         <p role="status">{t("绑定已解除。", "Account unlinked.")}</p>
       )}
+      {link && <IdentityDialog title={t(`绑定 ${localizedOidcName(link.name)}`, `Link ${link.name}`)} busy={pending} onDismiss={() => setLink(undefined)}>
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          void act("bind", { provider: link.id, currentPassword: new FormData(event.currentTarget).get("currentPassword") });
+        }}>
+          <p>{t("确认当前站长密码后，将前往提供商选择要绑定的账号。", "Confirm your current password, then choose the account to link at the provider.")}</p>
+          <label>{t("当前密码", "Current password")}
+            <TextInput type="password" name="currentPassword" autoComplete="current-password" required />
+          </label>
+          {error && <Problem>{error}</Problem>}
+          <footer>
+            <Button type="button" className="secondary" disabled={pending} onPress={() => setLink(undefined)}>{t("取消", "Cancel")}</Button>
+            <Button type="submit" className="primary" disabled={pending}>{t("继续绑定", "Continue to provider")}</Button>
+          </footer>
+        </form>
+      </IdentityDialog>}
       {remove && (
         <IdentityDialog
           title={t("解除账号绑定？", "Unlink this account?")}
           busy={pending}
           onDismiss={() => setRemove(undefined)}
         >
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            const currentPassword = new FormData(event.currentTarget).get("currentPassword");
+            void act("unbind", { id: remove.id, ...(owner ? { currentPassword } : {}) });
+          }}>
           <p dir="auto">
             {remove.issuer} · {remove.id.slice(-8)}
           </p>
@@ -207,8 +235,13 @@ export default function OidcBindings({ accountKey, owner, needsPassword, goToPas
               "Other sessions will be signed out. You can still sign in with your local password.",
             )}
           </p>
+          {owner && <label>{t("当前密码", "Current password")}
+            <TextInput type="password" name="currentPassword" autoComplete="current-password" required />
+          </label>}
+          {error && <Problem>{error}</Problem>}
           <footer>
             <Button
+              type="button"
               className="secondary"
               disabled={pending}
               onPress={() => setRemove(undefined)}
@@ -216,13 +249,14 @@ export default function OidcBindings({ accountKey, owner, needsPassword, goToPas
               {t("取消", "Cancel")}
             </Button>
             <Button
+              type="submit"
               className="primary"
               disabled={pending}
-              onPress={() => void act("unbind", { id: remove.id })}
             >
               {t("确认解除", "Confirm unlink")}
             </Button>
           </footer>
+          </form>
         </IdentityDialog>
       )}
     </section>
