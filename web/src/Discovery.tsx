@@ -794,6 +794,9 @@ function Browser({
   const charts = doubanCharts(applied.kind, applied.group, applied.mode);
   const regions = doubanRegions(applied.kind, applied.group);
   const documentary = applied.group === 'documentary';
+  const showSeriesTypes = applied.kind === 'tv' && !documentary && applied.mode === 'categories';
+  const showCharts = charts.length > 1;
+  const showRegions = applied.mode === 'categories' && regions.length > 1;
   const mediaName = documentary ? documentaryType
     : applied.kind === 'tv' ? seriesTypes.find(([key]) => key === applied.group) ?? seriesTypes[0]
     : media[0];
@@ -812,18 +815,16 @@ function Browser({
                 </select>
               </label>}
             </header>
-            <div className="discovery-media-filters">
-              {applied.kind === 'tv' && !documentary && applied.mode === 'categories' && (
-                <FilterStrip label={t('类型', 'Type')} selected={applied.group} options={seriesTypes}
-                  choose={(value) => selectDouban('genre', value)} t={t} />
-              )}
-              {charts.length > 1 && <FilterStrip label={t('分类', 'Chart')} selected={applied.tag} options={charts}
-                choose={(value) => selectDouban('chart', value)} t={t} />}
-              {applied.mode === 'categories' && regions.length > 1 && (
-                <FilterStrip label={t('地区', 'Region')} selected={applied.category} options={regions}
-                  choose={(value) => selectDouban('region', value)} t={t} />
-              )}
-            </div>
+            {(showSeriesTypes || showCharts || showRegions) && (
+              <div className="discovery-media-filters">
+                {showSeriesTypes && <FilterStrip label={t('类型', 'Type')} selected={applied.group} options={seriesTypes}
+                  choose={(value) => selectDouban('genre', value)} t={t} />}
+                {showCharts && <FilterStrip label={t('分类', 'Chart')} selected={applied.tag} options={charts}
+                  choose={(value) => selectDouban('chart', value)} t={t} />}
+                {showRegions && <FilterStrip label={t('地区', 'Region')} selected={applied.category} options={regions}
+                  choose={(value) => selectDouban('region', value)} t={t} />}
+              </div>
+            )}
           </>
         ) : (
           <><h2>{name}</h2><form className="discovery-form" onSubmit={submit} aria-label={name}>

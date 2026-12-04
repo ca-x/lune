@@ -449,35 +449,37 @@ export default function Live() {
         ) : (
           <h1>{t("电视直播", "Live TV")}</h1>
         )}
-        <div className="live-source-actions">
-          <More to="/live-sources">
-            {t("管理直播源", "Manage live TV sources")}
-          </More>
-          {source && (
-            <label className="live-source">
+        <More to="/live-sources">
+          {t("管理直播源", "Manage sources")}
+        </More>
+        {source && (
+          <>
+            <label className="live-source-label" htmlFor="live-source-picker">
               {t("直播源", "Live source")}
-              <select
-                value={source.key}
-                title={source.name}
-                onChange={(e) => {
-                  setGroup("");
-                  setTerm("");
-                  setLimit(60);
-                  lastChannel.current = "";
-                  continueOn.current = "";
-                  returnToResume.current = false;
-                  setParams({ source: e.target.value });
-                }}
-              >
-                {sources.data?.map((s) => (
-                  <option key={s.key} value={s.key}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
             </label>
-          )}
-        </div>
+            <select
+              className="live-source"
+              id="live-source-picker"
+              value={source.key}
+              title={source.name}
+              onChange={(e) => {
+                setGroup("");
+                setTerm("");
+                setLimit(60);
+                lastChannel.current = "";
+                continueOn.current = "";
+                returnToResume.current = false;
+                setParams({ source: e.target.value });
+              }}
+            >
+              {sources.data?.map((s) => (
+                <option key={s.key} value={s.key}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
       </header>
       {!current && resumeSource && resumeChannel && (
         <button

@@ -1,4 +1,12 @@
-# 月白 0.3.15 · LUNE 0.3.15
+# 月白 0.3.16 · LUNE 0.3.16
+
+- 对齐直播页的管理入口、直播源选择器和频道筛选控件。窄屏时将直播源操作放到标题下方。
+- 移除「发现 → 纪录片」中没有可选条件时的空白筛选栏。
+
+- Align the source management link, source selector and channel filters on Live TV. On narrow screens, source controls sit below the heading.
+- Hide the empty filter panel in Discover when Documentaries has no filter options.
+
+## 月白 0.3.15 · LUNE 0.3.15
 
 - 在片库按 `Ctrl+K` 或 `⌘K` 打开快捷搜索。中文片名支持拼音首字母联想。
 - 在触屏上双击视频画面左侧或右侧，按播放器设置中的步长快退或快进。

@@ -171,6 +171,14 @@ def discovery_test(page, server):
     expect(results.get_by_text(TITLES[0], exact=True)).to_have_count(0)
     assert any(parse_qs(q).get('type') == ['tv_documentary']
                for path, _, q in server.events if path == '/data')
+    expect(page.locator('.discovery-media-filters')).to_have_count(0)
+    search = results.get_by_role('link', name='搜索片库', exact=True)
+    with page.expect_request(lambda request: urlsplit(request.url).path in ('/api/search', '/api/search/ws')
+                             and parse_qs(urlsplit(request.url).query).get('q') == [DOCUMENTARY]):
+        search.press('Enter')
+    expect(page.locator('input[name="q"]')).to_have_value(DOCUMENTARY)
+    page.go_back()
+    expect(documentary).to_have_attribute('aria-current', 'page')
     nav.get_by_role('link', name='短剧', exact=True).click()
     expect(results.get_by_text('本地短剧')).to_be_visible()
     expect(page.get_by_text('普通电影')).to_have_count(0)
@@ -187,7 +195,7 @@ def discovery_test(page, server):
     expect(documentary).to_have_count(0)
     page.get_by_role('link', name='返回首页').click()
     expect(more).to_be_focused()
-    print('PASS Discover documentary and category links, Douban charts and recommendations, saved type visibility, short-drama source, keyboard focus and rail scroll restoration', flush=True)
+    print('PASS Discover documentary list without an empty filter panel, title search in the library, Douban charts and recommendations, saved type visibility, short-drama source, keyboard focus and rail scroll restoration', flush=True)
 
 
 def discovery_layout_test(browser, owner):
@@ -208,6 +216,11 @@ def discovery_layout_test(browser, owner):
     page.goto('/discover?provider=douban&kind=tv&genre=documentary&view=tags')
     expect(page.get_by_role('link', name='Documentaries', exact=True)).to_have_attribute('aria-current', 'page')
     expect(results.get_by_text(DOCUMENTARY, exact=True)).to_be_visible()
+    expect(page.locator('.discovery-media-filters')).to_have_count(0)
+    screenshot(page, 'discover-documentary-desktop-dark-en')
+    page.set_viewport_size({'width': 320, 'height': 820})
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    screenshot(page, 'discover-documentary-mobile-dark-en')
     ctx.close()
 
 

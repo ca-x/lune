@@ -16,6 +16,11 @@ long_name = '绕城网络电视高清频道' * 18
 def stamp(minutes):
     return (start + timedelta(minutes=minutes)).strftime('%Y%m%d%H%M%S +0000')
 
+def assert_aligned(*controls):
+    boxes = [control.bounding_box() for control in controls]
+    centers = [box['y'] + box['height'] / 2 for box in boxes]
+    assert max(centers) - min(centers) < 1, boxes
+
 class Upstream(FixtureHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
@@ -69,6 +74,9 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     other = page(reader,'en-US',1150)
     news = p.get_by_role('button',name='Fixture News A',exact=True)
     music = p.get_by_role('button',name='Fixture Music B',exact=True)
+    expect(other.get_by_role('button', name='Show favorites', exact=True)).to_be_enabled()
+    assert_aligned(other.locator('.channel-searchbox'), other.locator('.channel-favorites-filter'),
+                   other.get_by_role('combobox', name='Group', exact=True))
     star = p.get_by_role('button',name='收藏 Fixture News',exact=True)
     news.press('ArrowDown')
     expect(music).to_be_focused()
@@ -124,8 +132,13 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     expect(source.locator('option:checked')).to_have_text(long_name)
     for browser_page in (p, other):
         browser_page.goto('/live?source=long')
-        picker = browser_page.locator('.live-source select')
+        picker = browser_page.get_by_role('combobox', name='Live source' if browser_page == other else '直播源', exact=True)
         expect(picker).to_have_value('long')
+        manage = browser_page.locator('.live-intro .text-action')
+        if browser_page == other:
+            assert_aligned(browser_page.locator('.live-intro h1'), manage, picker)
+        else:
+            assert_aligned(manage, picker)
         width = picker.bounding_box()['width']
         assert width <= 240, width
         assert browser_page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -179,6 +192,9 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     rail = other.get_by_role('button', name='Expand channel list', exact=True)
     stage = other.locator('.live-viewport')
     expect(collapse).to_be_visible()
+    assert_aligned(other.get_by_role('button', name='Back to channels', exact=True),
+                   other.get_by_role('link', name='Manage sources'),
+                   other.get_by_role('combobox', name='Live source', exact=True))
     docked_width = stage.bounding_box()['width']
     if evidence:
         other.screenshot(path=output/'live-player-docked.png', animations='disabled')
@@ -286,7 +302,7 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
     p.reload()
     expect(source.locator('option:checked')).to_have_text('观测台')
     other.goto('/live?source=' + named_key)
-    expect(other.locator('.live-source select option:checked')).to_have_text('客厅直播')
+    expect(other.get_by_role('combobox', name='Live source', exact=True).locator('option:checked')).to_have_text('客厅直播')
     print('PASS custom source names on add and edit, bulk URL deduplication, legacy source IDs, favorites and bounded 320px/1150px selectors', flush=True)
 
     subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=12',
@@ -334,7 +350,7 @@ with setup(args.binary) as (app, upstream), sync_playwright() as pw:
         device.screenshot(path=output/'live-resume-desktop.png', animations='disabled')
     resume_desktop.press('Enter')
     expect(device.get_by_role('heading', name='Station Sport', exact=True)).to_be_focused()
-    expect(device.locator('.live-source select')).to_have_value('resume')
+    expect(device.get_by_role('combobox', name='Live source', exact=True)).to_have_value('resume')
     device.wait_for_function('!document.querySelector("video").paused && document.querySelector("video").currentTime > 0')
     assert device.locator('video').evaluate('el => el.currentSrc').endswith('?edition=rotated')
     device.get_by_role('button', name='Back to channels', exact=True).click()
