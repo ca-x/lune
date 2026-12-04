@@ -128,13 +128,14 @@ Redis、Valkey 和 Apache Kvrocks 共用一个缓存接口，部署时选择其�
 
 ```sh
 cargo test --locked
-cargo build --release --locked
-python3 scripts/smoke.py target/release/lune
-python3 scripts/data-review.py target/release/lune
+cargo build --locked
+cargo build --locked --manifest-path plugins/qbittorrent/Cargo.toml
+python3 scripts/smoke.py target/debug/lune
+python3 scripts/data-review.py target/debug/lune
 # Python 环境安装 Playwright 和 Chromium，系统安装带 libx264 的 ffmpeg 后
-python3 scripts/browser-smoke.py target/release/lune
+bash scripts/test-browser.sh
 ```
 
-开发 Web 时可运行 `cd web && npm ci && npm run dev`，Vite 将 API 转给本机 3000 端口的 Rust 服务。GitHub Actions 包含格式和 Clippy 检查、测试、桌面和手机 Chromium 播放、Linux amd64/arm64 构建和 GHCR 镜像任务。推送 `v*` 标签触发带 SHA256 校验文件的 GitHub Release。
+开发 Web 时可运行 `cd web && npm ci && npm run dev`，Vite 将 API 转给本机 3000 端口的 Rust 服务。`Test Lune` 在主分支和 PR 上运行格式检查、前端构建与单测、Rust 单测。Chromium、数据库和缓存的集成回归在本地运行。推送 `v*` 标签后，`Release Lune` 自动构建 Linux amd64 和 arm64，发布 GHCR 镜像及带 SHA-256 校验文件的 GitHub Release。
 
 实现对照、可选集成和运行边界见[移植与验收](docs/PORTING.md)。数据库、缓存、恢复与并发测试见[数据一致性审查](docs/DATA.md)。
