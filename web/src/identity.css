@@ -415,6 +415,7 @@
 }
 .site-license-info .settings-tab {
   justify-content: center;
+  font-weight: 650;
 }
 .site-license-info .site-license-panel {
   grid-area: 2 / 1;
