@@ -17,8 +17,9 @@ export const seriesTypes: Option[] = [
   ['series', '剧集', 'TV series'],
   ['animation', '动漫', 'Animation'],
   ['variety', '综艺', 'Variety shows'],
-  ['documentary', '纪录片', 'Documentaries'],
 ];
+export const documentaryType = ['documentary', '纪录片', 'Documentaries'] as const;
+export type DoubanChannel = 'movie' | 'tv' | typeof documentaryType[0];
 const movieRegions: Option[] = [
   ['全部', '全部', 'All'],
   ['华语', '华语', 'Chinese-language'],
@@ -60,10 +61,12 @@ function selection(options: Option[], value: string | null, fallback: string) {
   return options.some(([id]) => id === value) && value !== null ? value : fallback;
 }
 
-export function doubanFilters(params: URLSearchParams, defaultKind = 'movie'): DoubanFilters {
-  const kind = (params.get('kind') ?? defaultKind) === 'tv' ? 'tv' : 'movie';
-  const group = kind === 'tv' ? selection(seriesTypes, params.get('genre'), 'series') : 'series';
-  const mode = params.get('view') === 'tags' ? 'list' : 'categories';
+export function doubanFilters(params: URLSearchParams, defaultChannel: DoubanChannel = 'movie'): DoubanFilters {
+  const requestedKind = params.get('kind');
+  const kind = (requestedKind ?? (defaultChannel === 'movie' ? 'movie' : 'tv')) === 'tv' ? 'tv' : 'movie';
+  const requestedGroup = params.get('genre') ?? (requestedKind === null && defaultChannel === 'documentary' ? 'documentary' : null);
+  const group = kind === 'tv' ? requestedGroup === 'documentary' ? 'documentary' : selection(seriesTypes, requestedGroup, 'series') : 'series';
+  const mode = group !== 'documentary' && params.get('view') === 'tags' ? 'list' : 'categories';
   const regions = doubanRegions(kind, group);
   const tag = selection(doubanCharts(kind, group, mode), params.get('chart'), kind === 'movie' || mode === 'list' ? '热门' : '最近热门');
   return { kind, group, mode, tag, category: selection(regions, params.get('region'), regions[0][0]) };

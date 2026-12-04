@@ -1,8 +1,10 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
 } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -12,18 +14,24 @@ import {
   ChevronLeft,
   ChevronRight,
   ListVideo,
+  PanelRightClose,
+  PanelRightOpen,
+  Play,
   Radio,
   Search,
   Star,
 } from "lucide-react";
-import { usePluginSources } from "./plugins";
-import { query, useApi, message, safeMedia } from "./api";
+import { usePlugins, usePluginSources } from "./plugins";
+import { query, useApi, message, safeMedia, type Source } from "./api";
 import { Button, Empty, More, Problem } from "./ui";
 import { ListSkeleton } from "./ListSkeleton";
 import { useText } from "./preferences";
+import IdentityDialog from "./IdentityDialog";
+import LiveViewport from "./LiveViewport";
 import Media from "./media";
 import ProgrammeGuide from "./LiveProgramme";
 import { useLiveFavorites } from "./useLiveFavorites";
+import { useLiveResume } from "./useLiveResume";
 import "./live.css";
 type Channel = {
   id: string;
@@ -35,6 +43,14 @@ type Channel = {
   playback_url?: string;
   logo: string;
 };
+type ChannelPanel = "docked" | "collapsed" | "floating";
+const desktopLayout = "(min-width: 60rem)";
+function watchDesktopLayout(onChange: () => void) {
+  const viewport = matchMedia(desktopLayout);
+  viewport.addEventListener("change", onChange);
+  return () => viewport.removeEventListener("change", onChange);
+}
+const isDesktopLayout = () => matchMedia(desktopLayout).matches;
 function ChannelMark({ channel }: { channel: Channel }) {
   const [failed, setFailed] = useState("");
   const logo = safeMedia(channel.logo);
@@ -63,11 +79,19 @@ export default function Live() {
     [term, setTerm] = useState(""),
     [group, setGroup] = useState(""),
     [favoritesOnly, setFavoritesOnly] = useState(false),
-    [limit, setLimit] = useState(60);
+    [limit, setLimit] = useState(60),
+    [panel, setPanel] = useState<ChannelPanel>("docked");
+  const desktop = useSyncExternalStore(watchDesktopLayout, isDesktopLayout);
+  const { user } = usePlugins();
   const directory = useRef<HTMLElement>(null),
     favoriteFilter = useRef<HTMLButtonElement>(null),
-    picks = useRef<HTMLDivElement>(null),
+    channelViewport = useRef<HTMLDivElement>(null),
+    channelRail = useRef<HTMLButtonElement>(null),
+    dockedToggle = useRef<HTMLButtonElement>(null),
+    panelFocus = useRef<"rail" | "toggle">(null),
     heading = useRef<HTMLHeadingElement>(null),
+    resumeButton = useRef<HTMLButtonElement>(null),
+    returnToResume = useRef(false),
     lastChannel = useRef(""),
     toPlayer = useRef(false),
     continueOn = useRef(""),
@@ -80,12 +104,14 @@ export default function Live() {
       sources.data?.find((s) => s.key === params.get("source")) ||
       sources.data?.[0];
   const favorites = useLiveFavorites(!!source);
+  const resume = useLiveResume(user, !!source);
+  const channelParam = params.get("channel");
   const listing = useApi<{ data: Channel[] }>(
-      query("/api/live/channels", { source: source?.key }),
+      query("/api/live/channels", { source: source?.key, expectedUser: user }),
       !!source,
     ),
     channels = listing.data?.data || [],
-    index = channels.findIndex((c) => c.id === params.get("channel")),
+    index = channels.findIndex((c) => c.favoriteKey === channelParam || c.id === channelParam),
     current = channels[index],
     groups = [...new Set(channels.map((c) => c.group).filter(Boolean))],
     matches = channels.filter(
@@ -94,17 +120,44 @@ export default function Live() {
         (!favoritesOnly || favorites.selected.has(c.favoriteKey)) &&
         c.name.toLowerCase().includes(term.trim().toLowerCase()),
     );
+  const resumeSource = sources.data?.find((s) => s.key === resume.channel?.source);
+  const resumeListing = useApi<{ data: Channel[] }>(
+    query("/api/live/channels", { source: resumeSource?.key, expectedUser: user }),
+    !!resumeSource && !current,
+  );
+  const resumeChannel = resumeListing.isSuccess
+    ? resumeListing.data.data.find((c) => c.favoriteKey === resume.channel?.channel)
+    : undefined;
+  const visibleChannels = matches.slice(0, limit);
+  const pinnedChannel = current && !visibleChannels.includes(current) ? current : undefined;
+  const presentation = desktop && current ? panel : "docked";
   const groupName = (value: string) =>
     value === "无分组"
       ? t("未分组", "Ungrouped")
       : value === "默认分组"
         ? t("默认分组", "Default group")
         : value;
-  const showDirectory = () => {
+  function openFloating(trigger: HTMLButtonElement) {
+    trigger.focus({ preventScroll: true });
+    setPanel("floating");
+  }
+  const showDirectory = (trigger: HTMLButtonElement) => {
+    if (presentation === "collapsed") {
+      openFloating(trigger);
+      return;
+    }
     const el = directory.current;
     el?.focus({ preventScroll: true });
     el?.scrollIntoView({ block: "start" });
   };
+  useLayoutEffect(() => {
+    const target = panelFocus.current;
+    panelFocus.current = null;
+    if (target) (target === "rail" ? channelRail : dockedToggle).current?.focus({ preventScroll: true });
+  }, [presentation]);
+  useEffect(() => {
+    if (panel === "floating" && (!desktop || !current)) setPanel("collapsed");
+  }, [desktop, current?.id, panel]);
   useEffect(() => {
     if (current) {
       lastChannel.current = current.id;
@@ -114,29 +167,53 @@ export default function Live() {
       }
     } else if (lastChannel.current && directory.current) {
       const channel =
+        (returnToResume.current ? resumeButton.current : null) ??
         document.getElementById(`live-channel-${lastChannel.current}`) ??
         directory.current;
       channel.focus({ preventScroll: true });
       channel.scrollIntoView({ block: "nearest" });
       lastChannel.current = "";
       continueOn.current = "";
+      returnToResume.current = false;
     }
     toPlayer.current = false;
   }, [current?.id]);
-  function tune(channel: Channel, focusPlayer: boolean) {
-    if (!source) return;
+  useLayoutEffect(() => {
+    const viewport = channelViewport.current;
+    const row = current && document.getElementById(`live-channel-${current.id}`);
+    if (!row || !viewport?.contains(row) || viewport.scrollHeight <= viewport.clientHeight) return;
+    const frame = viewport.getBoundingClientRect();
+    const item = row.getBoundingClientRect();
+    if (item.top < frame.top) viewport.scrollTop += item.top - frame.top;
+    else if (item.bottom > frame.bottom) viewport.scrollTop += item.bottom - frame.bottom;
+  }, [current?.id, presentation]);
+  function tune(channel: Channel, focusPlayer: boolean, resumeFrom?: Source) {
+    const target = resumeFrom ?? source;
+    if (!target) return;
+    const floating = presentation === "floating";
+    if (floating) setPanel("collapsed");
     if (channel.id === current?.id) {
       if (focusPlayer) {
-        heading.current?.focus({ preventScroll: true });
-        window.scrollTo(0, 0);
+        const returnToPlayer = () => {
+          heading.current?.focus({ preventScroll: true });
+          window.scrollTo(0, 0);
+        };
+        if (floating) requestAnimationFrame(returnToPlayer);
+        else returnToPlayer();
       }
       return;
     }
+    if (target.key !== source?.key) {
+      setGroup("");
+      setTerm("");
+      setLimit(60);
+    }
+    returnToResume.current ||= !!resumeFrom;
     toPlayer.current = focusPlayer;
     continueOn.current =
-      media.current && !media.current.paused ? channel.id : "";
+      resumeFrom || (media.current && !media.current.paused) ? channel.favoriteKey : "";
     setParams(
-      { source: source.key, channel: channel.id },
+      { source: target.key, channel: channel.favoriteKey },
       {
         replace: !!current,
         state: {
@@ -156,7 +233,7 @@ export default function Live() {
     )
       return;
     const buttons = Array.from(
-      picks.current?.querySelectorAll<HTMLButtonElement>(".channel-pick") ?? [],
+      directory.current?.querySelectorAll<HTMLButtonElement>(".channel-pick") ?? [],
     );
     const index = buttons.indexOf(event.currentTarget);
     const next = buttons[index + (up ? -1 : 1)];
@@ -165,7 +242,51 @@ export default function Live() {
       next.focus();
     }
   }
-  if (favorites.accountChanged)
+  function renderChannel(channel: Channel) {
+    const saved = favorites.selected.has(channel.favoriteKey);
+    const pending = favorites.saving.has(channel.favoriteKey);
+    const chosen = current?.id === channel.id;
+    return (
+      <div className={chosen ? "channel-row chosen" : "channel-row"} key={channel.id}>
+        <button
+          type="button"
+          id={`live-channel-${channel.id}`}
+          aria-pressed={chosen}
+          className="channel-pick"
+          onClick={() => tune(channel, true)}
+          onKeyDown={moveChannelFocus}
+        >
+          <ChannelMark channel={channel} />
+          <span className="channel-text">
+            <strong>{channel.name}</strong>
+            {channel.group && <small>{groupName(channel.group)}</small>}
+          </span>
+          {chosen && <Check size={17} aria-hidden="true" />}
+        </button>
+        {favorites.status.data && (
+          <button
+            type="button"
+            className="channel-favorite"
+            aria-label={t(`收藏 ${channel.name}`, `Favorite ${channel.name}`)}
+            aria-pressed={saved}
+            aria-disabled={pending}
+            onClick={(event) => {
+              if (pending) return;
+              const button = event.currentTarget;
+              void favorites.change(channel.favoriteKey, !saved).then((changed) => {
+                if (changed && (saved || chosen) && favoritesOnly &&
+                    (document.activeElement === button || (!button.isConnected && document.activeElement === document.body)))
+                  favoriteFilter.current?.focus();
+              });
+            }}
+          >
+            <Star size={18} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (favorites.accountChanged || resume.accountChanged)
     return (
       <Problem retry={() => window.location.reload()}>
         {t(
@@ -174,6 +295,141 @@ export default function Live() {
         )}
       </Problem>
     );
+  const channelDirectory = (
+    <section
+      className="live-directory"
+      ref={directory}
+      tabIndex={-1}
+      aria-labelledby="channel-heading"
+    >
+      <div className="channel-heading">
+        <h2 id="channel-heading" className={presentation === "floating" ? "sr-only" : undefined}>{t("频道", "Channels")}</h2>
+        <span>
+          {t(
+            `${matches.length} 个频道`,
+            `${matches.length} ${matches.length === 1 ? "channel" : "channels"}`,
+          )}
+        </span>
+        {current && desktop && (
+          <button
+            ref={dockedToggle}
+            type="button"
+            className={`live-panel-button${presentation === "docked" ? " live-panel-edge" : ""}`}
+            aria-label={presentation === "floating" ? t("固定频道列表", "Dock channel list") : t("收起频道列表", "Collapse channel list")}
+            title={presentation === "floating" ? t("固定频道列表", "Dock channel list") : t("收起频道列表", "Collapse channel list")}
+            onClick={() => {
+              const docking = presentation === "floating";
+              panelFocus.current = docking ? "toggle" : "rail";
+              setPanel(docking ? "docked" : "collapsed");
+            }}
+          >
+            {presentation === "floating" ? <PanelRightOpen size={17} aria-hidden="true" /> : <PanelRightClose size={17} aria-hidden="true" />}
+          </button>
+        )}
+      </div>
+      <div className="channel-filters">
+        <label className="channel-searchbox">
+          <Search size={17} aria-hidden="true" />
+          <input
+            type="search"
+            aria-label={t("搜索频道", "Search channels")}
+            placeholder={t("搜索频道", "Search channels")}
+            value={term}
+            onChange={(e) => {
+              setTerm(e.target.value);
+              setLimit(60);
+            }}
+          />
+        </label>
+        <button
+          type="button"
+          className="channel-favorites-filter secondary"
+          ref={favoriteFilter}
+          aria-pressed={favoritesOnly}
+          disabled={!favorites.status.data}
+          onClick={() => {
+            setFavoritesOnly((value) => !value);
+            setLimit(60);
+          }}
+        >
+          <Star size={16} aria-hidden="true" />
+          {t("只看收藏", "Show favorites")}
+        </button>
+        {!!groups.length && (
+          <select
+            aria-label={t("分组", "Group")}
+            value={group}
+            onChange={(e) => {
+              setGroup(e.target.value);
+              setLimit(60);
+            }}
+          >
+            <option value="">{t("全部分组", "All groups")}</option>
+            {groups.map((g) => (
+              <option key={g} value={g}>
+                {groupName(g)}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      {favorites.status.isError && !favorites.status.data ? (
+        <Problem retry={() => void favorites.status.refetch()}>
+          {t(
+            "暂时无法读取频道收藏。",
+            "Could not load your favorite channels.",
+          )}
+        </Problem>
+      ) : (
+        Boolean(favorites.error) && (
+          <Problem>
+            {t(
+              "无法确认收藏更改，请查看当前状态后再试。",
+              "Could not confirm the favorite change. Check the current state before trying again.",
+            )}
+          </Problem>
+        )
+      )}
+      {listing.isRefetchError && <Problem retry={() => listing.refetch()}>{message(listing.error)}</Problem>}
+      {pinnedChannel && (
+        <section className="live-current-channel" aria-labelledby="live-current-channel-label">
+          <h3 id="live-current-channel-label">{t("正在播放", "Now playing")}</h3>
+          <div className="channels">{renderChannel(pinnedChannel)}</div>
+        </section>
+      )}
+      <div className="channel-viewport" ref={channelViewport}>
+        <div className="channels">{visibleChannels.map(renderChannel)}</div>
+        {matches.length > limit && (
+          <div className="pagination">
+            <Button
+              className="secondary"
+              onPress={() => setLimit((n) => n + 60)}
+            >
+              {t("更多频道", "More channels")} (
+              {Math.min(60, matches.length - limit)})
+            </Button>
+          </div>
+        )}
+        {!matches.length && (
+          <Empty
+            title={
+              favoritesOnly &&
+              !channels.some((channel) =>
+                favorites.selected.has(channel.favoriteKey),
+              )
+                ? t(
+                    "这个直播源还没有收藏频道",
+                    "No favorites in this live source yet",
+                  )
+                : channels.length
+                  ? t("没有匹配的频道", "No matching channels")
+                  : t("暂无频道", "No channels available")
+            }
+          />
+        )}
+      </div>
+    </section>
+  );
   return (
     <div className="live-page">
       <header className="page-intro live-intro">
@@ -202,12 +458,14 @@ export default function Live() {
               {t("直播源", "Live source")}
               <select
                 value={source.key}
+                title={source.name}
                 onChange={(e) => {
                   setGroup("");
                   setTerm("");
                   setLimit(60);
                   lastChannel.current = "";
                   continueOn.current = "";
+                  returnToResume.current = false;
                   setParams({ source: e.target.value });
                 }}
               >
@@ -221,6 +479,22 @@ export default function Live() {
           )}
         </div>
       </header>
+      {!current && resumeSource && resumeChannel && (
+        <button
+          ref={resumeButton}
+          type="button"
+          className="live-resume"
+          onClick={() => tune(resumeChannel, true, resumeSource)}
+        >
+          <ChannelMark channel={resumeChannel} />
+          <span className="channel-text">
+            <small>{t("继续观看", "Continue watching")}</small>
+            <strong>{resumeChannel.name}</strong>
+            <small title={resumeSource.name}>{resumeSource.name}</small>
+          </span>
+          <span className="live-resume-play" aria-hidden="true"><Play size={17} fill="currentColor" /></span>
+        </button>
+      )}
       {sources.isPending || (!sources.isError && source && listing.isPending) ? (
         <section className="live-directory" aria-label={t("频道", "Channels")}>
           <div className="channel-heading"><h2>{t("频道", "Channels")}</h2></div>
@@ -245,35 +519,51 @@ export default function Live() {
           {message(listing.error)}
         </Problem>
       ) : (
-        <div className={`live-layout${current ? " with-player" : ""}`}>
+        <div className={`live-layout${current ? " with-player" : ""}${presentation !== "docked" ? " live-channels-collapsed" : ""}`}>
           {current && (
             <section
               className="live-player"
               aria-labelledby="current-channel-title"
             >
-              <h1
-                id="current-channel-title"
-                ref={heading}
-                tabIndex={-1}
-                aria-live="polite"
-                aria-atomic="true"
-              >
-                {current.name}
-              </h1>
-              <Media
-                key={`${source.key}/${current.id}`}
-                url={current.url}
-                relay={current.playback_url}
-                live
-                title={current.name}
-                autoplay={continueOn.current === current.id}
-                onElement={setMedia}
-              />
+              <header className="live-player-heading">
+                <h1
+                  id="current-channel-title"
+                  ref={heading}
+                  tabIndex={-1}
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  {current.name}
+                </h1>
+                <button
+                  type="button"
+                  className="secondary current-channel-favorite"
+                  aria-pressed={favorites.selected.has(current.favoriteKey)}
+                  disabled={!favorites.status.data}
+                  aria-disabled={favorites.saving.has(current.favoriteKey)}
+                  onClick={() => void favorites.change(current.favoriteKey, !favorites.selected.has(current.favoriteKey))}
+                >
+                  <Star size={16} aria-hidden="true" />
+                  {t("收藏频道", "Favorite channel")}
+                </button>
+              </header>
+              <LiveViewport>
+                <Media
+                  key={`${source.key}/${current.favoriteKey}`}
+                  url={current.url}
+                  relay={current.playback_url}
+                  live
+                  title={current.name}
+                  autoplay={continueOn.current === current.favoriteKey}
+                  onElement={setMedia}
+                  onStarted={() => resume.remember({ source: source.key, channel: current.favoriteKey })}
+                />
+              </LiveViewport>
               <nav
                 className="channel-controls"
                 aria-label={t("切换频道", "Channel controls")}
               >
-                <button type="button" onClick={showDirectory}>
+                <button type="button" onClick={(event) => showDirectory(event.currentTarget)}>
                   <ListVideo size={18} aria-hidden="true" />
                   {t("选台", "Channel list")}
                 </button>
@@ -312,173 +602,31 @@ export default function Live() {
               />
             </section>
           )}
-          <section
-            className="live-directory"
-            ref={directory}
-            tabIndex={-1}
-            aria-labelledby="channel-heading"
-          >
-            <div className="channel-heading">
-              <h2 id="channel-heading">{t("频道", "Channels")}</h2>
-              <span>
-                {t(
-                  `${matches.length} 个频道`,
-                  `${matches.length} ${matches.length === 1 ? "channel" : "channels"}`,
-                )}
-              </span>
-            </div>
-            <div className="channel-filters">
-              <label className="channel-searchbox">
-                <Search size={17} aria-hidden="true" />
-                <input
-                  type="search"
-                  aria-label={t("搜索频道", "Search channels")}
-                  placeholder={t("搜索频道", "Search channels")}
-                  value={term}
-                  onChange={(e) => {
-                    setTerm(e.target.value);
-                    setLimit(60);
-                  }}
-                />
-              </label>
+          {presentation === "docked" ? channelDirectory : (
+            <>
               <button
+                ref={channelRail}
+                className="live-panel-button live-panel-rail"
                 type="button"
-                className="channel-favorites-filter secondary"
-                ref={favoriteFilter}
-                aria-pressed={favoritesOnly}
-                disabled={!favorites.status.data}
-                onClick={() => {
-                  setFavoritesOnly((value) => !value);
-                  setLimit(60);
-                }}
+                aria-label={t("展开频道列表", "Expand channel list")}
+                title={t("展开频道列表", "Expand channel list")}
+                aria-haspopup="dialog"
+                aria-expanded={presentation === "floating"}
+                onClick={(event) => openFloating(event.currentTarget)}
               >
-                <Star size={16} aria-hidden="true" />
-                {t("收藏", "Favorites")}
+                <PanelRightOpen size={17} aria-hidden="true" />
               </button>
-              {!!groups.length && (
-                <select
-                  aria-label={t("分组", "Group")}
-                  value={group}
-                  onChange={(e) => {
-                    setGroup(e.target.value);
-                    setLimit(60);
-                  }}
+              {presentation === "floating" && (
+                <IdentityDialog
+                  title={t("频道", "Channels")}
+                  onDismiss={() => setPanel("collapsed")}
+                  className="live-channel-dialog"
                 >
-                  <option value="">{t("全部分组", "All groups")}</option>
-                  {groups.map((g) => (
-                    <option key={g} value={g}>
-                      {groupName(g)}
-                    </option>
-                  ))}
-                </select>
+                  {channelDirectory}
+                </IdentityDialog>
               )}
-            </div>
-            {favorites.status.isError && !favorites.status.data ? (
-              <Problem retry={() => void favorites.status.refetch()}>
-                {t(
-                  "暂时无法读取频道收藏。",
-                  "Could not load your favorite channels.",
-                )}
-              </Problem>
-            ) : (
-              Boolean(favorites.error) && (
-                <Problem>
-                  {t(
-                    "无法确认收藏更改，请查看当前状态后再试。",
-                    "Could not confirm the favorite change. Check the current state before trying again.",
-                  )}
-                </Problem>
-              )
-            )}
-            {listing.isRefetchError && <Problem retry={() => listing.refetch()}>{message(listing.error)}</Problem>}
-            <div className="channel-viewport">
-              <div className="channels" ref={picks}>
-                {matches.slice(0, limit).map((c) => {
-                  const saved = favorites.selected.has(c.favoriteKey);
-                  const pending = favorites.saving.has(c.favoriteKey);
-                  const chosen = current?.id === c.id;
-                  return (
-                    <div
-                      className={chosen ? "channel-row chosen" : "channel-row"}
-                      key={c.id}
-                    >
-                      <button
-                        type="button"
-                        id={`live-channel-${c.id}`}
-                        aria-pressed={chosen}
-                        className="channel-pick"
-                        onClick={() => tune(c, true)}
-                        onKeyDown={moveChannelFocus}
-                      >
-                        <ChannelMark channel={c} />
-                        <span className="channel-text">
-                          <strong>{c.name}</strong>
-                          {c.group && <small>{groupName(c.group)}</small>}
-                        </span>
-                        {chosen && <Check size={17} aria-hidden="true" />}
-                      </button>
-                      {favorites.status.data && (
-                        <button
-                          type="button"
-                          className="channel-favorite"
-                          aria-label={t(`收藏 ${c.name}`, `Favorite ${c.name}`)}
-                          aria-pressed={saved}
-                          aria-disabled={pending}
-                          onClick={(event) => {
-                            if (pending) return;
-                            const button = event.currentTarget;
-                            void favorites
-                              .change(c.favoriteKey, !saved)
-                              .then((changed) => {
-                                if (
-                                  changed &&
-                                  saved &&
-                                  favoritesOnly &&
-                                  (document.activeElement === button ||
-                                    (!button.isConnected &&
-                                      document.activeElement === document.body))
-                                )
-                                  favoriteFilter.current?.focus();
-                              });
-                          }}
-                        >
-                          <Star size={18} aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-              {matches.length > limit && (
-                <div className="pagination">
-                  <Button
-                    className="secondary"
-                    onPress={() => setLimit((n) => n + 60)}
-                  >
-                    {t("更多频道", "More channels")} (
-                    {Math.min(60, matches.length - limit)})
-                  </Button>
-                </div>
-              )}
-              {!matches.length && (
-                <Empty
-                  title={
-                    favoritesOnly &&
-                    !channels.some((channel) =>
-                      favorites.selected.has(channel.favoriteKey),
-                    )
-                      ? t(
-                          "这个直播源还没有收藏频道",
-                          "No favorites in this live source yet",
-                        )
-                      : channels.length
-                        ? t("没有匹配的频道", "No matching channels")
-                        : t("暂无频道", "No channels available")
-                  }
-                />
-              )}
-            </div>
-          </section>
+            </>
+          )}
         </div>
       )}
     </div>

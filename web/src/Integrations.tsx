@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject, type FormEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import './integrations.css';
 import { Problem, Waiting } from './ui';
@@ -16,11 +16,16 @@ import {
   TvMinimalPlay,
   Library,
   Monitor,
+  QrCode,
   Search,
 } from 'lucide-react';
 import { useText } from './preferences';
 import { client, type Session } from './api';
+import IdentityDialog from './IdentityDialog';
 import { useEnabledSourceKeys, usePlugins } from './plugins';
+import { isLocalOnlyHost } from './tvboxAddress';
+
+const TVBoxQr = lazy(() => import('./TVBoxQr'));
 
 type Site = { id: string; name: string };
 type Item = Site & {
@@ -649,22 +654,31 @@ function TVBox() {
   const t = useText();
   const owner = client.getQueryData<Session>(["/api/session"])?.role === "owner";
   const settings = <Link className="secondary" to="/admin?section=tvbox">{t("设置电视订阅", "TVBox settings")}</Link>;
-  const { list: plugins, permissions } = usePlugins();
+  const { user, list: plugins, permissions } = usePlugins();
   const allowed = permissions?.playback.keys;
   const result = useResource<Status>('/api/tvbox/status', allowed && [...allowed].sort());
   const status = result.data;
   const config = status?.config_url ?? status?.config_path;
-  const [pair, setPair] = useState<{ token: string; config: string }>();
-  const token = pair && pair.config === config ? pair.token : '';
+  const [pair, setPair] = useState<{ token: string; config: string; user: string }>();
+  const token = pair && pair.config === config && pair.user === user ? pair.token : '';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'manual'>('idle');
+  const [showQr, setShowQr] = useState(false);
   const link = useRef<HTMLInputElement>(null);
+  const copyButton = useRef<HTMLButtonElement>(null);
   const verification = useRef<AbortController | null>(null);
+  function selectAddress() {
+    link.current?.focus({ preventScroll: true });
+    link.current?.select();
+  }
   useEffect(() => () => verification.current?.abort(), []);
   useEffect(() => {
-    if (pair) link.current?.focus({ preventScroll: true });
+    if (pair) copyButton.current?.focus({ preventScroll: true });
   }, [pair]);
+  useLayoutEffect(() => {
+    if (copyState === 'manual') selectAddress();
+  }, [copyState]);
   async function verify(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!config) return;
@@ -674,9 +688,11 @@ function TVBox() {
     verification.current = request;
     setError(undefined);
     setBusy(true);
+    setCopyState('idle');
+    setShowQr(false);
     try {
       await read('/api/tvbox/config', request.signal, submitted);
-      if (!request.signal.aborted) setPair({ token: submitted, config });
+      if (!request.signal.aborted) setPair({ token: submitted, config, user });
     } catch (err) {
       if (!request.signal.aborted) setError(err);
     } finally {
@@ -699,17 +715,15 @@ function TVBox() {
     );
   const sites = status.sites.filter(site => allowed.has(site.id));
   const url = new URL(config, location.origin);
+  const localOnly = isLocalOnlyHost(url.hostname);
   if (token) url.searchParams.set('token', token);
   async function copy() {
     try {
       await navigator.clipboard.writeText(url.href);
       setCopyState('copied');
     } catch {
-      setCopyState('manual');
-      requestAnimationFrame(() => {
-        link.current?.focus();
-        link.current?.select();
-      });
+      if (copyState === 'manual') selectAddress();
+      else setCopyState('manual');
     }
   }
   return (
@@ -720,6 +734,17 @@ function TVBox() {
           {t('连接设备', 'Connect a device')}
         </h2>
         {owner && settings}
+        <dl className="int-tv-address">
+          <dt>{t('电视访问地址', 'Address used by the TV')}</dt>
+          <dd>{url.origin}</dd>
+        </dl>
+        {localOnly ? <p className="int-address-warning">{t(
+          '这台设备之外无法访问此地址。请在电视订阅设置中改用电视可访问的局域网 IP 或域名。',
+          'This address only works on this device. In TVBox settings, use a LAN IP or hostname the TV can reach.',
+        )}</p> : <p>{t(
+          '在局域网内使用时，请让电视和手机连接同一网络。',
+          'For a LAN connection, keep your TV and phone on the same network.',
+        )}</p>}
         {!token ? (
           <>
             <p>
@@ -769,11 +794,23 @@ function TVBox() {
                   onFocus={(e) => e.currentTarget.select()}
                 />
               </label>
-              <button className="secondary" onClick={copy}>
-                <Copy size={15} />
+              <button ref={copyButton} type="button" className="secondary" onClick={copy}>
+                <Copy size={15} aria-hidden="true" />
                 {t('复制地址', 'Copy URL')}
               </button>
+              <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setShowQr(true)}>
+                <QrCode size={15} aria-hidden="true" />
+                {t('显示二维码', 'Show QR code')}
+              </button>
             </div>
+            {showQr && <IdentityDialog title={t('TVBox 订阅二维码', 'TVBox subscription QR code')}
+              className="int-tv-qr" onDismiss={() => setShowQr(false)}>
+              <p>{t(
+                '用手机扫描获取地址。支持扫码导入的客户端也可直接使用。',
+                'Scan with your phone to get the URL, or import it with a TVBox client that supports scanning.',
+              )}</p>
+              <Suspense fallback={<Waiting />}><TVBoxQr address={url.href} /></Suspense>
+            </IdentityDialog>}
             {copyState !== 'idle' && (
               <p role="status">
                 {copyState === 'copied'
@@ -789,6 +826,7 @@ function TVBox() {
               onClick={() => {
                 setPair(undefined);
                 setCopyState('idle');
+                setShowQr(false);
               }}
             >
               {t('清除本页令牌', 'Clear token from this page')}

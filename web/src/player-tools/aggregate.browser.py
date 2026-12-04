@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from threading import Event
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -25,20 +26,39 @@ TITLE = 'Lunar Orbit'
 class Catalog(FixtureHandler):
     def do_GET(self):
         url = urlsplit(self.path)
+        gates = getattr(self.server, 'recovery_gates', {})
         if url.path.startswith('/cms/'):
             source = url.path.split('/')[-1]
             params = parse_qs(url.query)
             detail = 'ids' in params
             if not detail:
+                if source in gates:
+                    gates[source].wait(12)
                 time.sleep(self.server.delays.get(source, 0))
-            movie = self.server.origin + ('/missing.mp4' if source == 'damaged' else '/media/film.mp4')
-            labels = ['02', '01'] if source == 'late' else ['01', '02']
+            elif source == 'ambiguous' and gates:
+                gates['mismatched'].set()
+            movie = self.server.origin + {
+                'damaged': '/missing.mp4', 'interrupted': '/media/interrupted.m3u8',
+                'mismatched': '/media/short.mp4',
+            }.get(source, '/media/film.mp4')
+            labels = ['02', '01'] if source in ('late', 'mismatched') else ['01', '02']
+            if source == 'ambiguous':
+                labels = ['02', 'Episode 2']
             row = {'vod_id': 71, 'vod_name': TITLE, 'vod_year': '2018' if source == 'remake' else '2026',
                    'vod_play_url': '#'.join(label + '$' + movie for label in labels)}
             if detail and source == 'empty':
                 row['vod_play_url'] = ''
             rows = [] if source.startswith('fail') or (source == 'pinned' and not detail) else [row]
             self.reply(json.dumps({'list': rows, 'page': 1, 'pagecount': 1}).encode(), 'application/json')
+        elif url.path.startswith('/media/interrupted') or url.path == '/media/short.mp4':
+            name = Path(url.path).name
+            if name == 'short.mp4' and gates:
+                gates['late'].set()
+            if name.endswith('.ts') and int(name.removeprefix('interrupted').removesuffix('.ts')) >= 3:
+                if self.server.interrupted.wait(20):
+                    self.reply(b'segment unavailable', 'text/plain', 503)
+                    return
+            self.media(self.server.media_dir / name)
         else:
             super().do_GET()
 
@@ -143,7 +163,7 @@ def mobile(app, browser, options):
         start = time.monotonic()
         page.goto(address(app), wait_until='domcontentloaded')
         expect(page.locator('.aggregate-status')).to_contain_text('正在连接 Pinned')
-        assert page.locator('.aggregate-loading-signal').evaluate("el => getComputedStyle(el, '::after').animationName") == 'none'
+        assert page.locator('.aggregate-loading .loading-mascot > span').evaluate("el => getComputedStyle(el).animationName") == 'none'
         page.locator('.aggregate-options summary').press('Enter')
         if options.evidence:
             page.screenshot(path=options.evidence / 'lune-aggregate-search-zh.png')
@@ -287,13 +307,106 @@ def search_deadline(app, browser, options):
         ctx.close()
 
 
+def interrupted_playback(app, upstream, browser, options, *, paused=False, exhausted=False):
+    upstream.interrupted = Event()
+    # Hold alternatives until the earlier candidate reaches the check this scenario exercises.
+    upstream.recovery_gates = {'mismatched': Event(), 'late': Event()}
+    upstream.delays.update(ambiguous=.05, mismatched=.25, late=.75)
+    sites = ['interrupted', 'ambiguous', 'mismatched']
+    if not exhausted:
+        sites.append('late')
+    cfg = upstream.config()
+    cfg['api_site'] = {s: {'name': s.title(), 'api': upstream.origin + '/cms/' + s} for s in sites}
+    app.client.json(CONFIG, method='PUT', data=cfg)
+    state = {'fromCatalog': True, 'resolvedSource': hint('interrupted')} if exhausted else None
+    ctx, page, errors, reads = launch(app, browser, options, 'en-US', 1150, state)
+    requests = []
+    if options.evidence:
+        ctx.add_init_script("""
+          window.mediaEvents = [];
+          for (const name of ['loadedmetadata', 'play', 'playing', 'pause', 'seeking', 'seeked', 'waiting', 'timeupdate', 'error', 'emptied']) {
+            document.addEventListener(name, ({ target: v }) => {
+              if (v instanceof HTMLVideoElement) window.mediaEvents.push({
+                name, src: v.currentSrc.split('/').at(-1), time: v.currentTime, duration: v.duration,
+                ready: v.readyState, paused: v.paused, at: Math.round(performance.now())
+              });
+            }, true);
+          }
+        """)
+
+    def read(req):
+        path = urlsplit(req.url).path
+        if path.startswith('/api/search'):
+            requests.append('search')
+        if path.startswith('/api/media/relay/') and path.endswith('.m3u8'):
+            requests.append('relay')
+
+    page.on('request', read)
+    try:
+        route = {} if exhausted else {'source': 'interrupted', 'id': 71}
+        page.goto(address(app, episode=2, t=1, **route), wait_until='domcontentloaded')
+        if not exhausted:
+            page.wait_for_function("document.querySelector('video')?.readyState >= 2")
+            page.get_by_role('button', name='Play', exact=True).click()
+        stable(page, 'interrupted')
+        position, _, _ = frames(page)
+        assert position >= 1 and reads == ['interrupted'] and 'search' not in requests, (position, reads, requests)
+        if paused:
+            page.get_by_role('button', name='Pause', exact=True).click()
+        upstream.interrupted.set()
+        if paused:
+            expect(page.get_by_text('Cannot play this stream.', exact=False)).to_be_visible(timeout=30000)
+            assert reads == ['interrupted'] and 'search' not in requests and 'relay' in requests, (reads, requests)
+            assert page.locator('video').evaluate('v => v.paused')
+            print('PASS paused video still tries its signed relay and keeps manual retry without searching', flush=True)
+        elif exhausted:
+            expect(page.get_by_role('status').filter(has_text='No other source could resume this episode.')).to_be_visible(timeout=30000)
+            expect(page.get_by_role('button', name='Switch source', exact=True)).to_be_visible()
+            assert reads == ['interrupted', 'ambiguous', 'mismatched'], reads
+            assert parse_qs(urlsplit(page.url).query)['episode'] == ['2'] and 'source=interrupted' in page.url
+            print('PASS no unique compatible alternative, original episode and manual source selection retained', flush=True)
+        else:
+            stable(page, 'late')
+            continued, decoded, _ = frames(page)
+            assert reads == ['interrupted', 'ambiguous', 'mismatched', 'late'], reads
+            assert requests.index('relay') < requests.index('search'), requests
+            assert -.1 <= continued - position < 6 and decoded > 2, (position, continued, decoded)
+            assert parse_qs(urlsplit(page.url).query)['episode'] == ['1']
+            expect(page.get_by_role('button', name='Episode 1 · Episode 2', exact=True)).to_have_attribute('aria-current', 'true')
+            print(f'PASS decoded interrupted HLS, signed relay first, unsuitable sources skipped, reordered episode 02 resumed from {position:.2f}s to {continued:.2f}s', flush=True)
+        assert not errors, errors
+    finally:
+        if options.evidence:
+            name = 'exhausted' if exhausted else 'paused' if paused else 'resumed'
+            (options.evidence / f'playback-{name}.json').write_text(json.dumps({
+                'requests': requests, 'reads': reads, 'events': page.evaluate('window.mediaEvents'),
+            }, indent=2))
+        upstream.interrupted.set()
+        for gate in upstream.recovery_gates.values():
+            gate.set()
+        ctx.close()
+
+
+def make_interruption_media(upstream):
+    source = str(upstream.media_dir / 'film.mp4')
+    subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-i', source, '-c:a', 'copy',
+                    '-c:v', 'libx264', '-threads', '1', '-g', '48', '-sc_threshold', '0',
+                    '-hls_time', '2', '-hls_list_size', '0', '-hls_segment_filename',
+                    str(upstream.media_dir / 'interrupted%d.ts'), str(upstream.media_dir / 'interrupted.m3u8')], check=True)
+    subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-i', source, '-t', '6',
+                    '-c', 'copy', '-movflags', '+faststart', str(upstream.media_dir / 'short.mp4')], check=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('--chromium', type=Path)
     parser.add_argument('--dist', type=Path)
     parser.add_argument('--evidence', type=Path)
+    parser.add_argument('--interruption-only', action='store_true')
     opts = parser.parse_args()
+    if opts.evidence:
+        opts.evidence.mkdir(parents=True, exist_ok=True)
     with setup(opts.binary.resolve()) as (app, upstream), sync_playwright() as pw:
         upstream.RequestHandlerClass = Catalog
         upstream.delays = {'empty': .15, 'damaged': .7, 'fast': 1.8, 'late': 5, 'stalled': 5}
@@ -307,7 +420,12 @@ if __name__ == '__main__':
         app.client.json(CONFIG, method='PUT', data=cfg)
         browser = pw.chromium.launch(executable_path=opts.chromium, args=["--autoplay-policy=document-user-activation-required"])
         try:
-            for test_case in [english, mobile, stalled_media, exhausted, search_card, reload_and_resume, search_deadline]:
-                test_case(app, browser, opts)
+            if not opts.interruption_only:
+                for test_case in [english, mobile, stalled_media, exhausted, search_card, reload_and_resume, search_deadline]:
+                    test_case(app, browser, opts)
+            make_interruption_media(upstream)
+            interrupted_playback(app, upstream, browser, opts)
+            interrupted_playback(app, upstream, browser, opts, paused=True)
+            interrupted_playback(app, upstream, browser, opts, exhausted=True)
         finally:
             browser.close()

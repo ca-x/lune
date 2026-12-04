@@ -8,6 +8,7 @@ import {
   jump,
   keepSpeed,
   playerKeys,
+  savedSeekStep,
   savedValue,
   seekStep,
   storeValue,
@@ -31,9 +32,7 @@ export function PlaybackPanel({
   open,
   togglePlayback,
 }: PlayerToolsProps & { t: Text; open: boolean; togglePlayback: (video: HTMLVideoElement) => void }) {
-  const [step, setStep] = useState(() =>
-    seekStep(savedValue("lune.seekStep") ?? savedValue("seek_time")),
-  );
+  const [step, setStep] = useState(savedSeekStep);
   const parallel = useParallelSources();
   const smart = usePluginEnabled("smart-source");
   const mode = useProbeMode();

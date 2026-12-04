@@ -40,11 +40,12 @@ import PlayerTools from "./PlayerTools";
 import { signedRelayUrl, useMirrorSupport } from "./smartSources";
 import { useEpisodeMirror } from "./player-tools/parallel";
 import { storeValue } from "./player-tools/playback";
+import { useWebFullscreen } from "./player-tools/useWebFullscreen";
 import { localVideoKey } from "./player-tools/localVideo";
 import AggregatePlayer, {
-  type AggregateMatches,
-  type AggregatePlayback,
+  type PlaybackSelection,
 } from "./AggregatePlayer";
+import type { PlaybackPosition } from "./sourceEpisodes";
 import { SwitchSource } from "./SourceChoice";
 import { EpisodePicker, episodeName } from "./player-tools/EpisodePicker";
 import "./player-tools/cinema.css";
@@ -134,6 +135,9 @@ function Watch({
   revision,
   startup,
   matches,
+  target,
+  paused,
+  onInterruption,
   child = false,
 }: {
   film: Film;
@@ -141,14 +145,16 @@ function Watch({
   initial: number;
   user: string;
   revision?: string;
-  startup?: AggregatePlayback;
-  matches?: AggregateMatches;
+  startup?: PlaybackSelection["startup"];
+  matches?: PlaybackSelection["matches"];
+  target?: PlaybackSelection["target"];
+  paused?: boolean;
+  onInterruption?: PlaybackSelection["onInterruption"];
   child?: boolean;
 }) {
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
-  const stage = useRef<HTMLDivElement>(null);
-  const webToggle = useRef<HTMLButtonElement>(null);
-  const [webFullscreen, setWebFullscreen] = useState(false);
+  const [choosingSource, setChoosingSource] = useState(false);
+  const { stage, webToggle, webFullscreen, toggleWebFullscreen } = useWebFullscreen();
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   const [fullscreenError, setFullscreenError] = useState(false);
   useEffect(() => {
@@ -158,46 +164,6 @@ function Watch({
     document.addEventListener("fullscreenchange", sync);
     return () => document.removeEventListener("fullscreenchange", sync);
   }, []);
-  useEffect(() => {
-    if (!webFullscreen || !stage.current) return;
-    const player = stage.current;
-    const siblings: HTMLElement[] = [];
-    // Keep the underlying page outside the tab order while the player fills the viewport.
-    for (
-      let node: HTMLElement | null = player;
-      node?.parentElement;
-      node = node.parentElement
-    ) {
-      for (const sibling of node.parentElement.children) {
-        if (
-          sibling !== node &&
-          sibling instanceof HTMLElement &&
-          !sibling.inert
-        ) {
-          sibling.inert = true;
-          siblings.push(sibling);
-        }
-      }
-      if (node.parentElement === document.body) break;
-    }
-    function escape(event: KeyboardEvent) {
-      if (
-        event.key === "Escape" &&
-        !document.fullscreenElement &&
-        !event.defaultPrevented
-      ) {
-        setWebFullscreen(false);
-        webToggle.current?.focus();
-      }
-    }
-    player.addEventListener("keydown", escape);
-    return () => {
-      player.removeEventListener("keydown", escape);
-      siblings.forEach((sibling) => {
-        sibling.inert = false;
-      });
-    };
-  }, [webFullscreen]);
   async function toggleNativeFullscreen() {
     const el = stage.current;
     if (!el) return;
@@ -230,8 +196,11 @@ function Watch({
   });
   const explicit = explicitEpisode(params),
     seek = explicitTime(params),
-    loc = useLocation(),
-    episode = Math.max(1, Math.min(episodes.length, explicit ?? initial));
+    loc = useLocation();
+  const provisional = !!target && !!startup;
+  const continuing = target && (provisional || target.locationKey === loc.key ||
+    params.get("source") !== film.source || params.get("id") !== film.id);
+  const episode = Math.max(1, Math.min(episodes.length, continuing ? target.episode : explicit ?? initial));
   const canonical = signedRelayUrl(film.playback_urls?.[episode - 1]) ||
     (child ? signedRelayUrl(episodes[episode - 1]) : undefined);
   const mirrorUrl =
@@ -243,7 +212,7 @@ function Watch({
     ? { url: mirrorUrl, playbackAvailable: mirrorSupport === "available", ...mirrorChoice }
     : undefined;
   const [autoplayEpisode, setAutoplayEpisode] = useState(
-    (startup?.autoplay ?? loc.state?.autoplay) ? episode : 0,
+    (startup?.autoplay ?? (!paused && loc.state?.autoplay)) ? episode : 0,
   );
   const [speed, setSpeed] = useState(() => {
       try {
@@ -270,6 +239,21 @@ function Watch({
     search_title: film.title,
     total_episodes: episodes.length,
   };
+  function savePosition(seconds: number, duration: number) {
+    if (!canSave || provisional) return;
+    remember(user, key, {
+      ...base,
+      revision,
+      save_time: Date.now(),
+      index: episode,
+      play_time: Math.floor(seconds),
+      total_time: Math.floor(duration),
+    });
+  }
+  function recover(position: PlaybackPosition) {
+    if (position.seconds >= 1) savePosition(position.seconds, position.duration);
+    onInterruption?.(film, episode, position);
+  }
   async function favorite() {
     setBusy(true);
     setError("");
@@ -324,9 +308,10 @@ function Watch({
       <nav className="cinema-nav" aria-label={t("影片操作", "Title actions")}>
         <PlayerBackLink child={child} />
         <div className="cinema-actions">
-          {!child && (
+          {!child && !provisional && (
             <>
-              <SwitchSource film={film} episode={episode} video={video} matches={matches} />
+              <SwitchSource film={film} episode={episode} video={video} matches={matches}
+                onOpenChange={setChoosingSource} />
               <WatchTogether film={film} episode={episode} />
             </>
           )}
@@ -373,7 +358,7 @@ function Watch({
               )}
             </div>
           </div>
-          {episode < episodes.length && (
+          {!provisional && episode < episodes.length && (
             <button
               className="cinema-next"
               onClick={() => selectEpisode(episode + 1)}
@@ -410,10 +395,7 @@ function Watch({
                       webToggle={webToggle}
                       webFullscreen={webFullscreen}
                       nativeFullscreen={nativeFullscreen}
-                      changeWebFullscreen={() => {
-                        setWebFullscreen(!webFullscreen);
-                        webToggle.current?.focus();
-                      }}
+                      changeWebFullscreen={toggleWebFullscreen}
                       changeNativeFullscreen={toggleNativeFullscreen}
                       speed={speed}
                       changeSpeed={(value) => {
@@ -431,6 +413,7 @@ function Watch({
                   onFailure: startup.onFailure,
                 }
               }
+              onInterruption={onInterruption && !choosingSource ? recover : undefined}
               onEnd={() => {
                 if (autoNext && episode < episodes.length) {
                   setAutoplayEpisode(episode + 1);
@@ -444,27 +427,18 @@ function Watch({
               relay={child ? undefined : canonical}
               localKey={child ? undefined : localVideoKey(user, film.source, film.id, episode)}
               poster={artwork?.url}
-              seek={explicit && explicit !== episode ? 0 : seek}
+              seek={continuing ? undefined : explicit && explicit !== episode ? 0 : seek}
               onSeekApplied={
-                !startup &&
+                !startup && !continuing &&
                 (seek !== undefined ||
                   (explicit !== undefined && explicit !== episode))
                   ? () => choose(episode)
                   : undefined
               }
+              resumeFrom={continuing ? target.position : undefined}
               resume={record?.index === episode ? record.play_time : 0}
               speed={child ? 1 : speed}
-              onProgress={(seconds, duration) =>
-                canSave &&
-                remember(user, key, {
-                  ...base,
-                  revision,
-                  save_time: Date.now(),
-                  index: episode,
-                  play_time: Math.floor(seconds),
-                  total_time: Math.floor(duration),
-                })
-              }
+              onProgress={savePosition}
             />
           ) : (
             <Empty title={t("暂无可播放的剧集", "No playable episodes")} />
@@ -476,7 +450,7 @@ function Watch({
           )}
         </div>
       </div>
-      {episodes.length > 1 && (
+      {!provisional && episodes.length > 1 && (
         <EpisodePicker
           count={episodes.length}
           titles={film.episodes_titles}
@@ -520,14 +494,12 @@ function SourcePlayer({
   verified,
   startup,
   matches,
+  target,
+  paused,
+  onInterruption,
   childUsername,
   childRevision,
-}: {
-  source: string;
-  id: string;
-  verified?: Film;
-  startup?: AggregatePlayback;
-  matches?: AggregateMatches;
+}: PlaybackSelection & {
   childUsername?: string;
   childRevision?: string;
 }) {
@@ -557,11 +529,11 @@ function SourcePlayer({
     time = explicitTime(params);
   useEffect(() => {
     if (
-      (!history.isPending || (requested !== undefined && time !== undefined)) &&
+      (target || !history.isPending || (requested !== undefined && time !== undefined)) &&
       start?.key !== key
     )
-      setStart({ key, index: requested || record?.index || 1 });
-  }, [history.isPending, key, record, start, requested, time]);
+      setStart({ key, index: requested || target?.episode || record?.index || 1 });
+  }, [history.isPending, key, record, start, requested, target, time]);
   useEffect(() => {
     if (!startup || !history.isPending || start?.key === key) return;
     // A slow history service must not exhaust otherwise playable sources.
@@ -591,6 +563,9 @@ function SourcePlayer({
         film={film}
         startup={startup}
         matches={matches}
+        target={target}
+        paused={paused}
+        onInterruption={onInterruption}
         record={record}
         initial={start.index}
         user={user}
@@ -644,6 +619,8 @@ function AdultPlayer() {
       </Problem>
     );
   const resolved = loc.state?.resolvedSource;
+  const term = params.get("stitle")?.trim() || title;
+  const year = params.get("year") || undefined;
   if (
     title.trim() &&
     (!source ||
@@ -652,8 +629,6 @@ function AdultPlayer() {
         id === resolved?.id &&
         title === resolved?.title))
   ) {
-    const term = params.get("stitle")?.trim() || title,
-      year = params.get("year") || undefined;
     return (
       <AggregatePlayer
         key={JSON.stringify([title, term, year])}
@@ -662,16 +637,7 @@ function AdultPlayer() {
         year={year}
         back={<PlayerBackLink />}
       >
-        {(film, matches, startup) => (
-          <SourcePlayer
-            key={JSON.stringify([film.source, film.id])}
-            source={film.source}
-            id={film.id}
-            verified={film}
-            matches={matches}
-            startup={startup}
-          />
-        )}
+        {renderSelection}
       </AggregatePlayer>
     );
   }
@@ -697,5 +663,24 @@ function AdultPlayer() {
         )}
       </Problem>
     );
-  return <SourcePlayer source={source} id={id} />;
+  const directKey = typeof loc.state?.directPlaybackKey === "string"
+    ? loc.state.directPlaybackKey
+    : JSON.stringify([source, id]);
+  return (
+    <AggregatePlayer
+      key={directKey}
+      direct={{ source, id }}
+      directKey={directKey}
+      title={title}
+      term={term}
+      year={year}
+      back={<PlayerBackLink />}
+    >
+      {renderSelection}
+    </AggregatePlayer>
+  );
+}
+
+function renderSelection(selection: PlaybackSelection) {
+  return <SourcePlayer key={JSON.stringify([selection.source, selection.id])} {...selection} />;
 }

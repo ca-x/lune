@@ -21,7 +21,15 @@ The screenshots show a local demo collection of photo essays made from [NASA arc
 | Professional | 200 | 5 | Set by the signed license | One exact hostname required |
 | Ultimate | Unlimited | Unlimited | Set by the signed license | One exact hostname or `*` for any domain |
 
-Account capacity includes children, administrators and accounts created by external sign-in. The deployment owner has a separate account. To upgrade, sign in as the owner and open **Site management → About → Import license**. LUNE verifies the `.vk` file offline and applies it immediately. It stores the license at `$DATA_DIR/lune-license.vk`. Keep this file separately when migrating an installation or restoring an encrypted data snapshot. Select the information icon in About to compare editions.
+Account capacity includes children, administrators and accounts created by external sign-in. The deployment owner has a separate account. Open the gear on the **Site license** card in **Administration → About** to manage the license.
+
+| Action | What it does |
+| --- | --- |
+| Import | Choose a `.vk` file and confirm the import. LUNE verifies it offline, stores it at `$DATA_DIR/lune-license.vk` and applies it immediately. |
+| Remove | Remove the file and return to Selfhost. Existing accounts and watch history stay in place. Adjust account counts first if they exceed the Selfhost limits. |
+| Set an expiry reminder | Professional and Ultimate prompt the site owner when they expire. Set how many days ahead to show the reminder. The dialog can pause reminders until tomorrow or for a set number of days. |
+
+Keep the license file separately when migrating an installation or restoring an encrypted data snapshot. Select the information icon next to Site license in About to see your current license and compare editions.
 
 An exact-domain license also allows local addresses, `heiyu.space` and its subdomains. Set `SITE_BASE` to the primary site origin and preserve the original `Host` and visitor protocol in the reverse proxy. On an unlicensed hostname LUNE shows a domain notice and denies sign-in, existing sessions, media requests and playback synchronization. On expiry, existing accounts can continue on the permitted domains. New accounts are subject to Selfhost capacity until a renewed license is installed.
 
@@ -61,10 +69,12 @@ cargo build --release --locked
 ## Add your first source
 
 1. Open the account menu and choose **Administration → Playback sources → Configuration**.
-2. Open **Import sources from a subscription**. Enter an HTTP(S) address serving JSON or Base58-encoded JSON and select **Fetch subscription**. You can also add an Apple CMS JSON endpoint or an M3U playlist under **Add a video or live TV source**.
+2. Open **Import sources from a subscription**. Enter an HTTP(S) address serving JSON or Base58-encoded JSON and select **Fetch subscription**. You can also add an Apple CMS JSON endpoint or an M3U or TXT live playlist under **Add a video or live TV source**.
 3. Review the draft, select **Save configuration** and return to the library. Enable daily refresh to pick up subscription changes. Sources you add manually are retained.
 
-Search displays each source as soon as it responds. Playback supports HLS, progressive video and browser-decodable FLV/MPEG-TS streams. You can retry a failed stream or look for the same title on another source. Live TV can display each channel's XMLTV schedule. When you switch sources, LUNE matches the episode and resumes at your position. If the episode lists differ and there is no clear match, you can pick an episode to play from the beginning. Returning to search restores the results, filters and scroll position.
+Search displays each source as soon as it responds. Playback supports HLS, progressive video and browser-decodable FLV/MPEG-TS streams. You can retry a failed stream or look for the same title on another source. When you switch sources, LUNE matches the episode and resumes at your position. If the episode lists differ and there is no clear match, you can pick an episode to play from the beginning. Returning to search restores the results, filters and scroll position.
+
+Live TV can display each channel's XMLTV schedule. **Continue watching** takes you to the current broadcast of the last channel you started watching, including when you sign in from another device.
 
 The sign-in page displays the bundled Earthrise photograph by default. In Appearance, choose Moonlight, Tide or Amber. Each palette supports light, dark and system appearance. The browser saves your preferences and synchronizes them across open tabs.
 

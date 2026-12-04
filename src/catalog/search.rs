@@ -7,11 +7,14 @@ use axum::response::{
     sse::{Event, KeepAlive},
 };
 use futures_util::{StreamExt, stream};
+use pinyin::ToPinyinMulti;
+use serde::Serialize;
 use std::{
     collections::HashSet,
     convert::Infallible,
     time::{SystemTime, UNIX_EPOCH},
 };
+use unicode_normalization::UnicodeNormalization;
 
 async fn from_site(
     state: &AppState,
@@ -262,4 +265,166 @@ pub(super) async fn suggestions(
     Ok(Json(
         json!({"suggestions":suggestions.into_iter().take(8).map(|(_,v)|v).collect::<Vec<_>>()}),
     ))
+}
+
+#[derive(Serialize)]
+struct QuickTitle<'a> {
+    id: String,
+    title: String,
+    year: String,
+    source: &'a str,
+    source_name: &'a str,
+}
+
+fn normalized_title(value: &str) -> String {
+    fast2s::convert(
+        &value
+            .nfkc()
+            .flat_map(char::to_lowercase)
+            .collect::<String>(),
+    )
+}
+
+fn title_rank(title: &str, query: &str, initials: &str) -> Option<u8> {
+    let title = normalized_title(title);
+    if title == query {
+        return Some(0);
+    }
+    if title.starts_with(query) {
+        return Some(1);
+    }
+    if title.contains(query) {
+        return Some(2);
+    }
+    if !(2..=32).contains(&initials.len())
+        || !initials.starts_with(|c: char| c.is_ascii_lowercase())
+        || !initials.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    let letters: Vec<_> = title.chars().filter(|c| c.is_alphanumeric()).collect();
+    letters
+        .windows(initials.len())
+        .enumerate()
+        .find_map(|(position, part)| {
+            let matched = part.iter().zip(initials.bytes()).all(|(c, b)| {
+                *c == char::from(b)
+                    || c.to_pinyin_multi().is_some_and(|syllables| {
+                        syllables
+                            .into_iter()
+                            .any(|p| p.first_letter().as_bytes() == [b])
+                    })
+            });
+            matched.then_some(if letters.len() == initials.len() {
+                3
+            } else if position == 0 {
+                4
+            } else {
+                5
+            })
+        })
+}
+
+pub(super) async fn quick_titles(
+    State(state): State<AppState>,
+    cfg: Sources,
+    Query(query): Query<Params>,
+) -> Result<Json<Value>> {
+    if cfg.child.is_some() {
+        return Err(Failure(StatusCode::FORBIDDEN, "Not allowed in kids mode"));
+    }
+    let q = field(&query, "q")?.trim();
+    if q.chars().take(151).count() > 150 {
+        return Err(Failure(StatusCode::BAD_REQUEST, "Search term is too long"));
+    }
+    let query = normalized_title(q);
+    let initials = query.replace(char::is_whitespace, "");
+    // Use the same cache keys as the first library page. Bound cold lookups so
+    // opening search cannot fan out across a large subscription.
+    let tasks: Vec<_> = cfg
+        .sites
+        .iter()
+        .filter(|site| site.child_allowed())
+        .take(12)
+        .enumerate()
+        .map(|(index, site)| {
+            let fetch = cms::payload(&state, site, cfg.ttl, &[("ac", "videolist"), ("pg", "1")]);
+            async move { (index, site, fetch.await) }
+        })
+        .collect();
+    let mut available = tasks.is_empty();
+    let mut requests = stream::iter(tasks).buffer_unordered(6);
+    let mut matches = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(1800);
+    while let Ok(Some((index, site, response))) =
+        tokio::time::timeout_at(deadline, requests.next()).await
+    {
+        let Ok(data) = response else { continue };
+        available = true;
+        let categories = cms::categories(&data);
+        let restricted: HashSet<_> = categories
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|category| cms::adult_item(category))
+            .map(|category| cms::text(category, &["type_id"]))
+            .collect();
+        for (position, row) in cms::items(&data).iter().take(100).enumerate() {
+            if cms::adult_item(row) || restricted.contains(&cms::text(row, &["type_id"])) {
+                continue;
+            }
+            let title = cms::text(row, &["vod_name", "title"]);
+            if title.chars().take(151).count() > 150 {
+                continue;
+            }
+            let Some(rank) = title_rank(&title, &query, &initials) else {
+                continue;
+            };
+            let id = cms::text(row, &["vod_id", "id"]);
+            if cms::validate_id(&id).is_err() {
+                continue;
+            }
+            matches.push((
+                rank,
+                index,
+                position,
+                QuickTitle {
+                    id,
+                    title,
+                    year: cms::text(row, &["vod_year", "year"]),
+                    source: &site.key,
+                    source_name: &site.name,
+                },
+            ));
+        }
+    }
+    if !available {
+        return Err(super::UPSTREAM);
+    }
+    matches.sort_unstable_by_key(|(rank, source, position, _)| (*rank, *source, *position));
+    let mut seen = HashSet::new();
+    let items: Vec<_> = matches
+        .into_iter()
+        .map(|(_, _, _, item)| item)
+        .filter(|item| seen.insert((item.source, item.id.clone())))
+        .take(8)
+        .collect();
+    Ok(Json(json!({"items": items})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_title_matches_exact_prefix_and_polyphonic_initials() {
+        assert_eq!(title_rank("The ddjh film", "ddjh", "ddjh"), Some(2));
+        assert_eq!(title_rank("流浪地球 2", "流浪地球", "流浪地球"), Some(1));
+        assert_eq!(title_rank("流浪地球", "流浪地球", "流浪地球"), Some(0));
+        assert_eq!(title_rank("流浪地球 2", "lldq2", "lldq2"), Some(3));
+        assert_eq!(title_rank("重慶森林", "cqsl", "cqsl"), Some(3));
+        assert_eq!(title_rank("我在重庆森林", "cqsl", "cqsl"), Some(5));
+        assert_eq!(title_rank("重庆森林", "z", "z"), None);
+        assert_eq!(normalized_title("ＡＢＣ　重慶"), "abc 重庆");
+    }
 }

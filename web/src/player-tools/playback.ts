@@ -17,6 +17,10 @@ export function seekStep(raw: string | null) {
   return Number.isInteger(step) && step >= 3 && step <= 60 ? step : 10;
 }
 
+export function savedSeekStep() {
+  return seekStep(savedValue("lune.seekStep") ?? savedValue("seek_time"));
+}
+
 export function adjacentEpisode(
   params: URLSearchParams,
   episode: number,

@@ -19,6 +19,7 @@ GROUPS = ['movies', 'series', 'animation', 'variety']
 PARAMS = {'全部': ('movie', '热门'), 'tv': ('tv', 'tv'),
           'tv_animation': ('tv', 'tv'), 'show': ('tv', 'show')}
 TITLES = ['静海漫步', '地出', '极光轨道', '火星落日', '环绕土星', '海王星的颜色']
+DOCUMENTARY = '群星的诞生'
 POSTER_IDS = ['as11-40-5903', 'as08-14-2383', 'iss035e008716', 'PIA07997', 'PIA11141', 'PIA00057']
 YEARS = [1969, 1968, 2013, 2005, 2008, 1989]
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=')
@@ -75,6 +76,8 @@ class Douban(FixtureHandler):
                  'card_subtitle': f'{YEARS[(i+offset) % len(TITLES)]} / 纪录片', 'rating': {'value': 8.4},
                  'pic': {'normal': f'https://img9.doubanio.com/view/photo/{(i+offset) % len(TITLES)}.jpg'}}
                 for i in range(len(TITLES))]
+        if kind == 'tv_documentary':
+            rows = [{**rows[0], 'id': '318', 'title': DOCUMENTARY}]
         self.reply(json.dumps({'items': rows}).encode(), 'application/json')
 
 
@@ -160,6 +163,14 @@ def discovery_test(page, server):
         page.go_back()
         expect(target).to_be_focused()
     more.click()
+    documentary = nav.get_by_role('link', name='纪录片', exact=True)
+    documentary.press('Enter')
+    expect(documentary).to_have_attribute('aria-current', 'page')
+    expect(page.get_by_role('heading', name='纪录片', exact=True)).to_be_visible()
+    expect(results.locator('li').first).to_contain_text(DOCUMENTARY)
+    expect(results.get_by_text(TITLES[0], exact=True)).to_have_count(0)
+    assert any(parse_qs(q).get('type') == ['tv_documentary']
+               for path, _, q in server.events if path == '/data')
     nav.get_by_role('link', name='短剧', exact=True).click()
     expect(results.get_by_text('本地短剧')).to_be_visible()
     expect(page.get_by_text('普通电影')).to_have_count(0)
@@ -167,14 +178,16 @@ def discovery_test(page, server):
     settings_button.click()
     settings = page.get_by_role('dialog', name='发现页面设置')
     settings.get_by_label('短剧', exact=True).uncheck()
+    settings.get_by_label('纪录片', exact=True).uncheck()
     settings.get_by_role('button', name='保存').click()
     expect(nav.get_by_role('link', name='短剧', exact=True)).to_have_count(0)
     page.reload()
     expect(nav.get_by_role('link', name='电影', exact=True)).to_be_visible()
     expect(nav.get_by_role('link', name='短剧', exact=True)).to_have_count(0)
+    expect(documentary).to_have_count(0)
     page.get_by_role('link', name='返回首页').click()
     expect(more).to_be_focused()
-    print('PASS Discover category links, real Douban charts and recommendations, saved type visibility, short-drama source, keyboard focus and rail scroll restoration', flush=True)
+    print('PASS Discover documentary and category links, Douban charts and recommendations, saved type visibility, short-drama source, keyboard focus and rail scroll restoration', flush=True)
 
 
 def discovery_layout_test(browser, owner):
@@ -192,6 +205,9 @@ def discovery_layout_test(browser, owner):
     expect(results.locator('img').first).to_be_visible()
     results.locator('img').first.evaluate('image => image.decode()')
     screenshot(page, 'discover-desktop-dark-en')
+    page.goto('/discover?provider=douban&kind=tv&genre=documentary&view=tags')
+    expect(page.get_by_role('link', name='Documentaries', exact=True)).to_have_attribute('aria-current', 'page')
+    expect(results.get_by_text(DOCUMENTARY, exact=True)).to_be_visible()
     ctx.close()
 
 

@@ -86,6 +86,9 @@ class Fixture:
     def route(self, route):
         request = route.request
         url = urlsplit(request.url)
+        if url.path == "/api/license/site":
+            route.fulfill(json={"status": "ok", "currentDomain": url.hostname, "domain": None})
+            return
         cookie = request.header_value("cookie") or ""
         user = re.search(r"(?:^|; )lune_fixture=([^;]+)", cookie)[1]
         expected = parse_qs(url.query).get("expectedUser", [None])[0]

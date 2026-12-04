@@ -279,6 +279,12 @@ fn merge(config: &mut Value, mut remote: Value) {
                     &["name", "url", "ua", "epg"]
                 };
                 for &field in fields {
+                    if key == "lives"
+                        && field == "name"
+                        && old.get("custom_name") == Some(&Value::Bool(true))
+                    {
+                        continue;
+                    }
                     if let Some(value) = entry.get(field) {
                         old.insert(field.into(), value.clone());
                     } else {
@@ -287,6 +293,11 @@ fn merge(config: &mut Value, mut remote: Value) {
                 }
                 old.entry("from").or_insert_with(|| Value::from("custom"));
             } else {
+                if key == "lives"
+                    && let Some(record) = entry.as_object_mut()
+                {
+                    record.shift_remove("custom_name");
+                }
                 entry["from"] = Value::from("config");
                 sources.insert(id, entry);
             }
@@ -433,10 +444,15 @@ mod tests {
         merge(&mut current, media);
         assert_eq!(current["custom_category"][1]["name"], "classics");
         assert_eq!(current["custom_category"][1]["from"], "config");
+        current["lives"]["news"]["name"] = "Living room".into();
+        current["lives"]["news"]["custom_name"] = true.into();
         current["custom_category"][1]["disabled"] = true.into();
         merge(
             &mut current,
-            json!({"custom_category":[{"type":"movie", "name":"Classics", "query":"classics"}]}),
+            json!({"custom_category":[{"type":"movie", "name":"Classics", "query":"classics"}],"lives":{
+                "news":{"url":"https://news.test","name":"Feed news"},
+                "music":{"url":"https://music.test","name":"Feed music","custom_name":true}
+            }}),
         );
         assert_eq!(current["custom_category"].as_array().unwrap().len(), 2);
         assert_eq!(current["custom_category"][0]["name"], "Local");
@@ -444,6 +460,9 @@ mod tests {
         assert_eq!(current["custom_category"][1]["disabled"], true);
         assert_eq!(current["api_site"]["movies"]["type"], "shortdrama");
         assert_eq!(current["lives"]["news"]["channelNumber"], 17);
+        assert_eq!(current["lives"]["news"]["url"], "https://news.test");
+        assert_eq!(current["lives"]["news"]["name"], "Living room");
+        assert!(current["lives"]["music"].get("custom_name").is_none());
     }
     #[test]
     fn automatic_refresh_obeys_saved_time_and_opt_in() {

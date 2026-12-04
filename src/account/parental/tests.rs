@@ -308,6 +308,7 @@ async fn contract(url: &str) {
         "/api/search/ws?q=badmovie",
         "/api/source-browser/search?source=family&q=bad%20movie",
         "/api/search/suggestions?q=bad+movie",
+        "/api/search/quick?q=family",
         "/api/search/one?resourceId=family&q=bad+movie",
         "/api/detail?source=adult&id=adult",
         "/api/detail?source=by-name&id=adult",

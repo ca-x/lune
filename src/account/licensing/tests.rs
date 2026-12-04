@@ -118,11 +118,11 @@ async fn request(
     if let Some(cookie) = cookie {
         request = request.header("cookie", cookie);
     }
-    let res = app
-        .clone()
-        .oneshot(request.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    response(app, request.body(Body::empty()).unwrap()).await
+}
+
+async fn response(app: &Router, request: HttpRequest<Body>) -> (StatusCode, Value) {
+    let res = app.clone().oneshot(request).await.unwrap();
     let status = res.status();
     let data = to_bytes(res.into_body(), 4096).await.unwrap();
     (status, serde_json::from_slice(&data).unwrap_or_default())
@@ -210,6 +210,119 @@ async fn a_paid_site_checks_the_domain_before_every_application_route() {
     assert_eq!(status["status"], "domainMismatch");
     assert_eq!(status["domain"], "video.example.test");
     assert!(status.get("email").is_none());
+}
+
+#[tokio::test]
+async fn only_the_owner_can_set_reminders_and_remove_a_paid_license_within_selfhost_caps() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(FILE);
+    let (signer, verifier) = fixture();
+    let document = signed_license(&signer, Some("video.example.test"), 2, Some(500));
+    std::fs::write(&path, document.to_string()).unwrap();
+    let grant = verify_value(&document, &verifier).unwrap();
+    let mut state = state("sqlite::memory:", Installed::Included).await;
+    state.licenses = Licenses(Arc::new(Store {
+        path: Some(path.clone()),
+        current: RwLock::new(Installed::Signed(grant)),
+        ..Default::default()
+    }));
+    for (name, hash) in [
+        ("owner", "fixture"),
+        ("member", "fixture"),
+        ("child_a", CHILD),
+        ("child_b", CHILD),
+    ] {
+        super::super::create_fixture(&state.db, name, hash.into())
+            .await
+            .unwrap();
+    }
+    let owner = format!(
+        "user_auth={}",
+        super::super::issue(&state.db, "owner").await.unwrap()
+    );
+    let member = format!(
+        "user_auth={}",
+        super::super::issue(&state.db, "member").await.unwrap()
+    );
+    let db = state.db.clone();
+    let app = crate::app(state);
+    let host = "video.example.test";
+    let (_, status) = request(&app, Method::GET, "/api/license", host, Some(&owner)).await;
+    assert_eq!(status["status"], "expired");
+    assert_eq!(status["licensedEdition"], "professional");
+    assert_eq!(status["edition"], "selfhost");
+    assert_eq!(status["reminderDays"], 0);
+    assert!(status["licenseId"].is_string());
+    assert_eq!(status["canRemove"], true);
+
+    let reminder = |cookie: &str, days: u16| {
+        HttpRequest::builder()
+            .method(Method::PUT)
+            .uri("/api/license/reminder")
+            .header("host", host)
+            .header("cookie", cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"reminderDays": days}).to_string()))
+            .unwrap()
+    };
+    assert_eq!(
+        response(&app, reminder(&member, 7)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        response(&app, reminder(&owner, 366)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        response(&app, reminder(&owner, 7)).await.1["reminderDays"],
+        7
+    );
+    let (_, status) = request(&app, Method::GET, "/api/license", host, Some(&owner)).await;
+    assert_eq!(status["reminderDays"], 7);
+
+    let (_, member_status) = request(&app, Method::GET, "/api/license", host, Some(&member)).await;
+    assert_eq!(member_status["canRemove"], false);
+    assert!(member_status["licenseId"].is_null());
+    let remove = |host, cookie| request(&app, Method::DELETE, "/api/license", host, Some(cookie));
+    assert_eq!(remove(host, &member).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        remove("wrong.example.test", &owner).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        remove(host, &owner).await,
+        (StatusCode::CONFLICT, json!({"error": CHILD_LIMIT_REACHED}))
+    );
+    assert!(path.exists());
+
+    viewer::Entity::delete_by_id("child_b")
+        .exec(&db)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let (code, status) = remove(host, &owner).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(status["status"], "included");
+        assert_eq!(status["canRemove"], false);
+        assert_eq!(status["userCount"], 2);
+        assert_eq!(status["childCount"], 1);
+        assert_eq!(status["reminderDays"], 7);
+    }
+    assert!(!path.exists());
+    let reloaded = Licenses::load(directory.path(), None).await;
+    assert!(matches!(reloaded.current(), Installed::Included));
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/api/session",
+            "other.example.test",
+            Some(&owner)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useApi } from "./api";
 import { useText } from "./preferences";
+import { isLocalOnlyHost } from "./tvboxAddress";
 import { Button, Problem, TextInput } from "./ui";
 
 type Config = Record<string, unknown>;
@@ -14,8 +15,10 @@ function field(value: unknown) {
 export function TVBoxSettings({ config, edit }: Props) {
   const t = useText();
   const [showToken, setShowToken] = useState(false);
+  const addressHelp = useId();
   const accounts = useApi<{ users: Account[] }>("/api/admin/user");
   const settings = config?.tvbox as Config | undefined;
+  const localOnly = isLocalOnlyHost(location.hostname);
   const username = field(settings?.username);
   const active = accounts.data?.users.filter((account) => !account.banned) ?? [];
   function change(patch: Config) {
@@ -40,12 +43,16 @@ export function TVBoxSettings({ config, edit }: Props) {
         </label>
         <label>
           {t("电视可访问的站点地址", "Site URL your TV can reach")}
-          <TextInput type="url" value={field(settings?.public_url)} placeholder={location.origin}
-            onChange={(e) => change({ public_url: e.target.value })} autoCapitalize="none" spellCheck={false}/>
+          <TextInput type="url" value={field(settings?.public_url)} placeholder={localOnly ? "http://192.168.1.20:3000" : location.origin}
+            onChange={(e) => change({ public_url: e.target.value })} autoCapitalize="none" spellCheck={false} aria-describedby={addressHelp} />
         </label>
-        <Button type="button" className="secondary" onPress={() => change({ public_url: location.origin })}>
+        <small id={addressHelp}>{t(
+          "填写电视能打开的局域网 IP 和端口，或可访问的域名。例如 http://192.168.1.20:3000。",
+          "Enter a LAN IP address and port, or a hostname your TV can reach, such as http://192.168.1.20:3000.",
+        )}</small>
+        {!localOnly && <Button type="button" className="secondary" onPress={() => change({ public_url: location.origin })}>
           {t("使用当前站点地址", "Use current site URL")}
-        </Button>
+        </Button>}
         <label>
           {t("设备令牌", "Device token")}
           <TextInput type={showToken ? "text" : "password"} value={field(settings?.device_token)} maxLength={160}

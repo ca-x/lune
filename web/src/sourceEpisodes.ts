@@ -15,12 +15,23 @@ export function matchingEpisode(
   next: { episodes?: string[]; episodes_titles?: string[] },
 ) {
   const count = next.episodes?.length ?? 0;
-  if (!count) return;
+  if (!count || index < 1 || index > (current.episodes?.length ?? 0)) return;
   if (count === 1 && current.episodes?.length === 1) return 1;
   const id = episodeId(current.episodes_titles?.[index - 1]);
   if (!id) return;
+  const original = current.episodes_titles?.slice(0, current.episodes?.length);
+  if (original?.filter((label) => episodeId(label) === id).length !== 1) return;
   const matching = next.episodes_titles
     ?.slice(0, count)
     .flatMap((label, i) => (episodeId(label) === id ? [i + 1] : []));
   if (matching?.length === 1) return matching[0];
+}
+
+export type PlaybackPosition = { seconds: number; duration: number };
+
+export function canResumeAt({ seconds, duration }: PlaybackPosition, target: number) {
+  const tolerance = Math.min(15, Math.max(1, duration * 0.03));
+  return Number.isFinite(target) && duration > 0 &&
+    Math.abs(target - duration) <= tolerance && seconds >= 0 &&
+    seconds < duration && seconds < target - 0.1;
 }

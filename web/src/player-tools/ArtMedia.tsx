@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import type { MediaPlayerProps } from "../media";
 import { useText } from "../preferences";
 import LoadingMascot from "../LoadingMascot";
+import { touchPlayback } from "./touchPlayback";
 
 export type ArtControls = {
   art: Artplayer;
@@ -108,7 +109,9 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
     art.off("video:error");
     art.on("video:error", () => { art.loading.show = false; });
     art.template.$player.append(panel);
-    keyboardControls(art, (zh, en) => lang === "zh-cn" ? zh : en, togglePlayback);
+    const label: ReturnType<typeof useText> = (zh, en) => lang === "zh-cn" ? zh : en;
+    keyboardControls(art, label, togglePlayback);
+    if (!child) touchPlayback(art, togglePlayback, label);
     const { video, template, controls: artControls } = art;
     art.proxy(template.$player, "click", (event) => {
       if (video.currentSrc && !video.error) return;

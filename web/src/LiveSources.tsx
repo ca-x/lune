@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api, message, query } from "./api";
 import { usePluginSources } from "./plugins";
 import { useText } from "./preferences";
@@ -42,8 +42,12 @@ export function LiveSourceSetup({
 }) {
   const t = useText();
   const [urls, setUrls] = useState("");
+  const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const nameHint = useId();
+  const lines = urls.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const batch = lines.length > 1;
   useEffect(() => {
     if (saved) setStatus("");
   }, [saved]);
@@ -66,10 +70,7 @@ export function LiveSourceSetup({
     setError("");
     setStatus("");
     try {
-      const lines = urls
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
+      const chosenName = batch ? "" : name.trim();
       const next = { ...sources };
       const seen = new Set(Object.values(next).map((row) => savedUrl(row.url)));
       let added = 0;
@@ -83,13 +84,15 @@ export function LiveSourceSetup({
         ).join("")}`;
         const label = url.pathname.split("/").filter(Boolean).at(-1);
         next[key] = {
-          name: label ? `${url.hostname} · ${label}` : url.hostname,
+          name: chosenName || (label ? `${url.hostname} · ${label}` : url.hostname),
+          ...(chosenName ? { custom_name: true } : {}),
           url: url.href,
         };
         added++;
       }
       if (added) write(next);
       setUrls("");
+      setName("");
       setStatus(
         t(
           `已添加 ${added} 个直播源，跳过 ${lines.length - added} 个重复地址。保存配置后生效。`,
@@ -158,8 +161,8 @@ export function LiveSourceSetup({
           >
             <label>
               {t(
-                "M3U 订阅地址（每行一个）",
-                "M3U playlist URLs (one per line)",
+                "直播订阅地址（M3U 或 TXT，每行一个）",
+                "Live playlist URLs (M3U or TXT, one per line)",
               )}
               <textarea
                 rows={3}
@@ -168,6 +171,15 @@ export function LiveSourceSetup({
                 required
               />
             </label>
+            <label>
+              {t("显示名称（可选）", "Display name (optional)")}
+              <TextInput value={name} onChange={(event) => setName(event.target.value)}
+                disabled={batch} aria-describedby={batch ? nameHint : undefined} />
+            </label>
+            {batch && <p id={nameHint}>{t(
+              "批量添加使用默认名称。可在列表中逐个改名。",
+              "Bulk additions use default names. Rename individual sources in the list.",
+            )}</p>}
             <Button type="submit" className="secondary" disabled={!urls.trim()}>
               {t("添加到草稿", "Add to draft")}
             </Button>
@@ -190,6 +202,7 @@ export function LiveSourceSetup({
                       if (!name) return;
                       update(key, {
                         name,
+                        ...(name !== (row.name || key) ? { custom_name: true } : {}),
                         url: String(data.get("url")),
                         epg: String(data.get("epg")).trim(),
                         ua: String(data.get("ua")).trim(),
@@ -207,7 +220,7 @@ export function LiveSourceSetup({
                       />
                     </label>
                     <label>
-                      {t("M3U 订阅地址", "M3U playlist URL")}
+                      {t("直播订阅地址", "Live playlist URL")}
                       <TextInput
                         name="url"
                         type="url"

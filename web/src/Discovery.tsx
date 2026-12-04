@@ -26,7 +26,7 @@ import { TrackRelease } from './Tracking';
 import IdentityDialog from './IdentityDialog';
 import { ListSkeleton } from './ListSkeleton';
 import { Button, Empty, Problem, Waiting } from './ui';
-import { doubanCharts, doubanFilterPath, doubanFilters, doubanListingPath, doubanRegions, seriesTypes, type Option } from './doubanFilters';
+import { documentaryType, doubanCharts, doubanFilterPath, doubanFilters, doubanListingPath, doubanRegions, seriesTypes, type DoubanChannel, type Option } from './doubanFilters';
 import { cloudDriveDestination, cloudDriveNames, useCloudDriveChannels } from './cloudDriveChannels';
 
 const CloudLibrary = lazy(() => import('./CloudLibrary'));
@@ -82,14 +82,17 @@ const media: Option[] = [
 const discoverTypes = [
   { id: 'movie', provider: 'douban', zh: '电影', en: 'Films' },
   { id: 'tv', provider: 'douban', zh: '剧集', en: 'Series' },
+  { id: documentaryType[0], provider: 'douban', zh: documentaryType[1], en: documentaryType[2] },
   { id: 'shortdrama', provider: 'shortdrama', zh: '短剧', en: 'Short dramas' },
 ] as const;
 const allTypes = discoverTypes.map(({ id }) => id);
 type DiscoverType = (typeof allTypes)[number];
 function readDiscoverTypes(key: string): DiscoverType[] {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
-    if (Array.isArray(saved)) return allTypes.filter((id) => saved.includes(id));
+    const saved = JSON.parse(localStorage.getItem(key) ?? 'null') as { visible?: unknown } | unknown[] | null;
+    if (Array.isArray(saved)) return allTypes.filter((id) => id === 'documentary' || saved.includes(id));
+    const visible = saved?.visible;
+    if (Array.isArray(visible)) return allTypes.filter((id) => visible.includes(id));
   } catch {
     // The page still works with the default categories when storage is unavailable.
   }
@@ -527,20 +530,20 @@ function Browser({
   t,
   lang,
   entry,
-  defaultKind,
+  defaultChannel,
 }: {
   id: Provider;
   status: Status;
   t: Text;
   lang: Lang;
   entry?: DiscoveryHistory;
-  defaultKind?: 'movie' | 'tv';
+  defaultChannel: DoubanChannel;
 }) {
   const location = useLocation();
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const [initial] = useState(() => ({ ...defaults(id, status), ...entry?.filters }));
-  const applied = id === 'douban' ? { ...initial, ...doubanFilters(params, defaultKind) } : initial;
+  const applied = id === 'douban' ? { ...initial, ...doubanFilters(params, defaultChannel) } : initial;
   const [draft, setDraft] = useState(applied);
   const pages = entry?.pages ?? [];
   const [player, setPlayer] = useState<Item>();
@@ -564,7 +567,7 @@ function Browser({
       next.delete('region');
       next.delete('chart');
     }
-    openList({ ...applied, ...doubanFilters(next, defaultKind) }, []);
+    openList({ ...applied, ...doubanFilters(next, defaultChannel) }, []);
   }
   function openDetail({ id: subjectId, title }: Item) {
     void navigate(listUrl, {
@@ -790,7 +793,10 @@ function Browser({
   const directLinks = direct && isVideo(id) && videoLinks(id, direct);
   const charts = doubanCharts(applied.kind, applied.group, applied.mode);
   const regions = doubanRegions(applied.kind, applied.group);
-  const mediaName = applied.kind === 'tv' ? seriesTypes.find(([key]) => key === applied.group) ?? seriesTypes[0] : ['movie', '电影', 'Films'];
+  const documentary = applied.group === 'documentary';
+  const mediaName = documentary ? documentaryType
+    : applied.kind === 'tv' ? seriesTypes.find(([key]) => key === applied.group) ?? seriesTypes[0]
+    : media[0];
   return (
     <>
       <div className="discovery-fields">
@@ -798,16 +804,16 @@ function Browser({
           <>
             <header className="discovery-media-heading">
               <div><h2 ref={mediaHeading} tabIndex={-1}>{t(mediaName[1], mediaName[2])}</h2><p>{t('来自豆瓣的片单', 'Lists from Douban')}</p></div>
-              <label>
+              {!documentary && <label>
                 {t('浏览方式', 'Browse by')}
                 <select value={applied.mode === 'list' ? 'tags' : 'charts'} onChange={(e) => selectDouban('view', e.target.value)}>
                   <option value="charts">{t('分类榜单', 'Category charts')}</option>
                   <option value="tags">{t('标签片单', 'Tagged lists')}</option>
                 </select>
-              </label>
+              </label>}
             </header>
             <div className="discovery-media-filters">
-              {applied.kind === 'tv' && applied.mode === 'categories' && (
+              {applied.kind === 'tv' && !documentary && applied.mode === 'categories' && (
                 <FilterStrip label={t('类型', 'Type')} selected={applied.group} options={seriesTypes}
                   choose={(value) => selectDouban('genre', value)} t={t} />
               )}
@@ -1020,7 +1026,10 @@ export default function Discovery() {
     preferredTypes[0]?.provider ??
     visibleProviders.find((p) => providerStatus?.providers.some((info) => info.id === p && info.available)) ??
     'bangumi';
-  const activeType = id === 'douban' ? requested ? doubanFilters(params).kind : (preferredTypes[0]?.id ?? 'movie') : id;
+  const preferred = requested ? undefined : preferredTypes[0]?.id;
+  const defaultChannel = preferred === 'tv' || preferred === 'documentary' ? preferred : 'movie';
+  const douban = id === 'douban' ? doubanFilters(params, defaultChannel) : undefined;
+  const activeType = douban ? douban.group === 'documentary' ? 'documentary' : douban.kind : id;
   const visibleTypes = usableTypes.filter(({ id }) => shown.includes(id) || id === activeType);
   useLayoutEffect(() => {
     const nav = tabs.current;
@@ -1037,7 +1046,7 @@ export default function Discovery() {
     if (!draft) return;
     setShown(draft);
     try {
-      localStorage.setItem(storageKey, JSON.stringify(draft));
+      localStorage.setItem(storageKey, JSON.stringify({ visible: draft }));
     } catch {
       // Keep the selection for the current visit.
     }
@@ -1065,7 +1074,11 @@ export default function Discovery() {
       </header>
       <nav ref={tabs} className="discovery-nav" aria-label={t('内容服务', 'Content providers')}>
         {visibleTypes.map((item) => (
-          <Link key={item.id} to={query('/discover', { provider: item.provider, kind: item.provider === 'douban' ? item.id : undefined })}
+          <Link key={item.id} to={query('/discover', {
+            provider: item.provider,
+            kind: item.provider === 'douban' ? item.id === 'movie' ? 'movie' : 'tv' : undefined,
+            genre: item.id === 'documentary' ? 'documentary' : undefined,
+          })}
             replace={fromHomeShelf} state={{ fromHomeShelf }} aria-current={!activeDrive && item.id === activeType ? 'page' : undefined}>
             {t(item.zh, item.en)}
           </Link>
@@ -1115,7 +1128,7 @@ export default function Discovery() {
           <Browser
             key={`${user}:${id}:${id === 'douban' ? '' : entry?.playerFrom ?? entry?.detail?.from ?? location.key}`}
             id={id}
-            defaultKind={activeType === 'tv' ? 'tv' : 'movie'}
+            defaultChannel={defaultChannel}
             entry={entry}
             status={providerStatus}
             t={t}

@@ -82,6 +82,7 @@ function SourceList({
           candidates: location.state?.candidates,
           searchFrom: location.state?.searchFrom,
           autoplay: !!video && !video.paused,
+          directPlaybackKey: JSON.stringify([selected.source, selected.id, location.key]),
         },
       },
     );
@@ -219,11 +220,11 @@ function SourceList({
     </>
   );
 }
-export function SwitchSource(props: SwitchProps) {
+export function SwitchSource({ onOpenChange, ...props }: SwitchProps & { onOpenChange?: (open: boolean) => void }) {
   const smart = usePluginEnabled("smart-source") === true;
   const t = useText();
   return (
-    <DialogTrigger>
+    <DialogTrigger onOpenChange={onOpenChange}>
       <Button className="text-action source-trigger">
         <ListVideo size={17} aria-hidden />
         {t("切换片源", "Switch source")}

@@ -1,0 +1,125 @@
+.quick-search-dialog {
+  inline-size: min(38rem, calc(100% - 24px));
+  max-inline-size: none;
+  max-block-size: calc(100% - clamp(24px, 14dvh, 140px) - 16px);
+  inset-block: clamp(24px, 14dvh, 140px) auto;
+  margin: 0 auto;
+  padding: 12px 16px 8px;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 22px 72px -28px rgb(0 0 0 / 65%);
+}
+.quick-search-dialog:modal {
+  overscroll-behavior: contain;
+}
+.quick-search-dialog::backdrop {
+  background: rgb(12 11 10 / 48%);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.quick-search-heading,
+.quick-search-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.quick-search-heading h2 {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 650;
+}
+.quick-search-heading .icon-btn {
+  margin-inline-end: -6px;
+}
+.quick-search-form {
+  margin-block-start: 6px;
+}
+.quick-search-field.search-box {
+  inline-size: 100%;
+  min-block-size: 48px;
+  border-radius: 11px;
+  background: var(--bg);
+}
+.quick-search-field.search-box input {
+  background: var(--bg);
+  font-size: 1rem;
+}
+.quick-search-field input::placeholder {
+  color: var(--muted);
+}
+.quick-search-actions {
+  margin-block-start: 3px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.quick-search-actions button {
+  padding-inline: 4px 0;
+  flex: none;
+}
+.quick-search-status {
+  margin: 4px 2px 8px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.quick-search-dialog .list-skeleton {
+  --skeleton-row-size: 54px;
+}
+.quick-search-options {
+  list-style: none;
+  margin: 0;
+  padding: 0 2px;
+  max-block-size: min(21.5rem, 42dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.quick-search-options li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-block-size: 54px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.quick-search-options li[aria-selected="true"] {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  background: var(--soft);
+}
+@media (hover: hover) {
+  .quick-search-options li:hover {
+    background: var(--soft);
+  }
+}
+.quick-search-match {
+  flex: 1;
+  min-inline-size: 0;
+}
+.quick-search-options svg {
+  flex: none;
+  color: var(--muted);
+}
+.quick-search-match strong,
+.quick-search-match small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quick-search-match strong {
+  font-size: 0.9375rem;
+  font-weight: 620;
+}
+.quick-search-match small {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+@media (max-width: 480px) {
+  .quick-search-dialog {
+    inset-block-start: 24px;
+    padding-inline: 12px;
+  }
+}

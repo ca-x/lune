@@ -91,7 +91,7 @@ pub(super) fn variants(query: &str) -> Vec<String> {
         vec![query.into(), alternate]
     }
 }
-fn text(value: &Value, keys: &[&str]) -> String {
+pub(super) fn text(value: &Value, keys: &[&str]) -> String {
     keys.iter()
         .find_map(|k| match &value[k] {
             Value::String(s) => Some(s.trim().to_owned()),

@@ -33,27 +33,55 @@ import {
   type SourceCandidate,
 } from "./sourceCandidates";
 import { useSourceSearch } from "./useSourceSearch";
+import { matchingEpisode, type PlaybackPosition } from "./sourceEpisodes";
 import { Button, Problem } from "./ui";
 import LoadingMascot from "./LoadingMascot";
 
 const MAX_ATTEMPTS = 8;
+type SourceRef = Pick<Film, "source" | "id">;
+type Recovery = {
+  film: Film;
+  episode: number;
+  position: PlaybackPosition;
+  locationKey: string;
+};
 type Round = {
   tried: string[];
   current?: SourceCandidate;
   film?: Film;
   ready?: number;
   manual?: boolean;
+  recovery?: Recovery;
+  episode?: number;
+  paused?: boolean;
 };
 type Action =
   | { type: "try"; candidate: SourceCandidate; manual?: boolean }
-  | { type: "loaded"; candidate: SourceCandidate; film: Film }
+  | { type: "loaded"; candidate: SourceCandidate; film: Film; episode?: number }
   | { type: "failed"; candidate: SourceCandidate }
   | { type: "ready"; candidate: SourceCandidate; episode: number }
+  | { type: "interrupted"; recovery: Recovery }
+  | { type: "restore"; recovery: Recovery }
   | { type: "retry" }
   | { type: "revoked" };
 function advance(round: Round, action: Action): Round {
-  if (action.type === "revoked") return { tried: round.tried };
+  const recovery = round.ready ? undefined : round.recovery;
+  if (action.type === "revoked") return { tried: round.tried, recovery, manual: round.paused };
   if (action.type === "retry") return { tried: [] };
+  if (action.type === "interrupted") {
+    if (recovery) return round;
+    const { film, episode } = action.recovery;
+    const tried = round.recovery && round.ready === episode ? round.tried : [];
+    return {
+      tried: [...new Set([...tried, candidateKey(film)])],
+      recovery: action.recovery,
+    };
+  }
+  if (action.type === "restore") {
+    if (recovery !== action.recovery) return round;
+    const { film, episode } = action.recovery;
+    return { tried: [], current: film, film, ready: episode, episode, recovery, paused: true };
+  }
   if (round.ready) return round;
   if (action.type === "try") {
     const key = candidateKey(action.candidate);
@@ -61,13 +89,14 @@ function advance(round: Round, action: Action): Round {
       current: action.candidate,
       manual: action.manual,
       tried: [...new Set([...round.tried, key])],
+      recovery,
     };
   }
   // Ignore late network and media callbacks belonging to a previous attempt.
   if (round.current !== action.candidate) return round;
-  if (action.type === "loaded") return { ...round, film: action.film };
+  if (action.type === "loaded") return { ...round, film: action.film, episode: action.episode };
   if (action.type === "ready") return { ...round, ready: action.episode };
-  return { tried: round.tried, manual: round.manual };
+  return { tried: round.tried, manual: round.manual, recovery };
 }
 export type AggregatePlayback = {
   autoplay: boolean;
@@ -79,23 +108,31 @@ export type AggregateMatches = ReturnType<typeof useSourceSearch> & {
   samples?: Map<string, Probe>;
   findMore?: () => void;
 };
+export type PlaybackSelection = SourceRef & {
+  verified?: Film;
+  matches?: AggregateMatches;
+  startup?: AggregatePlayback;
+  target?: { episode: number; position: PlaybackPosition; locationKey?: string };
+  paused?: boolean;
+  onInterruption?: (film: Film, episode: number, position: PlaybackPosition) => void;
+};
 
 type Props = {
   title: string;
   term: string;
   year?: string;
   back: ReactNode;
-  children: (
-    film: Film,
-    matches: AggregateMatches,
-    startup?: AggregatePlayback,
-  ) => ReactNode;
+  direct?: SourceRef;
+  directKey?: string;
+  children: (selection: PlaybackSelection) => ReactNode;
 };
 export default function AggregatePlayer({
   title,
   term,
   year,
   back,
+  direct,
+  directKey,
   children,
 }: Props) {
   const t = useText();
@@ -118,15 +155,21 @@ export default function AggregatePlayer({
     [loc.state?.resolvedSource],
   );
   const hints = useMemo(() => candidateHints(loc.state?.candidates), [loc.state?.candidates]);
-  const fromCatalog = loc.state?.fromCatalog === true && !!resolved;
-  const known = useMemo(() => matchingCandidates(
-    resolved ? [resolved, ...hints] : hints,
-    title,
-    term,
-    year,
-  ).filter((c) => permitted?.has(c.source)), [resolved, hints, title, term, year, permitted]);
+  const fromCatalog = !direct && loc.state?.fromCatalog === true && !!resolved;
   const [round, dispatch] = useReducer(advance, { tried: [] });
   const { current, film, ready, tried } = round;
+  const recovery = ready ? undefined : round.recovery;
+  const recovering = !!recovery && smart && permitted?.has(recovery.film.source) &&
+    recovery.locationKey === loc.key;
+  const matchTitle = recovery?.film.title || title;
+  const matchTerm = term || matchTitle;
+  const matchYear = recovery?.film.year || year;
+  const known = useMemo(() => matchingCandidates(
+    resolved ? [resolved, ...hints] : hints,
+    matchTitle,
+    matchTerm,
+    matchYear,
+  ).filter((c) => permitted?.has(c.source)), [resolved, hints, matchTitle, matchTerm, matchYear, permitted]);
   const nextKnown = fromCatalog
     ? known.find((candidate) => !tried.includes(candidateKey(candidate)))
     : undefined;
@@ -134,36 +177,37 @@ export default function AggregatePlayer({
     (candidate) => candidateKey(candidate) === candidateKey(current),
   );
   const original = knownCurrent && !!resolved && candidateKey(current) === candidateKey(resolved);
-  const needFallbackSearch = fromCatalog && smart && !!permitted?.size &&
+  const needFallbackSearch = fromCatalog && !recovery && smart && !!permitted?.size &&
     !current && !ready && !round.manual && !nextKnown && tried.length < MAX_ATTEMPTS;
   useEffect(() => {
     if (needFallbackSearch) findMore();
   }, [findMore, needFallbackSearch]);
-  const search = useSourceSearch(
-    permitted && (manualSearch || (smart && !fromCatalog)) ? term : "",
-    true,
-  );
+  const searchActive = (recovering && (tried.length < MAX_ATTEMPTS || !!current)) ||
+    (permitted && !recovery && !direct && (manualSearch || (smart && !fromCatalog)));
+  const search = useSourceSearch(searchActive ? matchTerm : "", true);
   const { progress } = search;
   const candidates = useMemo(
     () =>
       matchingCandidates(
         [...known, ...preferred, ...progress.results],
-        title,
-        term,
-        year,
+        matchTitle,
+        matchTerm,
+        matchYear,
       ).filter((c) => permitted?.has(c.source)),
-    [known, preferred, permitted, progress.results, title, term, year],
+    [known, preferred, permitted, progress.results, matchTitle, matchTerm, matchYear],
   );
-  const eligible = candidates.filter((c) => !tried.includes(candidateKey(c)));
+  const eligible = candidates.filter((c) =>
+    !tried.includes(candidateKey(c)) && c.source !== recovery?.film.source,
+  );
   const pending = useRef(eligible);
   pending.current = eligible;
   const hasNext = eligible.length > 0 && tried.length < MAX_ATTEMPTS;
   const allowed =
     current &&
     permitted?.has(current.source) &&
-    (ready || smart || round.manual || knownCurrent);
+    (ready || (recovery ? recovering : smart || round.manual || knownCurrent));
   const startKnown = !!nextKnown && !tried.length;
-  const automatic = (smart || startKnown) && !rankError && !round.manual && !current && hasNext;
+  const automatic = (recovery ? recovering : !direct && (smart || startKnown) && !rankError && !round.manual) && !current && hasNext;
   const episode = Math.max(
     1,
     Number(params.get("episode") || Number(params.get("index") || 0) + 1) || 1,
@@ -171,6 +215,9 @@ export default function AggregatePlayer({
   useEffect(() => {
     if (current && !allowed) dispatch({ type: "revoked" });
   }, [current, allowed]);
+  useEffect(() => {
+    if (recovery && !recovering) dispatch({ type: "restore", recovery });
+  }, [recovery, recovering]);
   useEffect(() => {
     if (!smart) {
       samples.current.clear();
@@ -180,6 +227,12 @@ export default function AggregatePlayer({
   }, [smart]);
   useEffect(() => {
     if (!automatic) return;
+    if (recovering) {
+      // Opening probes use a numeric index; recovery first resolves episode identity.
+      const candidate = pending.current[0];
+      if (candidate) dispatch({ type: "try", candidate });
+      return;
+    }
     if (nextKnown) {
       dispatch({ type: "try", candidate: nextKnown });
       return;
@@ -227,6 +280,7 @@ export default function AggregatePlayer({
     };
   }, [
     automatic,
+    recovering,
     parallel,
     permitted,
     episode,
@@ -244,26 +298,30 @@ export default function AggregatePlayer({
       controller.abort();
       dispatch({ type: "failed", candidate });
     }, original ? 22_000 : 6500);
-    const url = query("/api/detail", {
-      source: candidate.source,
-      id: candidate.id,
-    });
-    const tested = samples.current.get(candidateKey(candidate))?.film;
+    const identifier = { source: candidate.source, id: candidate.id };
+    const url = query("/api/detail", identifier);
+    const request = recovery ? query("/api/detail", { ...identifier, expectedUser: user }) : url;
+    const tested = !recovery && samples.current.get(candidateKey(candidate))?.film;
     void (
       tested
         ? Promise.resolve(tested)
-        : api<Film>(url, { signal: controller.signal })
+        : api<Film>(request, { signal: controller.signal })
     )
       .then((film) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || client.getQueryData<Session>(["/api/session"])?.username !== user) return;
         if (
           film.source !== candidate.source ||
           film.id !== candidate.id ||
           !(
-            knownCurrent || matchesTitle(film, title, year) || matchesTitle(film, term, year)
+            (!recovery && knownCurrent) || matchesTitle(film, matchTitle, matchYear) || matchesTitle(film, matchTerm, matchYear)
           ) ||
           !film.episodes?.some((url) => safeMedia(url))
         ) {
+          dispatch({ type: "failed", candidate });
+          return;
+        }
+        const episode = recovery && matchingEpisode(recovery.film, recovery.episode, film);
+        if (recovery && (!episode || !safeMedia(film.episodes?.[episode - 1]))) {
           dispatch({ type: "failed", candidate });
           return;
         }
@@ -272,6 +330,7 @@ export default function AggregatePlayer({
           type: "loaded",
           candidate,
           film: knownCurrent && !film.title.trim() ? { ...film, title: candidate.title } : film,
+          episode,
         });
       })
       .catch(() => {
@@ -282,7 +341,7 @@ export default function AggregatePlayer({
       window.clearTimeout(deadline);
       controller.abort();
     };
-  }, [current, !!allowed, ready, original, knownCurrent, title, term, year]);
+  }, [current, !!allowed, ready, original, knownCurrent, matchTitle, matchTerm, matchYear, recovery, user]);
   useEffect(() => {
     if (!current || !film || ready) return;
     // Give the catalogue origin time to load through the signed relay after a direct attempt.
@@ -303,7 +362,7 @@ export default function AggregatePlayer({
     const updated = new URLSearchParams(params);
     updated.set("source", film.source);
     updated.set("id", film.id);
-    if (["index", "t", "time"].some((name) => updated.has(name))) {
+    if (round.recovery || ["index", "t", "time"].some((name) => updated.has(name))) {
       for (const name of ["index", "t", "time"]) updated.delete(name);
       updated.set("episode", String(ready));
     }
@@ -312,16 +371,16 @@ export default function AggregatePlayer({
       preventScrollReset: true,
       state: {
         ...loc.state,
-        resolvedSource: {
+        ...(directKey ? { directPlaybackKey: directKey } : { resolvedSource: {
           source: film.source,
           id: film.id,
           title,
           source_name: film.source_name,
           year: film.year,
-        },
+        } }),
       },
     });
-  }, [ready, film, params, setParams, loc.state, title]);
+  }, [ready, film, params, setParams, loc.state, title, round.recovery, directKey]);
   const sourceCount = new Set(candidates.map((item) => item.source)).size;
   const exhausted =
     !current && !hasNext && (progress.finished || tried.length >= MAX_ATTEMPTS);
@@ -353,9 +412,73 @@ export default function AggregatePlayer({
     search.retry();
   }
   const showParallel = smart && !manual && mode === "desktop";
+  const matches = !direct ? {
+    ...search,
+    candidates: presented,
+    samples: smart ? samples.current : undefined,
+    findMore: fromCatalog ? findMore : undefined,
+  } : undefined;
+  function onInterruption(film: Film, episode: number, position: PlaybackPosition) {
+    if (!smart || !film.title.trim() || !permitted?.has(film.source)) return;
+    dispatch({ type: "interrupted", recovery: { film, episode, position, locationKey: loc.key } });
+  }
+  const stopped = recovery && exhausted && permitted?.has(recovery.film.source);
+  let selection: PlaybackSelection | undefined;
+  if (film && allowed && current) {
+    selection = {
+      source: film.source,
+      id: film.id,
+      verified: film,
+      matches,
+      paused: round.paused,
+      target: round.recovery && round.episode
+        ? {
+            episode: round.episode,
+            position: round.recovery.position,
+            locationKey: round.paused ? round.recovery.locationKey : undefined,
+          }
+        : undefined,
+      onInterruption: ready && smart ? onInterruption : undefined,
+      startup: ready ? undefined : {
+        autoplay: !!recovery || loc.state?.autoplay !== false,
+        onFailure: () => dispatch({ type: "failed", candidate: current }),
+        onReady: (episode) => dispatch({ type: "ready", candidate: current, episode }),
+      },
+    };
+  } else if (stopped) {
+    const { film, episode, position } = recovery;
+    selection = {
+      source: film.source,
+      id: film.id,
+      verified: film,
+      matches,
+      paused: true,
+      target: { episode, position, locationKey: recovery.locationKey },
+    };
+  } else if (direct && !recovery) {
+    selection = { ...direct, onInterruption: smart ? onInterruption : undefined };
+  }
   return (
     <>
-      {!ready && (
+      {recovery && (
+        <div className="aggregate-lookup">
+          {!selection && back}
+          {!selection && <h1>{recovery.film.title}</h1>}
+          <p className="aggregate-status" role="status">
+            {exhausted
+              ? t("暂时没有其他片源能续播本集。", "No other source could resume this episode.")
+              : current
+                ? t(`正在尝试从 ${current.source_name} 续播`, `Trying to resume on ${current.source_name}`)
+                : t("播放中断，正在查找可续播的片源。", "Playback interrupted. Looking for a source that can resume it.")}
+          </p>
+          {!exhausted && (
+            <Button className="text-action" onPress={() => dispatch({ type: "restore", recovery })}>
+              {t("返回原片源", "Return to original source")}
+            </Button>
+          )}
+        </div>
+      )}
+      {!ready && !direct && !recovery && (
         <section
           className={`aggregate-lookup${loading ? " aggregate-lookup-loading" : ""}`}
           aria-label={t("片源匹配", "Source matching")}
@@ -494,28 +617,7 @@ export default function AggregatePlayer({
           )}
         </section>
       )}
-      {film &&
-        allowed &&
-        current &&
-        children(
-          film,
-          {
-            ...search,
-            candidates: presented,
-            samples: smart ? samples.current : undefined,
-            findMore: fromCatalog ? findMore : undefined,
-          },
-          ready
-            ? undefined
-            : {
-                autoplay: loc.state?.autoplay !== false,
-                onFailure: () =>
-                  dispatch({ type: "failed", candidate: current }),
-                onReady: (episode) => {
-                  dispatch({ type: "ready", candidate: current, episode });
-                },
-              },
-        )}
+      {selection && children(selection)}
     </>
   );
 }

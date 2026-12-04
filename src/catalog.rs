@@ -707,6 +707,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/search/one", get(search::one))
         .route("/api/search/resources", get(sources))
         .route("/api/search/suggestions", get(search::suggestions))
+        .route("/api/search/quick", get(search::quick_titles))
         .route("/api/media/relay/{token}/{name}", get(relay::serve))
         .route("/api/live/sources", get(live::sources))
         .route("/api/live/channels", get(live::channels))

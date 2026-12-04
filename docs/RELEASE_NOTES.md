@@ -1,4 +1,24 @@
-# 月白 0.3.14 · LUNE 0.3.14
+# 月白 0.3.15 · LUNE 0.3.15
+
+- 在片库按 `Ctrl+K` 或 `⌘K` 打开快捷搜索。中文片名支持拼音首字母联想。
+- 在触屏上双击视频画面左侧或右侧，按播放器设置中的步长快退或快进。
+- 视频播放中断后，智能选源可在当前线路恢复失败时切到同一集的可用线路，并接着上次播放的位置继续。
+- 「发现」新增纪录片分类，可查看豆瓣纪录片片单。
+- TVBox 连接页显示电视使用的地址。通过设备令牌验证后可复制配置地址或显示二维码。
+- 直播订阅支持自定义名称。频道栏可收起后从右侧浮动打开，播放页可直接收藏当前频道，也支持网页全屏。
+- 直播页新增「继续观看」。同一个账号换设备后，可以回到最近播放的频道。
+- 「关于」集中显示授权版本和状态。点击 Info 图标可在当前授权和版本差异之间切换。站长可从齿轮导入、移除授权并设置到期提醒。
+
+- Open quick search with `Ctrl+K` or `⌘K`. Chinese titles support Pinyin initials.
+- Double-tap either side of the video on a touchscreen to seek by the interval set in the player.
+- If the current video source cannot recover, Smart Source can switch to an available source for the same episode and resume playback.
+- Discover has a dedicated category for Douban documentaries.
+- TVBox setup shows the address used by the TV and offers a copyable URL and QR code after token verification.
+- Name live subscriptions, open the channel list from a collapsed side panel, favorite the current channel, and expand live video to fill the web viewport.
+- Live TV remembers the last channel you started watching. Select **Continue watching** on any device signed in to the same account.
+- About shows the active edition and license status. The information dialog lists the current license and compares editions. Site owners can use the gear to import or remove a license and set expiry reminders.
+
+## 月白 0.3.14 · LUNE 0.3.14
 
 - 「一起看」同步当前登录用户名。房间内改名后，在线成员立即看到新名字，房主保留播放控制权限。
 - 新增 Selfhost、专业版和旗舰版离线授权。站长可在「关于」查看有效期、允许的域名及账号名额，并导入升级文件。

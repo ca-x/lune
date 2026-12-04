@@ -34,7 +34,6 @@ import {
   HardDrive,
   LibraryBig,
   MonitorPlay,
-  Search as SearchIcon,
 } from "lucide-react";
 import {
   api,
@@ -55,6 +54,7 @@ import { localizedSiteName } from "./messages";
 import { flush } from "./progress";
 import { CustomCollection } from "./collections";
 import { Browse, Personal, SearchView } from "./library";
+import { QuickSearch } from "./QuickSearch";
 import { AccountMenu, Preferences } from "./AccountMenu";
 import { kidsDestination } from "./kidsRoutes";
 import type { KidsLoginStatus } from "./KidsLogin";
@@ -76,6 +76,7 @@ const FederatedLogin = lazy(() => import("./FederatedLogin"));
 const Player = lazy(() => import("./Player"));
 const Live = lazy(() => import("./Live"));
 const Admin = lazy(() => import("./Admin"));
+const SiteLicenseNotice = lazy(() => import("./SiteLicenseNotice"));
 const Discovery = lazy(() => import("./Discovery"));
 const Rooms = lazy(() => import("./Rooms"));
 const NasLibrary = lazy(() => import("./NasLibrary"));
@@ -334,13 +335,7 @@ function Shell({
             ))}
           </nav>
           <div className="toolbar">
-            <NavLink
-              className="icon-btn"
-              to="/search"
-              aria-label={t("搜索", "Search")}
-            >
-              <SearchIcon size={20} aria-hidden />
-            </NavLink>
+            <QuickSearch key={loc.key} />
             <AccountMenu user={user} logout={logout} error={err} />
           </div>
         </div>
@@ -530,6 +525,9 @@ function App() {
       username={session.data.username}
       site={site.data?.providerRoutes}
     >
+      {session.data.role === "owner" && <Suspense fallback={null}>
+        <SiteLicenseNotice session={session.data} />
+      </Suspense>}
       <Shell user={session.data} site={site.data || {}}>
         <ScreenBoundary>
           <Suspense fallback={<Waiting />}>

@@ -7,6 +7,7 @@ import { Problem } from "./ui";
 import { bindHlsAudio } from "./player-tools/audio";
 import { ChildPlaybackStatus, useChildPlayback } from "./player-tools/childPlayback";
 import { readLocalVideo, type LocalVideo } from "./player-tools/localVideo";
+import { canResumeAt, type PlaybackPosition } from "./sourceEpisodes";
 
 type Props = {
   url: string;
@@ -17,6 +18,7 @@ type Props = {
   title: string;
   childUsername?: string;
   resume?: number;
+  resumeFrom?: PlaybackPosition;
   seek?: number;
   onSeekApplied?: () => void;
   speed?: number;
@@ -24,7 +26,9 @@ type Props = {
   autoplay?: boolean;
   onProgress?: (position: number, duration: number) => void;
   onElement?: (el: HTMLVideoElement | null) => void;
+  onStarted?: () => void;
   onEnd?: () => void;
+  onInterruption?: (position: PlaybackPosition) => void;
   startup?: { onReady: () => void; onFailure: () => void };
   renderPlayer?: (props: MediaPlayerProps) => ReactNode;
 };
@@ -45,6 +49,7 @@ export default function Media({
   title,
   childUsername,
   resume = 0,
+  resumeFrom,
   seek,
   onSeekApplied,
   speed = 1,
@@ -52,7 +57,9 @@ export default function Media({
   autoplay = false,
   onProgress,
   onElement,
+  onStarted,
   onEnd,
+  onInterruption,
   startup,
   renderPlayer,
 }: Props) {
@@ -66,6 +73,12 @@ export default function Media({
     playIntent = useRef(autoplay),
     relayPlay = useRef(false),
     callback = useRef(onProgress),
+    playbackStarted = useRef(onStarted),
+    interrupted = useRef(onInterruption),
+    resumeFromRef = useRef(resumeFrom),
+    hasPlayed = useRef(false),
+    lastPosition = useRef<PlaybackPosition>(undefined),
+    blocked = useRef(false),
     [failed, setFailed] = useState(false),
     [attempt, retry] = useState(0),
     [forceRelay, useRelay] = useState("");
@@ -73,10 +86,12 @@ export default function Media({
   const childTime = useChildPlayback(element, childUsername);
   const pendingLocal = !!localKey && local?.key !== localKey;
   const localFile = local?.key === localKey && local?.video ? local.video : undefined;
-  const usingLocal = !!localFile && forceRelay !== localFile.url;
+  const usingLocal = !!localFile && forceRelay !== localFile.url && forceRelay !== url;
   const cover = useProviderPoster(safeMedia(poster));
   probe.current = startup;
   callback.current = onProgress;
+  playbackStarted.current = onStarted;
+  interrupted.current = onInterruption;
   resumeRef.current = resume;
   seekRef.current = seek;
   applied.current = onSeekApplied;
@@ -130,6 +145,7 @@ export default function Media({
     const el = element;
     if (!el || pendingLocal) return;
     if (!src) {
+      blocked.current = true;
       setFailed(true);
       return;
     }
@@ -141,7 +157,9 @@ export default function Media({
     let networkRetries = 0,
       recovered = false,
       ready = false,
+      stopping = false,
       lastSave = 0;
+    blocked.current = false;
     setFailed(false);
     el.autoplay = playIntent.current;
     function save(force = false) {
@@ -157,10 +175,18 @@ export default function Media({
       callback.current?.(el.currentTime, el.duration);
     }
     function loaded() {
-      if (!el || ready) return;
-      const pos = relayTime.current ?? seekRef.current ?? resumeRef.current;
+      if (!el || ready || stopping) return;
+      const target = resumeFromRef.current;
+      if (target && !canResumeAt(target, el.duration)) {
+        stopping = blocked.current = true;
+        el.autoplay = false;
+        el.pause();
+        setFailed(true);
+        return;
+      }
+      const pos = relayTime.current ?? target?.seconds ?? seekRef.current ?? resumeRef.current;
       const precise =
-        seekRef.current !== undefined || relayTime.current !== undefined;
+        !!target || seekRef.current !== undefined || relayTime.current !== undefined;
       if (
         Number.isFinite(el.duration) &&
         el.duration > 0 &&
@@ -186,9 +212,29 @@ export default function Media({
         });
       }
     }
-    const timeUpdate = () => save();
+    function trackPosition() {
+      if (
+        el && ready && !el.error && !el.seeking &&
+        el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+        Number.isFinite(el.duration) && el.duration > 0 &&
+        Number.isFinite(el.currentTime) && el.currentTime < el.duration
+      ) lastPosition.current = { seconds: el.currentTime, duration: el.duration };
+    }
+    const timeUpdate = () => {
+      trackPosition();
+      save();
+    };
     const playing = () => {
       playIntent.current = true;
+    };
+    const started = () => {
+      if (stopping) return;
+      if (!hasPlayed.current) {
+        hasPlayed.current = true;
+        playbackStarted.current?.();
+      }
+      resumeFromRef.current = undefined;
+      trackPosition();
     };
     const pause = () => {
       if (
@@ -201,13 +247,22 @@ export default function Media({
     };
     const pageHide = () => save(true);
     const error = () => {
-      if (!active) return;
+      if (!active || stopping) return;
+      stopping = true;
+      trackPosition();
       if ((usingLocal && remote) || (fallback && src !== fallback)) {
         relayPlay.current = playIntent.current || !el.paused;
         relayTime.current =
-          el.currentTime || seekRef.current || resumeRef.current;
+          lastPosition.current?.seconds ?? resumeFromRef.current?.seconds ??
+          seekRef.current ?? resumeRef.current;
         useRelay(usingLocal ? src : url);
-      } else setFailed(true);
+      } else {
+        blocked.current = true;
+        setFailed(true);
+        if (hasPlayed.current && playIntent.current && !el.ended && lastPosition.current) {
+          interrupted.current?.(lastPosition.current);
+        }
+      }
     };
     const canRelay = usingLocal ? !!remote : !!fallback && src !== fallback;
     // A failed initial manifest can leave Hls without a level for startLoad() to resume.
@@ -224,6 +279,7 @@ export default function Media({
     el.addEventListener("timeupdate", timeUpdate);
     el.addEventListener("loadedmetadata", loaded);
     el.addEventListener("play", playing);
+    el.addEventListener("playing", started);
     el.addEventListener("pause", pause);
     el.addEventListener("error", error);
     window.addEventListener("pagehide", pageHide);
@@ -248,6 +304,7 @@ export default function Media({
           });
           bindHlsAudio(el, engine);
           engine.on(Hls.Events.ERROR, (_, data) => {
+            if (!active || stopping) return;
             const status = data.response?.code;
             if (
               canRelay &&
@@ -316,11 +373,12 @@ export default function Media({
       el.removeEventListener("timeupdate", timeUpdate);
       el.removeEventListener("loadedmetadata", loaded);
       el.removeEventListener("play", playing);
+      el.removeEventListener("playing", started);
       el.removeEventListener("pause", pause);
       el.removeEventListener("error", error);
       window.removeEventListener("pagehide", pageHide);
       document.removeEventListener("visibilitychange", hide);
-      if (el.currentTime > 0) relayTime.current = el.currentTime;
+      if (!stopping && ready && el.currentTime > 0) relayTime.current = el.currentTime;
       relayPlay.current = playIntent.current;
       engine?.destroy();
       transport?.destroy();
@@ -337,12 +395,12 @@ export default function Media({
     let active = true,
       requested = false;
     function ready() {
-      if (!active) return;
+      if (!active || blocked.current) return;
       active = false;
       probe.current?.onReady();
     }
     async function playable() {
-      if (!active || requested) return;
+      if (!active || requested || blocked.current) return;
       if (!playIntent.current) {
         ready();
         return;

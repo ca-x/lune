@@ -39,6 +39,8 @@ use vouchkit_core::{Class, LicensePayload, Verifier, decode_token};
 const PRODUCT: &str = "lune";
 const FILE: &str = "lune-license.vk";
 const LIMIT: usize = 4096;
+const REMINDER_SETTING: &str = "license_reminder_days";
+const MAX_REMINDER_DAYS: u16 = 365;
 const DOMAIN_MISMATCH: &str = "LICENSE_DOMAIN_MISMATCH";
 const LIMIT_REACHED: &str = "LICENSE_USER_LIMIT";
 const CHILD_LIMIT_REACHED: &str = "LICENSE_CHILD_LIMIT";
@@ -112,6 +114,7 @@ impl DomainBinding {
 
 #[derive(Clone)]
 struct Grant {
+    id: [u8; 16],
     edition: Edition,
     domain: Option<DomainBinding>,
     email: String,
@@ -190,6 +193,7 @@ impl Licenses {
         Self(Arc::new(Store {
             configured: domain::HostState::from_url(Some("http://localhost")),
             current: RwLock::new(Installed::Signed(Grant {
+                id: [1; 16],
                 edition: Edition::Ultimate,
                 domain: Some(DomainBinding::Any),
                 email: "fixture@example.test".into(),
@@ -392,6 +396,7 @@ fn verify(input: &[u8], author: &Verifier) -> Result<Grant, Error> {
         return Err(invalid());
     }
     Ok(Grant {
+        id: claim.license_id,
         edition,
         domain,
         email: claim.subject.clone(),
@@ -453,11 +458,14 @@ async fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn persist(path: &Path, bytes: &[u8]) -> io::Result<Option<io::Error>> {
-    let dir = path
-        .parent()
+fn license_dir(path: &Path) -> &Path {
+    path.parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn persist(path: &Path, bytes: &[u8]) -> io::Result<Option<io::Error>> {
+    let dir = license_dir(path);
     std::fs::create_dir_all(dir)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     temp.write_all(bytes)?;
@@ -469,6 +477,21 @@ fn persist(path: &Path, bytes: &[u8]) -> io::Result<Option<io::Error>> {
     return Ok(directory.sync_all().err());
     #[cfg(not(unix))]
     Ok(None)
+}
+
+fn remove_file(path: &Path) -> io::Result<Option<io::Error>> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {
+            #[cfg(unix)]
+            return Ok(std::fs::File::open(license_dir(path))
+                .and_then(|directory| directory.sync_all())
+                .err());
+            #[cfg(not(unix))]
+            Ok(None)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn domain_mismatch() -> Error {
@@ -484,7 +507,7 @@ fn child_quota_error() -> Error {
 }
 
 fn storage_error(error: impl std::fmt::Display) -> Error {
-    tracing::error!(%error, "could not install LUNE license");
+    tracing::error!(%error, "could not update LUNE license");
     Error(StatusCode::INTERNAL_SERVER_ERROR, "LICENSE_STORAGE".into())
 }
 
@@ -504,7 +527,8 @@ async fn child_count(db: &impl ConnectionTrait) -> Result<u64, sea_orm::DbErr> {
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/license", get(status).put(install))
+        .route("/api/license", get(status).put(install).delete(remove))
+        .route("/api/license/reminder", axum::routing::put(update_reminder))
         .layer(DefaultBodyLimit::max(LIMIT))
 }
 
@@ -565,10 +589,14 @@ struct Status {
     child_count: u64,
     child_limit: Option<u64>,
     expires_at: Option<u64>,
+    server_time: u64,
+    reminder_days: u16,
+    license_id: Option<String>,
     email: Option<String>,
     domain: Option<String>,
     current_domain: Option<String>,
     can_install: bool,
+    can_remove: bool,
 }
 
 fn summarize(
@@ -578,10 +606,13 @@ fn summarize(
     configured: &domain::HostState,
     account_count: u64,
     child_count: u64,
+    reminder_days: u16,
 ) -> Status {
     let now = unix_time();
     let edition = current.effective(now);
     let blocked = current.blocked(site, configured);
+    let can_manage = owner && !blocked;
+    let can_remove = can_manage && !matches!(current, Installed::Included);
     let (status, grant) = match current {
         Installed::Included => ("included", None),
         Installed::Invalid => ("invalid", None),
@@ -599,10 +630,17 @@ fn summarize(
         child_count,
         child_limit: edition.child_limit(),
         expires_at: grant.as_ref().and_then(|grant| grant.expires_at),
+        server_time: now,
+        reminder_days,
+        license_id: grant
+            .as_ref()
+            .filter(|_| owner)
+            .map(|grant| URL_SAFE_NO_PAD.encode(grant.id)),
         domain: grant.as_ref().and_then(Grant::domain_label),
         current_domain: site.label(configured),
         email: grant.filter(|_| owner).map(|grant| grant.email),
-        can_install: owner && !blocked,
+        can_install: can_manage,
+        can_remove,
     }
 }
 
@@ -612,20 +650,55 @@ async fn status(
     site: RequestSite,
 ) -> Result<Json<Status>, Error> {
     let tx = super::read_snapshot(&state.db).await?;
+    let owner = user.username == state.owner;
     let counts = (
         account_count(&tx, &state.owner).await?,
         child_count(&tx).await?,
     );
+    let days = if owner { reminder_days(&tx).await? } else { 0 };
     let current = state.licenses.current();
     tx.commit().await?;
     Ok(Json(summarize(
         current,
-        user.username == state.owner,
+        owner,
         &site,
         &state.licenses.0.configured,
         counts.0,
         counts.1,
+        days,
     )))
+}
+
+async fn reminder_days(db: &impl ConnectionTrait) -> Result<u16, Error> {
+    Ok(storage::setting_value(db, REMINDER_SETTING)
+        .await?
+        .and_then(|value| value.as_u64())
+        .filter(|&days| days <= u64::from(MAX_REMINDER_DAYS))
+        .map_or(0, |days| days as u16))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Reminder {
+    reminder_days: u16,
+}
+
+async fn update_reminder(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    headers: HeaderMap,
+    Json(reminder): Json<Reminder>,
+) -> Result<Json<Reminder>, Error> {
+    require_owner(&state, &user, &headers)?;
+    if reminder.reminder_days > MAX_REMINDER_DAYS {
+        return Err(Error::bad("LICENSE_REMINDER_DAYS"));
+    }
+    let tx = state.db.begin().await?;
+    storage::lock_viewer(&tx, &state.owner).await?;
+    super::lock_live_session(&tx, &state.owner, &headers).await?;
+    storage::save_setting(&tx, REMINDER_SETTING, &reminder.reminder_days.into()).await?;
+    tx.commit().await?;
+    Ok(Json(reminder))
 }
 
 async fn install(
@@ -635,6 +708,22 @@ async fn install(
     headers: HeaderMap,
     data: Bytes,
 ) -> Result<Json<Status>, Error> {
+    require_owner(&state, &user, &headers)?;
+    let grant = verify(&data, &AUTHOR)?;
+    change(state, site, headers, Change::Install { grant, data }).await
+}
+
+async fn remove(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    site: RequestSite,
+    headers: HeaderMap,
+) -> Result<Json<Status>, Error> {
+    require_owner(&state, &user, &headers)?;
+    change(state, site, headers, Change::Remove).await
+}
+
+fn require_owner(state: &AppState, user: &User, headers: &HeaderMap) -> Result<(), Error> {
     if user.username != state.owner {
         return Err(Error::forbidden());
     }
@@ -644,14 +733,27 @@ async fn install(
     {
         return Err(Error(StatusCode::CONFLICT, "Active account changed".into()));
     }
-    let grant = verify(&data, &AUTHOR)?;
+    Ok(())
+}
+
+enum Change {
+    Install { grant: Grant, data: Bytes },
+    Remove,
+}
+
+async fn change(
+    state: AppState,
+    site: RequestSite,
+    headers: HeaderMap,
+    change: Change,
+) -> Result<Json<Status>, Error> {
     let licenses = state.licenses.clone();
     let path = licenses
         .0
         .path
         .clone()
         .ok_or_else(|| storage_error("no license directory"))?;
-    // Keep the database locks and publication alive if the uploading client disconnects.
+    // Keep the database locks and file update alive if the client disconnects.
     tokio::spawn(async move {
         let _restore = super::background_write().await;
         let tx = state.db.begin().await?;
@@ -664,7 +766,12 @@ async fn install(
         }
         let count = account_count(&tx, &state.owner).await?;
         let children = child_count(&tx).await?;
-        if grant.edition == Edition::Selfhost
+        let days = reminder_days(&tx).await?;
+        let edition = match &change {
+            Change::Install { grant, .. } => grant.edition,
+            Change::Remove => Edition::Selfhost,
+        };
+        if edition == Edition::Selfhost
             && previous
                 .grant()
                 .is_some_and(|grant| grant.edition != Edition::Selfhost)
@@ -679,20 +786,31 @@ async fn install(
                 return Err(child_quota_error());
             }
         }
-        let now = unix_time();
-        if grant.expired(now) {
-            return Err(Error::bad("LICENSE_EXPIRED"));
-        }
-        if !grant.usable(now) {
-            return Err(Error::bad("LICENSE_INVALID"));
-        }
-        let sync_error = tokio::task::spawn_blocking(move || persist(&path, &data))
-            .await
-            .map_err(storage_error)?
-            .map_err(storage_error)?;
-        let current = Installed::Signed(grant);
+        let (current, sync_error) = match change {
+            Change::Install { grant, data } => {
+                let now = unix_time();
+                if grant.expired(now) {
+                    return Err(Error::bad("LICENSE_EXPIRED"));
+                }
+                if !grant.usable(now) {
+                    return Err(Error::bad("LICENSE_INVALID"));
+                }
+                let sync_error = tokio::task::spawn_blocking(move || persist(&path, &data))
+                    .await
+                    .map_err(storage_error)?
+                    .map_err(storage_error)?;
+                (Installed::Signed(grant), sync_error)
+            }
+            Change::Remove => {
+                let sync_error = tokio::task::spawn_blocking(move || remove_file(&path))
+                    .await
+                    .map_err(storage_error)?
+                    .map_err(storage_error)?;
+                (Installed::Included, sync_error)
+            }
+        };
         *licenses.0.current.write().expect("license state lock") = current.clone();
-        drop(tx); // This transaction only holds locks. The atomic file replacement is the commit.
+        drop(tx); // The file update is the commit. The transaction only holds locks.
         if let Some(error) = sync_error {
             return Err(storage_error(error));
         }
@@ -703,6 +821,7 @@ async fn install(
             &licenses.0.configured,
             count,
             children,
+            days,
         )))
     })
     .await

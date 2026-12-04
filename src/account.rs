@@ -11,7 +11,7 @@ mod home_layout;
 mod library;
 mod library_revision;
 pub(crate) mod licensing;
-mod live_favorites;
+mod live;
 mod login_name;
 pub(crate) mod parental;
 mod permissions;
@@ -90,7 +90,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(profile::routes())
         .merge(home_douban::routes())
         .merge(home_layout::routes())
-        .merge(live_favorites::routes())
+        .merge(live::routes())
         .merge(parental::routes())
         .merge(library::routes())
         .merge(licensing::routes())
@@ -393,8 +393,12 @@ pub(crate) async fn guard_restore(
         return Ok(next.run(request).await);
     }
     if !request.method().is_safe() || path.starts_with("/api/auth/oidc/callback") {
-        // The license installer takes the shared guard in its detached commit task.
-        if request.method() == axum::http::Method::PUT && path == "/api/license" {
+        // License changes take the shared guard in their detached commit task.
+        if matches!(
+            *request.method(),
+            axum::http::Method::PUT | axum::http::Method::DELETE
+        ) && path == "/api/license"
+        {
             return Ok(next.run(request).await);
         }
         let _writer = background_write().await;

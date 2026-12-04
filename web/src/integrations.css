@@ -214,6 +214,30 @@
   border-radius: 16px;
   background: var(--panel);
 }
+.int-tv-address {
+  display: grid;
+  gap: 0.24rem;
+  margin: 0;
+}
+.int-tv-address dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.int-tv-address dd {
+  margin: 0;
+  font-weight: 650;
+}
+.int-address-warning {
+  color: var(--issue);
+}
+.int-tv-qr .int-subscription-qr {
+  display: block;
+  inline-size: min(100%, 15rem);
+  block-size: auto;
+  margin: 1rem auto 0;
+  image-rendering: pixelated;
+  border-radius: 0.5rem;
+}
 .int-sources {
   grid-column: 2;
   border-top: 1px solid var(--line);
