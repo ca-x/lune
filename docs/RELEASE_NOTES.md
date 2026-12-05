@@ -1,4 +1,12 @@
-# 月白 0.3.22 · LUNE 0.3.22
+# 月白 0.3.23 · LUNE 0.3.23
+
+- 弹幕支持配置自建 API 服务器。站点配置「视频播放」可填写服务器地址和可选 token，请求超时可在 1–30 秒间调整。未启用自建时沿用内置服务。
+- 「填入内置服务」标签一键把内置地址和 token 写入配置。「测试连接」按当前草稿探测搜索和剧集接口，只有站长可发起。
+
+- Configure a custom danmu API server under Playback in site settings, with an address, optional token, and a 1–30 second request timeout. The built-in service stays the default.
+- The built-in service label fills its address and token into the fields. Test connection probes the search and episodes endpoints against the current draft; only the site owner can run it.
+
+## 月白 0.3.22 · LUNE 0.3.22
 
 - 站点配置改为横向标签，分别管理基本信息、搜索、内容权限、视频播放和个人订阅。切换标签保留未保存的更改。
 - 发现服务按豆瓣、TMDB、YouTube 和 AI 推荐分开，每项服务可就地测试连接。PanSou 的连接测试移到站点配置的「搜索」。

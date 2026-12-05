@@ -278,6 +278,50 @@
   max-inline-size: 27rem;
   margin-block-start: 0.7rem;
 }
+.danmu-api-settings {
+  display: grid;
+  gap: 0.6rem;
+  margin-block: 0.4rem 0.8rem;
+  padding-block-start: 0.6rem;
+  border-block-start: 1px solid var(--line);
+}
+.danmu-api-settings > label:not(.check-label) {
+  display: grid;
+  gap: 0.35rem;
+}
+.danmu-api-settings > label > input:not([type="checkbox"]) {
+  inline-size: 100%;
+  min-inline-size: 0;
+  font-size: 1rem;
+}
+.danmu-api-settings > label > input[type="number"] {
+  max-inline-size: 9rem;
+}
+.danmu-api-settings small {
+  color: var(--muted);
+}
+.danmu-api-builtin {
+  min-block-size: 32px;
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  background: var(--soft);
+  color: var(--text);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.danmu-api-builtin:hover {
+  border-color: var(--accent);
+}
+.danmu-api-settings .admin-service-check {
+  margin-block-start: 0.2rem;
+}
+.danmu-api-settings .admin-service-check p[data-tone="ok"] {
+  color: var(--muted);
+}
+.danmu-api-settings .admin-service-check p[data-tone="error"] {
+  color: var(--issue);
+}
 .site-playback-concurrency input[type="range"] {
   inline-size: 100%;
   min-block-size: 2.75rem;

@@ -16,24 +16,18 @@ use super::{AppState, Error, Reply};
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 static REQUESTS: Semaphore = Semaphore::const_new(4);
 
-pub(super) struct Provider {
+/// Built-in dandanplay-compatible service used unless a custom one is set.
+pub(super) const DEFAULT_API: (&str, &str) = ("https://smonedanmu.vercel.app", "smonetv");
+
+/// One dandanplay-compatible endpoint: `<base>/<token>/api/v2` (token optional).
+#[derive(Clone)]
+struct Endpoint {
     base: Url,
-    timeout: Duration,
 }
-impl Provider {
-    pub(super) fn configured(config: &Value) -> Option<Self> {
-        let cfg = &config["DanmuApiConfig"];
-        if cfg["enabled"] != true {
-            return None;
-        }
-        let (address, token) = match cfg["useCustomApi"].as_bool().unwrap_or(false) {
-            true => (
-                cfg["customApiUrl"].as_str()?.trim(),
-                cfg["customToken"].as_str().unwrap_or("").trim(),
-            ),
-            false => ("https://smonedanmu.vercel.app", "smonetv"),
-        };
-        let mut base = Url::parse(address).ok()?;
+impl Endpoint {
+    fn new(address: &str, token: Option<&str>) -> Option<Self> {
+        let token = token.unwrap_or("").trim();
+        let mut base = Url::parse(address.trim()).ok()?;
         if !matches!(base.scheme(), "https" | "http")
             || base.host().is_none()
             || !base.username().is_empty()
@@ -52,8 +46,26 @@ impl Provider {
             }
             path.extend(["api", "v2"]);
         }
+        Some(Self { base })
+    }
+}
+
+pub(super) struct Provider {
+    endpoint: Endpoint,
+    timeout: Duration,
+}
+impl Provider {
+    pub(super) fn configured(config: &Value) -> Option<Self> {
+        let cfg = &config["DanmuApiConfig"];
+        if cfg["enabled"] != true {
+            return None;
+        }
+        let (address, token) = match cfg["useCustomApi"].as_bool().unwrap_or(false) {
+            true => (cfg["customApiUrl"].as_str()?, cfg["customToken"].as_str()),
+            false => (DEFAULT_API.0, Some(DEFAULT_API.1)),
+        };
         Some(Self {
-            base,
+            endpoint: Endpoint::new(address, token)?,
             timeout: Duration::from_secs(cfg["timeout"].as_u64().unwrap_or(15).clamp(1, 30)),
         })
     }
@@ -67,7 +79,7 @@ impl Provider {
         let _permit = REQUESTS
             .try_acquire()
             .map_err(|_| Error(StatusCode::TOO_MANY_REQUESTS, "danmu_busy".into()))?;
-        let mut url = self.base.clone();
+        let mut url = self.endpoint.base.clone();
         url.path_segments_mut()
             .map_err(|_| upstream())?
             .extend(path);
@@ -304,5 +316,39 @@ pub(super) async fn comments(State(state): State<AppState>, Query(q): Query<Sele
     };
     Ok(Json(
         json!({"danmu":items,"total":items.len(),"episode_id":episode_id}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub(super) struct Probe {
+    url: String,
+    token: Option<String>,
+}
+/// Admin connectivity check for a candidate server, reporting exactly the
+/// server being configured (the built-in default is never substituted).
+pub(super) async fn test(
+    State(state): State<AppState>,
+    axum::Extension(user): axum::Extension<crate::account::User>,
+    Query(q): Query<Probe>,
+) -> Reply {
+    if user.username != state.owner {
+        return Err(Error::forbidden());
+    }
+    let endpoint =
+        Endpoint::new(&q.url, q.token.as_deref()).ok_or_else(|| Error::bad("invalid_url"))?;
+    let timeout = Duration::from_secs(8);
+    let probe = Provider { endpoint, timeout };
+    let shows = probe.find(&state, "流浪地球").await;
+    let (ok, count, error, first) = match shows {
+        Ok(list) => (true, list.len(), None, list.first().map(|s| s.anime_id)),
+        Err(error) => (false, 0, Some(error.1), None),
+    };
+    // Second probe: episode listing proves the bangumi route works too.
+    let episodes_ok = match first {
+        Some(id) => probe.list_episodes(&state, id).await.is_ok(),
+        None => false,
+    };
+    Ok(Json(
+        json!({"ok":ok,"count":count,"episodesOk":episodes_ok,"error":error}),
     ))
 }

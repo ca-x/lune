@@ -18,6 +18,7 @@ pub(crate) fn routes() -> Router<crate::AppState> {
         .route("/api/danmu-external/search", get(danmu::search))
         .route("/api/danmu-external/episodes", get(danmu::episodes))
         .route("/api/danmu-external", get(danmu::comments))
+        .route("/api/admin/danmu-api/test", get(danmu::test))
 }
 
 async fn capabilities(State(state): State<AppState>) -> Reply {

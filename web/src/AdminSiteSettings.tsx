@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from "react";
 import { Clapperboard, Globe, Rss, Search, ShieldCheck } from "lucide-react";
 import { TabPanel, type Key } from "react-aria-components";
 import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
+import DanmuApiSettings from "./DanmuApiSettings";
 import { localizedSiteName } from "./messages";
 import { PersonalSubscriptionSettings } from "./PersonalSubscriptions";
 import { useLang, useText, type Lang } from "./preferences";
@@ -132,6 +133,8 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
             </label>
             <small>{t("启用后，普通账号可在播放器查找弹幕，并自行决定是否显示。",
               "Viewers can find comments in the player and choose whether to show them.")}</small>
+            <DanmuApiSettings danmu={danmu} disabled={disabled}
+              change={(patch) => edit({ ...config, DanmuApiConfig: { ...danmu, ...patch } })} />
             <div className="site-playback-concurrency">
               <label htmlFor={concurrencyId}>{t("已验证分段的回源并发", "Verified segment fetch concurrency")}</label>
               <input id={concurrencyId} type="range" min={0} max={2} step={1} value={concurrency}

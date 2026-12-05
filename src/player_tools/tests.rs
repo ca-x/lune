@@ -120,3 +120,86 @@ async fn matching_uses_configured_v2_paths_and_numbered_episodes() {
     assert_eq!(error["error"], "danmu_unavailable");
     upstream.abort();
 }
+#[tokio::test]
+async fn custom_server_without_token_serves_api_v2_at_base() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let mock = Router::new().route(
+        "/api/v2/search/anime",
+        axum::routing::get(|| async {
+            Json(json!({"animes":[{"animeId":7,"animeTitle":"tokenless"}]}))
+        }),
+    );
+    let upstream = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let s = state().await;
+    crate::storage::save_config(
+        &s.db,
+        &json!({"DanmuApiConfig":{"enabled":true,"useCustomApi":true,"customApiUrl":address}}),
+    )
+    .await
+    .unwrap();
+    let app = routes().with_state(s);
+    let results = get(&app, "/api/danmu-external/search?keyword=tokenless")
+        .await
+        .1;
+    assert_eq!(results["animes"][0]["animeId"], 7);
+    upstream.abort();
+}
+#[tokio::test]
+async fn admin_probe_checks_the_draft_server_and_requires_owner() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let mock = Router::new()
+        .route(
+            "/secret/api/v2/search/anime",
+            axum::routing::get(|Query(q): Query<HashMap<String, String>>| async move {
+                assert_eq!(q["keyword"], "流浪地球");
+                Json(json!({"animes":[{"animeId":7,"animeTitle":"流浪地球"}]}))
+            }),
+        )
+        .route(
+            "/secret/api/v2/bangumi/7",
+            axum::routing::get(|| async {
+                Json(json!({"bangumi":{"episodes":[{"episodeId":1,"episodeTitle":"EP1"}]}}))
+            }),
+        );
+    let upstream = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let s = state().await;
+    let member = routes()
+        .layer(axum::Extension(crate::account::User {
+            username: "member".into(),
+            admin: false,
+            role: "user",
+        }))
+        .with_state(s.clone());
+    let uri = format!("/api/admin/danmu-api/test?url={address}&token=secret");
+    assert_eq!(get(&member, &uri).await.0, StatusCode::FORBIDDEN);
+    let owner = routes()
+        .layer(axum::Extension(crate::account::User {
+            username: "owner".into(),
+            admin: true,
+            role: "owner",
+        }))
+        .with_state(s);
+    let (status, result) = get(&owner, &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"ok":true,"count":1,"episodesOk":true,"error":null})
+    );
+    assert_eq!(
+        get(&owner, "/api/admin/danmu-api/test?url=ftp%3A%2F%2Fx")
+            .await
+            .1["error"],
+        "invalid_url"
+    );
+    let (status, result) = get(
+        &owner,
+        &format!("/api/admin/danmu-api/test?url={address}&token=wrong"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["error"], "danmu_unavailable");
+    upstream.abort();
+}

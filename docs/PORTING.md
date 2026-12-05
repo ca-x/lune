@@ -36,7 +36,7 @@
 | `SiteConfig` | `TMDBApiKey`、`TMDBLanguage`、`EnableTMDBActorSearch`、`EnableTMDBReleases`。 |
 | `NetDiskConfig` | `enabled`、`pansouUrl` 和可选的 `enabledCloudTypes`。 |
 | `AIRecommendConfig` | `enabled`、`apiUrl`、`apiKey` 和 `model`。需要兼容 OpenAI 的服务。 |
-| `DanmuApiConfig` | `enabled`、`useCustomApi`。自建服务另设 `customApiUrl` 和可选的 `customToken`。 |
+| `DanmuApiConfig` | `enabled`、`useCustomApi`。自建服务另设 `customApiUrl` 和可选的 `customToken`，请求路径为 `地址/[token/]api/v2`。未启用自建时使用内置服务。「填入内置服务」标签把内置地址写入自定义配置，「测试连接」按草稿配置探测搜索与剧集接口。`timeout` 限定上游超时（1–30 秒，默认 15）。 |
 | `DownloadConfig` | `enabled` 控制浏览器导出。直链视频保留原格式。有限时长的 HLS 支持 ZIP，符合条件的连续 MPEG-TS 分片也可导出 TS 或封装为 MP4。下载任务在同一标签页内可查看和取消。 |
 
 ## 磁力引擎与个人网盘
