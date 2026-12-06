@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Clapperboard, Download, Gauge, MessageSquareText, MoreHorizontal, Pin, X } from "lucide-react";
+import { Clapperboard, Download, Gauge, MessageSquareText, Pin, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { useText } from "./preferences";
@@ -48,7 +48,6 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
   const id = useId();
   const [open, setOpen] = useState<SettingsPage>();
   const [pinned, setPinned] = useState(() => savedValue("lune.autoHidePlayerTools") === "false");
-  const [moreOpen, setMoreOpen] = useState(false);
   const capabilitiesPath = "/api/player-tools/capabilities";
   const capabilities = useQuery({
     queryKey: [capabilitiesPath],
@@ -93,7 +92,6 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
   }, [controls, panelOpen, close]);
   function toggle(page: SettingsPage, button: HTMLButtonElement) {
     lastTrigger.current = button;
-    setMoreOpen(false);
     if (open === page) close();
     else setOpen(page);
   }
@@ -120,27 +118,18 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
             <Icon size={18} aria-hidden="true" />
           </button>
         ))}
-        <button type="button" className="pt-more" aria-label={t("更多播放设置", "More playback options")}
-          title={t("更多播放设置", "More playback options")} aria-expanded={moreOpen} aria-haspopup="menu"
-          onClick={(event) => {
-            lastTrigger.current = event.currentTarget;
-            setMoreOpen((value) => !value);
-          }}>
-          <MoreHorizontal size={18} aria-hidden="true" />
-        </button>
-        {moreOpen && (
-          <div className="pt-more-menu" role="menu" aria-label={t("更多播放设置", "More playback options")}>
-            <button type="button" role="menuitemcheckbox" aria-checked={pinned} onClick={togglePin}>
-              <Pin size={16} aria-hidden="true" />{t("固定播放控件", "Keep controls visible")}
-            </button>
-            {danmuEnabled && (
-              <button type="button" role="menuitemcheckbox" aria-checked={open === "danmu"}
-                onClick={(event) => toggle("danmu", event.currentTarget)}>
-                <MessageSquareText size={16} aria-hidden="true" />{t("弹幕", "Danmu")}
-              </button>
-            )}
-          </div>
+        {danmuEnabled && (
+          <button type="button" title={t("弹幕", "Danmu")} aria-label={t("弹幕", "Danmu")}
+            aria-expanded={open === "danmu"} aria-controls={id}
+            onClick={(event) => toggle("danmu", event.currentTarget)}>
+            <MessageSquareText size={18} aria-hidden="true" />
+          </button>
         )}
+        <button type="button" className="pt-pin" aria-pressed={pinned}
+          title={t("固定播放控件", "Keep controls visible")} aria-label={t("固定播放控件", "Keep controls visible")}
+          onClick={togglePin}>
+          <Pin size={18} aria-hidden="true" />
+        </button>
       {createPortal(
         <section className="art-lune-panel player-tools" hidden={!panelOpen} id={id} aria-labelledby={`${id}-title`}
           onClick={(event) => event.stopPropagation()}>

@@ -1,3 +1,11 @@
+# 月白 0.3.27 · LUNE 0.3.27
+
+- 播放器控制栏去掉多余的「更多」入口。固定播放控件改为常驻图钉按钮，直接显示当前状态；弹幕入口只在站点启用弹幕时显示。
+- 补充浏览器回归，确认固定按钮可见且弹幕未启用时不显示入口。
+
+- Remove the redundant More menu from the player controls. Keep controls visible is now a persistent pin button that shows its state. The danmu entry only appears when danmu is enabled on the site.
+- Add browser coverage for the visible pin and the hidden danmu entry when disabled.
+
 # 月白 0.3.26 · LUNE 0.3.26
 
 - 修复发现页标签片单筛选结果不准确的问题。地区、年代和类型改用豆瓣推荐接口，组合筛选会同时传入所有维度，单个标签如「恐怖」「2024」也能返回影片。
