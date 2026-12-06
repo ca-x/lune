@@ -116,7 +116,8 @@ export function doubanCharts(kind: string, group: string, mode: string) {
   return limitedRegions[group] ? tvCharts.slice(1) : tvCharts;
 }
 
-type DoubanFilters = { kind: string; group: string; mode: string; tag: string; tagKind: string; category: string };
+type DoubanFilters = { kind: string; group: string; mode: string; tag: string; tagKind: string; category: string; filter: DoubanTagFilters };
+export type DoubanTagFilters = { region?: string; year?: string; genre?: string; format?: string };
 function selection(options: Option[], value: string | null, fallback: string) {
   return options.some(([id]) => id === value) && value !== null ? value : fallback;
 }
@@ -124,7 +125,7 @@ function selection(options: Option[], value: string | null, fallback: string) {
 export function doubanFilters(params: URLSearchParams, defaultChannel: DoubanChannel = 'movie'): DoubanFilters {
   const requestedKind = params.get('kind');
   const kind = (requestedKind ?? (defaultChannel === 'movie' ? 'movie' : 'tv')) === 'tv' ? 'tv' : 'movie';
-  const requestedGroup = params.get('genre') ?? (requestedKind === null && defaultChannel === 'documentary' ? 'documentary' : null);
+  const requestedGroup = params.get('view') === 'tags' ? null : params.get('genre') ?? (requestedKind === null && defaultChannel === 'documentary' ? 'documentary' : null);
   const group = kind === 'tv' ? requestedGroup === 'documentary' ? 'documentary' : selection(seriesTypes, requestedGroup, 'series') : 'series';
   const mode = group !== 'documentary' && params.get('view') === 'tags' ? 'list' : 'categories';
   const regions = doubanRegions(kind, group);
@@ -132,7 +133,13 @@ export function doubanFilters(params: URLSearchParams, defaultChannel: DoubanCha
     ? params.get('chart') || '热门'
     : selection(doubanCharts(kind, group, mode), params.get('chart'), kind === 'movie' ? '热门' : '最近热门');
   const tagKind = params.get('tagKind') || (mode === 'list' ? 'chart' : 'chart');
-  return { kind, group, mode, tag, tagKind, category: selection(regions, params.get('region'), regions[0][0]) };
+  const filter: DoubanTagFilters = {
+    region: params.get('region') || undefined,
+    year: params.get('year') || undefined,
+    genre: params.get('tagGenre') || undefined,
+    format: params.get('format') || undefined,
+  };
+  return { kind, group, mode, tag, tagKind, category: selection(regions, params.get('region'), regions[0][0]), filter };
 }
 
 export function doubanFilterPath(f: DoubanFilters) {
@@ -140,8 +147,11 @@ export function doubanFilterPath(f: DoubanFilters) {
     provider: 'douban', kind: f.kind, genre: f.kind === 'tv' && f.group !== 'series' ? f.group : undefined,
     view: f.mode === 'list' ? 'tags' : undefined,
     chart: f.mode === 'list' ? f.tag === '热门' ? undefined : f.tag : f.tag,
-    tagKind: f.mode === 'list' && f.tagKind !== 'chart' ? f.tagKind : undefined,
-    region: f.mode === 'categories' && f.category !== doubanRegions(f.kind, f.group)[0][0] ? f.category : undefined,
+    tagKind: undefined,
+    region: f.mode === 'list' ? f.filter.region : f.mode === 'categories' && f.category !== doubanRegions(f.kind, f.group)[0][0] ? f.category : undefined,
+    year: f.mode === 'list' ? f.filter.year : undefined,
+    tagGenre: f.mode === 'list' ? f.filter.genre : undefined,
+    format: f.mode === 'list' ? f.filter.format : undefined,
   });
 }
 
@@ -151,7 +161,13 @@ const recommendRegions: Record<string, string> = {
 };
 
 export function doubanListingPath(f: DoubanFilters, page?: string) {
-  if (f.mode === 'list') return query('/api/douban', { type: f.kind, tag: f.tag, page });
+  if (f.mode === 'list') {
+    const tag = f.tag === '热门' ? undefined : f.tag;
+    return query('/api/douban/recommends', {
+      kind: f.kind, region: f.filter.region, year: f.filter.year,
+      category: f.filter.genre ?? tag, format: f.filter.format, page,
+    });
+  }
   if (f.tag === '全部') {
     const selected = doubanRegions(f.kind, f.group)[0][0] !== f.category;
     return query('/api/douban/recommends', {

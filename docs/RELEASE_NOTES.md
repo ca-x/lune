@@ -1,3 +1,13 @@
+# 月白 0.3.26 · LUNE 0.3.26
+
+- 修复发现页标签片单筛选结果不准确的问题。地区、年代和类型改用豆瓣推荐接口，组合筛选会同时传入所有维度，单个标签如「恐怖」「2024」也能返回影片。
+- 筛选条件分别保存在 URL 中，可分享、可后退，切换某一维不会清掉其它维度。
+- 补充筛选组合的浏览器回归：单维、两两组合、三维组合以及点击入口均验证有结果。
+
+- Fix inaccurate filters on Discovery tagged lists. Region, decade and genre now use the Douban recommendation endpoint. Combined filters send every dimension at once, and single tags such as Horror or 2024 return titles again.
+- Filters stay in the URL independently, so links are shareable and changing one dimension keeps the others.
+- Add browser regression coverage for single, pairwise and three-way filter combinations, plus the click flow.
+
 # 月白 0.3.25 · LUNE 0.3.25
 
 - 播放器设置入口改为控制栏常驻图标：播放与缓冲、片头片尾、视频下载分别打开独立面板。更多菜单收纳固定播放控件和弹幕开关。固定控件改为图钉按钮，状态即时可见。

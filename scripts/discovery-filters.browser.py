@@ -32,16 +32,47 @@ def run(args, playwright):
             labels = rows.locator(':scope > span').all_inner_texts()
             print('INFO  filter rows', labels, flush=True)
             assert '地区' in labels and '年代' in labels and '类型' in labels, labels
-            region = rows.filter(has=page.get_by_text('中国大陆', exact=True)).first
-            region.get_by_role('button', name='中国大陆', exact=True).click()
-            page.wait_for_timeout(600)
-            check(page.evaluate("new URLSearchParams(location.search).get('chart')") == '中国大陆', 'region tag not applied')
-            check(page.evaluate("new URLSearchParams(location.search).get('tagKind')") == 'region', 'tag kind missing')
-            rows = page.locator('.discovery-filter-row')
-            rows.filter(has=page.get_by_text('科幻', exact=True)).first.get_by_role('button', name='科幻', exact=True).click()
-            page.wait_for_timeout(600)
-            check(page.evaluate("new URLSearchParams(location.search).get('chart')") == '科幻', 'genre tag not applied')
-            check(page.evaluate("new URLSearchParams(location.search).get('tagKind')") == 'genre', 'genre tag kind missing')
+            from urllib.parse import quote
+
+            def check_url(params, label):
+                url = '/discover?provider=douban&kind=movie&view=tags&' + '&'.join(
+                    f'{key}={quote(value)}' for key, value in params.items())
+                page.goto(url)
+                page.wait_for_timeout(1400)
+                count = page.locator('.discovery-card').count()
+                print(f'INFO  {label} cards={count}', flush=True)
+                check(count > 0, f'{label} returned nothing')
+
+            for label, params in [
+                ('region=中国大陆', {'region': '中国大陆'}),
+                ('region=日本', {'region': '日本'}),
+                ('year=2024', {'year': '2024'}),
+                ('year=2010年代', {'year': '2010年代'}),
+                ('genre=喜剧', {'tagGenre': '喜剧'}),
+                ('genre=恐怖', {'tagGenre': '恐怖'}),
+                ('中国大陆+2024', {'region': '中国大陆', 'year': '2024'}),
+                ('中国大陆+喜剧', {'region': '中国大陆', 'tagGenre': '喜剧'}),
+                ('2024+喜剧', {'year': '2024', 'tagGenre': '喜剧'}),
+                ('日本+恐怖', {'region': '日本', 'tagGenre': '恐怖'}),
+                ('中国大陆+2024+喜剧', {'region': '中国大陆', 'year': '2024', 'tagGenre': '喜剧'}),
+                ('日本+2010年代+科幻', {'region': '日本', 'year': '2010年代', 'tagGenre': '科幻'}),
+                ('中国大陆+2024+恐怖', {'region': '中国大陆', 'year': '2024', 'tagGenre': '恐怖'}),
+            ]:
+                check_url(params, label)
+
+            # One real click to verify the UI writes combined filters to the URL.
+            page.goto('/discover?provider=douban&kind=movie&view=tags')
+            page.locator('.discovery-card').first.wait_for()
+            row = page.locator('.discovery-filter-row').filter(has=page.get_by_text('地区', exact=True)).first
+            row.get_by_role('button', name='中国大陆', exact=True).click()
+            page.wait_for_timeout(800)
+            row = page.locator('.discovery-filter-row').filter(has=page.get_by_text('年代', exact=True)).first
+            row.get_by_role('button', name='2024', exact=True).click()
+            page.wait_for_timeout(800)
+            params = page.evaluate("Object.fromEntries(new URLSearchParams(location.search))")
+            print('INFO  clicked URL', params, flush=True)
+            check(params.get('region') == '中国大陆' and params.get('year') == '2024', 'click did not keep both filters')
+
             # Default click opens the catalogue details; with the site option
             # enabled the same card opens library search.
             page.goto('/discover?provider=douban&kind=movie&view=tags')

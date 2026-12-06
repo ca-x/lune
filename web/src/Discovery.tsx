@@ -194,6 +194,7 @@ function defaults(provider: Provider, status: Status) {
     group: 'series',
     tag: '热门',
     tagKind: 'chart',
+    filter: {} as import('./doubanFilters').DoubanTagFilters,
     category: '全部',
     feed: 'mikan',
     weekday: String(now.getDay() || 7),
@@ -584,16 +585,14 @@ function Browser({
   }
   function selectDouban(key: 'view' | 'genre' | 'chart' | 'region' | 'year' | 'tagGenre', value: string) {
     const next = new URLSearchParams(params);
+    const param = key === 'tagGenre' ? 'tagGenre' : key;
     if (applied.mode === 'list' && key !== 'view') {
-      // A tag list accepts one tag at a time. Reuse `chart` as the tag key so
-      // the URL stays compatible with the existing filter parser.
-      next.delete('region');
-      next.delete('year');
-      next.delete('tagGenre');
-      next.set('chart', value);
-      next.set('tagKind', key === 'tagGenre' ? 'genre' : key);
+      // Tag-list filters combine: keep each dimension in the URL.
+      next.delete('chart');
+      if (value === '全部' || value === 'all') next.delete(param);
+      else next.set(param, value);
     } else {
-      next.set(key === 'tagGenre' ? 'genre' : key, value);
+      next.set(param, value);
     }
     if (key === 'genre' || key === 'view') {
       next.delete('region');
@@ -717,7 +716,7 @@ function Browser({
     if (path && path === listingPath(id, draft, undefined) && !pages.length) void data.refetch();
     else openList(draft, []);
   };
-  const select = (key: keyof Filters, label: string, options: readonly Option[]) => (
+  const select = (key: Exclude<keyof Filters, 'filter'>, label: string, options: readonly Option[]) => (
     <Select
       name={key}
       label={label}
@@ -854,11 +853,11 @@ function Browser({
                   choose={(value) => selectDouban('region', value)} t={t} />}
                 {applied.mode === 'list' && (
                   <>
-                    <FilterStrip label={t('地区', 'Region')} selected={applied.tagKind === 'region' ? applied.tag : '全部'} options={movieTagRegions}
+                    <FilterStrip label={t('地区', 'Region')} selected={applied.filter.region || '全部'} options={movieTagRegions}
                       choose={(value) => selectDouban('region', value)} t={t} />
-                    <FilterStrip label={t('年代', 'Decade')} selected={applied.tagKind === 'year' ? applied.tag : '全部'} options={movieTagYears}
+                    <FilterStrip label={t('年代', 'Decade')} selected={applied.filter.year || '全部'} options={movieTagYears}
                       choose={(value) => selectDouban('year', value)} t={t} />
-                    <FilterStrip label={t('类型', 'Genre')} selected={applied.tagKind === 'genre' ? applied.tag : '全部'} options={movieTagGenres}
+                    <FilterStrip label={t('类型', 'Genre')} selected={applied.filter.genre || '全部'} options={movieTagGenres}
                       choose={(value) => selectDouban('tagGenre', value)} t={t} />
                   </>
                 )}

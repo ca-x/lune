@@ -212,7 +212,7 @@ pub(super) async fn child_movies(
         &user.username,
         &config,
         None,
-        douban_recommend_url(Media::Movie, page, "{}", ""),
+        douban_recommend_url(Media::Movie, page, "{}", "", "T"),
         page,
         DoubanList::ChildMovies,
     )
@@ -252,8 +252,13 @@ pub(super) struct ChildMovies {
 pub(super) struct RecommendQuery {
     #[serde(default)]
     kind: Media,
+    category: Option<String>,
     format: Option<String>,
+    label: Option<String>,
     region: Option<String>,
+    year: Option<String>,
+    platform: Option<String>,
+    sort: Option<String>,
     page: Option<u32>,
     route: Option<Route>,
 }
@@ -269,20 +274,47 @@ pub(super) async fn douban_recommends(
     let mut selected = serde_json::Map::new();
     let mut tags = Vec::new();
     for (key, value) in [
+        ("类型", params.category.as_deref()),
         ("形式", params.format.as_deref()),
         ("地区", params.region.as_deref()),
+        ("平台", params.platform.as_deref()),
     ] {
         if let Some(value) = value {
             let value = input(value, 40)?;
+            if value == "all" || value == "全部" || value.is_empty() {
+                continue;
+            }
             selected.insert(key.to_owned(), Value::String(value.to_owned()));
+        }
+    }
+    for value in [
+        params.category.as_deref(),
+        params.format.as_deref(),
+        params.label.as_deref(),
+        params.region.as_deref(),
+        params.year.as_deref(),
+        params.platform.as_deref(),
+    ] {
+        if let Some(value) = value {
+            let value = input(value, 40)?;
+            if value == "all" || value == "全部" || value.is_empty() || tags.contains(&value) {
+                continue;
+            }
             tags.push(value);
         }
     }
+    let sort = params.sort.as_deref().unwrap_or("T");
+    let sort = if sort == "all" || sort == "none" {
+        "T"
+    } else {
+        input(sort, 8)?
+    };
     let url = douban_recommend_url(
         params.kind,
         page,
         &Value::Object(selected).to_string(),
         &tags.join(","),
+        sort,
     );
     let listing = provider_routes::douban_listing(
         &state,
@@ -297,7 +329,7 @@ pub(super) async fn douban_recommends(
     Ok(listing.conditional_response(&headers))
 }
 
-fn douban_recommend_url(kind: Media, page: u32, selected: &str, tags: &str) -> Url {
+fn douban_recommend_url(kind: Media, page: u32, selected: &str, tags: &str, sort: &str) -> Url {
     let mut url = Url::parse(&format!(
         "https://m.douban.com/rexxar/api/v2/{}/recommend",
         kind.as_str(),
@@ -311,7 +343,7 @@ fn douban_recommend_url(kind: Media, page: u32, selected: &str, tags: &str) -> U
         ("uncollect", "false"),
         ("score_range", "0,10"),
         ("tags", tags),
-        ("sort", "T"),
+        ("sort", sort),
     ]);
     url
 }
