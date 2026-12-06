@@ -62,8 +62,8 @@
   display: grid;
   justify-items: stretch;
   align-items: start;
-  gap: 1.1rem;
-  padding: 1rem;
+  gap: 0.85rem;
+  padding: 0.85rem;
   border-top: 1px solid var(--line);
   margin: 0;
 }
@@ -82,8 +82,8 @@
 }
 .pt-fields {
   display: grid;
-  gap: 0.75rem;
-  padding: 0.85rem;
+  gap: 0.6rem;
+  padding: 0.7rem;
   border: 1px solid var(--line);
   border-radius: 0.75rem;
   background: var(--bg);
@@ -150,6 +150,39 @@
   flex: 0 1 9.5rem;
   max-width: 9.5rem;
 }
+.art-lune-buttons { position: relative; }
+.art-lune-buttons .pt-more[aria-expanded="true"] {
+  background: rgb(255 255 255 / 20%);
+}
+.pt-more-menu {
+  position: absolute;
+  inset-block-end: calc(100% + 0.4rem);
+  inset-inline-end: 0;
+  z-index: 85;
+  display: grid;
+  min-inline-size: 12rem;
+  padding: 0.3rem;
+  border: 1px solid rgb(255 255 255 / 15%);
+  border-radius: 0.7rem;
+  background: #1a1d21;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 36%);
+}
+.pt-more-menu button {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  inline-size: 100%;
+  min-block-size: 2.6rem;
+  padding-inline: 0.6rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: #d8dde3 !important;
+  font-size: 0.88rem;
+  text-align: start;
+}
+.pt-more-menu button[aria-checked="true"] { color: #bee0ff !important; }
+.pt-more-menu button:hover { background: rgb(255 255 255 / 10%); }
 /* Text on the left, toggle on the right. */
 .pt-switch {
   display: flex !important;
@@ -248,7 +281,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.45rem 0.7rem;
+  padding: 0.3rem 0.7rem;
 }
 .pt-keys > div + div {
   border-top: 1px solid var(--line);

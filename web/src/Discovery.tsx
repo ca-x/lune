@@ -23,13 +23,13 @@ import { dataRoute, isCatalogue, useProviderRoutes } from './providerRoutes';
 import { useProviderPoster } from './useProviderPoster';
 import { usePlugins } from './plugins';
 import ProviderDetail, { RouteSettingsLink } from './ProviderDetail';
-import { api, ApiError, query } from './api';
+import { api, ApiError, query, useApi, type Site } from './api';
 import { useLang, type Lang } from './preferences';
 import { TrackRelease } from './Tracking';
 import IdentityDialog from './IdentityDialog';
 import { ListSkeleton } from './ListSkeleton';
 import { Button, Empty, Problem, Waiting } from './ui';
-import { documentaryType, doubanCharts, doubanFilterPath, doubanFilters, doubanListingPath, doubanRegions, seriesTypes, type DoubanChannel, type Option } from './doubanFilters';
+import { documentaryType, doubanCharts, doubanFilterPath, doubanFilters, doubanListingPath, doubanRegions, movieTagGenres, movieTagRegions, movieTagYears, seriesTypes, type DoubanChannel, type Option } from './doubanFilters';
 import { cloudDriveDestination, cloudDriveNames, useCloudDriveChannels } from './cloudDriveChannels';
 
 const CloudLibrary = lazy(() => import('./CloudLibrary'));
@@ -193,6 +193,7 @@ function defaults(provider: Provider, status: Status) {
     kind: 'movie',
     group: 'series',
     tag: '热门',
+    tagKind: 'chart',
     category: '全部',
     feed: 'mikan',
     weekday: String(now.getDay() || 7),
@@ -396,6 +397,7 @@ function ResultCard({
   lang,
   layout,
   first,
+  directSearch,
 }: {
   item: Item;
   provider: Provider;
@@ -405,6 +407,7 @@ function ResultCard({
   lang: Lang;
   layout: ArtworkLayout;
   first: boolean;
+  directSearch: boolean;
 }) {
   const [failed, setFailed] = useState('');
   const links = isVideo(provider) ? videoLinks(provider, item.id) : undefined;
@@ -499,6 +502,10 @@ function ResultCard({
         <Link to={item.url} className="discovery-card">
           {content}
         </Link>
+      ) : directSearch && library && item.title ? (
+        <Link className="discovery-card" to={query('/search', { q: item.title })}>
+          {content}
+        </Link>
       ) : item.url && /^https?:\/\//i.test(item.url) ? (
         <a href={item.url} className="discovery-card" target="_blank" rel="noopener noreferrer">
           {content}
@@ -554,6 +561,8 @@ function Browser({
 }) {
   const location = useLocation();
   const [params] = useSearchParams();
+  const site = useApi<Site>('/api/server-config');
+  const directSearch = site.data?.DiscoveryDirectSearch === true;
   const navigate = useNavigate();
   const [initial] = useState(() => ({ ...defaults(id, status), ...entry?.filters }));
   const applied = id === 'douban' ? { ...initial, ...doubanFilters(params, defaultChannel) } : initial;
@@ -573,9 +582,19 @@ function Browser({
     openList(applied, pages);
     if (id === 'douban') mediaHeading.current?.focus();
   }
-  function selectDouban(key: 'view' | 'genre' | 'chart' | 'region', value: string) {
+  function selectDouban(key: 'view' | 'genre' | 'chart' | 'region' | 'year' | 'tagGenre', value: string) {
     const next = new URLSearchParams(params);
-    next.set(key, value);
+    if (applied.mode === 'list' && key !== 'view') {
+      // A tag list accepts one tag at a time. Reuse `chart` as the tag key so
+      // the URL stays compatible with the existing filter parser.
+      next.delete('region');
+      next.delete('year');
+      next.delete('tagGenre');
+      next.set('chart', value);
+      next.set('tagKind', key === 'tagGenre' ? 'genre' : key);
+    } else {
+      next.set(key === 'tagGenre' ? 'genre' : key, value);
+    }
     if (key === 'genre' || key === 'view') {
       next.delete('region');
       next.delete('chart');
@@ -787,6 +806,7 @@ function Browser({
                     lang={lang}
                     layout={layout}
                     first={i === 0}
+                    directSearch={directSearch}
                   />
                   {id === 'tmdb' && (applied.mode === 'releases' || applied.mode === 'calendar') && (
                     <TrackRelease kind={applied.kind} item={item} />
@@ -808,7 +828,7 @@ function Browser({
   const regions = doubanRegions(applied.kind, applied.group);
   const documentary = applied.group === 'documentary';
   const showSeriesTypes = applied.kind === 'tv' && !documentary && applied.mode === 'categories';
-  const showCharts = charts.length > 1;
+  const showCharts = charts.length > 1 && applied.mode !== 'list';
   const showRegions = applied.mode === 'categories' && regions.length > 1;
   const mediaName = documentary ? documentaryType
     : applied.kind === 'tv' ? seriesTypes.find(([key]) => key === applied.group) ?? seriesTypes[0]
@@ -824,7 +844,7 @@ function Browser({
                 value={applied.mode === 'list' ? 'tags' : 'charts'} options={doubanViews}
                 onChange={(value) => selectDouban('view', value)} t={t} />}
             </header>
-            {(showSeriesTypes || showCharts || showRegions) && (
+            {(showSeriesTypes || showCharts || showRegions || applied.mode === 'list') && (
               <div className="discovery-media-filters">
                 {showSeriesTypes && <FilterStrip label={t('类型', 'Type')} selected={applied.group} options={seriesTypes}
                   choose={(value) => selectDouban('genre', value)} t={t} />}
@@ -832,6 +852,16 @@ function Browser({
                   choose={(value) => selectDouban('chart', value)} t={t} />}
                 {showRegions && <FilterStrip label={t('地区', 'Region')} selected={applied.category} options={regions}
                   choose={(value) => selectDouban('region', value)} t={t} />}
+                {applied.mode === 'list' && (
+                  <>
+                    <FilterStrip label={t('地区', 'Region')} selected={applied.tagKind === 'region' ? applied.tag : '全部'} options={movieTagRegions}
+                      choose={(value) => selectDouban('region', value)} t={t} />
+                    <FilterStrip label={t('年代', 'Decade')} selected={applied.tagKind === 'year' ? applied.tag : '全部'} options={movieTagYears}
+                      choose={(value) => selectDouban('year', value)} t={t} />
+                    <FilterStrip label={t('类型', 'Genre')} selected={applied.tagKind === 'genre' ? applied.tag : '全部'} options={movieTagGenres}
+                      choose={(value) => selectDouban('tagGenre', value)} t={t} />
+                  </>
+                )}
               </div>
             )}
           </>

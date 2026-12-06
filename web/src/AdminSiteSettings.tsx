@@ -88,6 +88,13 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
                 onChange={(event) => change("FluidSearch", event.target.checked)} />
               {t("逐源显示搜索结果", "Show search results as each source responds")}
             </label>
+            <label className="check-label">
+              <input type="checkbox" checked={site?.DiscoveryDirectSearch === true}
+                onChange={(event) => change("DiscoveryDirectSearch", event.target.checked)} />
+              {t("发现页直接进入影片搜索", "Open film search directly from discovery")}
+            </label>
+            <small>{t("开启后，发现页点击海报直接进入片库搜索；关闭时打开条目详情。",
+              "When on, clicking a poster opens library search; when off, it opens the title details.")}</small>
           </fieldset>
           <div className="admin-settings-group">
             <fieldset className="admin-settings-fields" disabled={disabled}>

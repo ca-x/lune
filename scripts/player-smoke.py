@@ -43,9 +43,19 @@ def player(page, app, upstream, shots):
     page.wait_for_function("document.querySelector('video')?.currentSrc", timeout=15_000)
     smoke.play(page, 'Desktop MP4')
     smoke.keyboard(page)
-    settings = page.get_by_role('button', name='Player settings', exact=True)
+    settings = page.get_by_role('button', name='Playback and buffering', exact=True)
     settings.press('Enter')
     page.locator('.player-tools .pt-group').first.wait_for()
+    print('DEBUG rects', page.evaluate("""() => {
+        const rect = el => { const r = el.getBoundingClientRect(); return {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height)}; };
+        return {
+            viewport: [window.innerWidth, window.innerHeight],
+            video: rect(document.querySelector('.art-video-player')),
+            host: rect(document.querySelector('.art-lune-panel-host')),
+            panel: rect(document.querySelector('.art-lune-panel')),
+            panelScroll: [document.querySelector('.art-lune-panel').clientHeight, document.querySelector('.art-lune-panel').scrollHeight],
+        };
+    }"""), flush=True)
     if shots:
         Path(shots).mkdir(parents=True, exist_ok=True)
         page.locator('.player-tools').screenshot(path=str(Path(shots) / 'playback.png'))
@@ -71,7 +81,7 @@ def run(args, playwright):
         browser = playwright.chromium.launch(executable_path=args.chromium)
         try:
             context = browser.new_context(base_url=app.client.origin, locale='zh-CN', color_scheme='dark',
-                                          viewport={'width': 1280, 'height': 800})
+                                          viewport={'width': 1920, 'height': 1080})
             errors = []
             allowed = {urlsplit(app.client.origin).netloc, urlsplit(upstream.origin).netloc}
 

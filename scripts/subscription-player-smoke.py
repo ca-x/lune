@@ -131,7 +131,7 @@ def run(args, playwright):
             page.wait_for_function("document.querySelector('video').paused", timeout=15_000)
 
             # Settings panel groups.
-            page.get_by_role('button', name='播放器设置', exact=True).press('Enter')
+            page.get_by_role('button', name='播放与缓冲', exact=True).press('Enter')
             page.locator('.player-tools .pt-group').first.wait_for()
             names = page.locator('.player-tools .pt-group-title').all_inner_texts()
             check(names[:4] == ['常规', '快进与后退', '画面与声音', '网络与缓冲'], f'groups {names}')

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MessageSquareText, Settings2, X } from "lucide-react";
+import { Clapperboard, Download, Gauge, MessageSquareText, MoreHorizontal, Pin, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { useText } from "./preferences";
@@ -48,6 +48,7 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
   const id = useId();
   const [open, setOpen] = useState<SettingsPage>();
   const [pinned, setPinned] = useState(() => savedValue("lune.autoHidePlayerTools") === "false");
+  const [moreOpen, setMoreOpen] = useState(false);
   const capabilitiesPath = "/api/player-tools/capabilities";
   const capabilities = useQuery({
     queryKey: [capabilitiesPath],
@@ -92,51 +93,65 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
   }, [controls, panelOpen, close]);
   function toggle(page: SettingsPage, button: HTMLButtonElement) {
     lastTrigger.current = button;
+    setMoreOpen(false);
     if (open === page) close();
     else setOpen(page);
   }
-  const nav: { id: SettingsPage; label: string }[] = [
-    { id: "playback", label: t("播放", "Playback") },
-    { id: "skip", label: t("片头片尾", "Intro & outro") },
-    ...(capabilities.data?.download ? [{ id: "offline" as const, label: t("视频下载", "Video downloads") }] : []),
+  const togglePin = () => {
+    setPinned(!pinned);
+    storeValue("lune.autoHidePlayerTools", String(pinned));
+  };
+  const nav: { id: SettingsPage; label: string; Icon: typeof Gauge }[] = [
+    { id: "playback", label: t("播放与缓冲", "Playback and buffering"), Icon: Gauge },
+    { id: "skip", label: t("片头片尾", "Intro & outro"), Icon: Clapperboard },
+    ...(capabilities.data?.download ? [{ id: "offline" as const, label: t("视频下载", "Video downloads"), Icon: Download }] : []),
   ];
+  const pageLabel = (page?: SettingsPage) =>
+    page === "danmu" ? t("弹幕", "Danmu") : nav.find((item) => item.id === page)?.label ?? t("播放器设置", "Player settings");
   useEffect(() => {
     if (open === "danmu" && !danmuEnabled) setOpen(undefined);
   }, [danmuEnabled, open]);
   return (
     <>
-        {danmuEnabled && (
-          <button type="button" title={t("弹幕", "Danmu")} aria-label={t("弹幕", "Danmu")} aria-expanded={open === "danmu"}
-            aria-controls={id} onClick={(event) => toggle("danmu", event.currentTarget)}>
-            <MessageSquareText size={18} aria-hidden />
+        {nav.map(({ id: page, label, Icon }) => (
+          <button key={page} type="button" title={label} aria-label={label}
+            aria-expanded={open === page} aria-controls={id}
+            onClick={(event) => toggle(page, event.currentTarget)}>
+            <Icon size={18} aria-hidden="true" />
           </button>
-        )}
-        <button type="button" title={t("播放器设置", "Player settings")} aria-label={t("播放器设置", "Player settings")}
-          aria-expanded={!!open && open !== "danmu"} aria-controls={id}
+        ))}
+        <button type="button" className="pt-more" aria-label={t("更多播放设置", "More playback options")}
+          title={t("更多播放设置", "More playback options")} aria-expanded={moreOpen} aria-haspopup="menu"
           onClick={(event) => {
-            if (open && open !== "danmu") close();
-            else toggle("playback", event.currentTarget);
+            lastTrigger.current = event.currentTarget;
+            setMoreOpen((value) => !value);
           }}>
-          <Settings2 size={18} aria-hidden />
+          <MoreHorizontal size={18} aria-hidden="true" />
         </button>
+        {moreOpen && (
+          <div className="pt-more-menu" role="menu" aria-label={t("更多播放设置", "More playback options")}>
+            <button type="button" role="menuitemcheckbox" aria-checked={pinned} onClick={togglePin}>
+              <Pin size={16} aria-hidden="true" />{t("固定播放控件", "Keep controls visible")}
+            </button>
+            {danmuEnabled && (
+              <button type="button" role="menuitemcheckbox" aria-checked={open === "danmu"}
+                onClick={(event) => toggle("danmu", event.currentTarget)}>
+                <MessageSquareText size={16} aria-hidden="true" />{t("弹幕", "Danmu")}
+              </button>
+            )}
+          </div>
+        )}
       {createPortal(
         <section className="art-lune-panel player-tools" hidden={!panelOpen} id={id} aria-labelledby={`${id}-title`}
           onClick={(event) => event.stopPropagation()}>
           <div className="art-lune-panel-header">
             <h2 id={`${id}-title`} ref={heading} tabIndex={-1}>
-              {open === "danmu" ? t("弹幕", "Danmu") : t("播放器设置", "Player settings")}
+              {pageLabel(open)}
             </h2>
             <button type="button" aria-label={t("关闭设置", "Close settings")} onClick={close}>
               <X size={17} aria-hidden />
             </button>
           </div>
-          {open && open !== "danmu" && (
-            <div className="art-lune-settings-nav" role="group" aria-label={t("设置分类", "Settings sections")}>
-              {nav.map(({ id, label }) => (
-                <button key={id} type="button" aria-pressed={open === id} onClick={() => setOpen(id)}>{label}</button>
-              ))}
-            </div>
-          )}
           <PlaybackPanel {...props} account={account} strategy={strategy} systemSaving={systemSaving}
             bufferStatus={bufferStatus} t={t} open={open === "playback"}
             general={open === "playback" && (
@@ -146,15 +161,6 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
                   <select value={speed} onChange={(event) => changeSpeed(Number(event.target.value))}>
                     {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => <option key={s} value={s}>{s}×</option>)}
                   </select>
-                </label>
-                <label className="pt-switch">
-                  <span className="pt-switch-text">
-                    <span>{t("固定播放控件", "Keep controls visible")}</span>
-                  </span>
-                  <input type="checkbox" checked={pinned} onChange={(event) => {
-                    setPinned(event.target.checked);
-                    storeValue("lune.autoHidePlayerTools", String(!event.target.checked));
-                  }} />
                 </label>
               </div>
             )} />

@@ -104,7 +104,7 @@ def play(page, name, mobile=False):
         # A mobile browser can defer the first HLS segment until a user starts playback.
         page.wait_for_function("document.querySelector('video')?.src", timeout=15_000)
         if not mobile:
-            page.get_by_role('button', name='Player settings', exact=True).wait_for()
+            page.get_by_role('button', name='Playback and buffering', exact=True).wait_for()
             video.focus()
         if video.evaluate('v => v.paused'):
             if mobile:
@@ -162,7 +162,7 @@ def keyboard(page):
     page.keyboard.press('f')
     page.wait_for_function('!document.fullscreenElement')
     # A focused form control retains its own normal arrow-key behavior.
-    settings = page.get_by_role('button', name='Player settings', exact=True)
+    settings = page.get_by_role('button', name='Playback and buffering', exact=True)
     settings.press('Enter')
     speed = page.get_by_role('combobox', name='Playback speed')
     speed.focus()
@@ -177,17 +177,20 @@ def keyboard(page):
     groups.first.wait_for()
     check(groups.all_inner_texts()[:3] == ['General', 'Seek', 'Picture and sound'], f'unexpected groups {groups.all_inner_texts()}')
     check(page.locator('.player-tools .pt-fields').count() >= 4, 'settings fields are not grouped into cards')
-    switches = page.locator('.player-tools .pt-switch input[type=checkbox]')
-    check(switches.count() >= 1 and switches.first.is_visible(), 'keep-controls switch is missing')
-    switches.first.click()
-    check(page.evaluate("localStorage.getItem('lune.autoHidePlayerTools') === 'false'"), 'keep-controls switch did not persist')
-    switches.first.click()
+    more = page.get_by_role('button', name='More playback options', exact=True)
+    more.click()
+    pin = page.get_by_role('menuitemcheckbox', name='Keep controls visible', exact=True)
+    check(pin.is_visible(), 'keep-controls pin is missing')
+    pin.click()
+    check(pin.get_attribute('aria-checked') == 'true', 'keep-controls pin did not activate')
+    check(page.evaluate("localStorage.getItem('lune.autoHidePlayerTools') === 'false'"), 'keep-controls pin did not persist')
+    more.click()
     keys = page.locator('.player-tools details summary', has_text=re.compile('键盘快捷键|Keyboard shortcuts'))
     keys.click()
     check(page.locator('.player-tools .pt-keys kbd').count() >= 10, 'shortcut reference is incomplete')
     keys.click()
     page.keyboard.press('Escape')
-    check(settings.evaluate('el => el === document.activeElement'), 'closing settings did not return focus')
+    check(more.evaluate('el => el === document.activeElement'), 'closing settings did not return focus to the trigger')
     # Clicking the video pauses it and focuses the element; every shortcut must
     # keep working from there.
     video.evaluate('v => { v.currentTime = 0; return v.play(); }')

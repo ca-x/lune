@@ -1,3 +1,17 @@
+# 月白 0.3.25 · LUNE 0.3.25
+
+- 播放器设置入口改为控制栏常驻图标：播放与缓冲、片头片尾、视频下载分别打开独立面板。更多菜单收纳固定播放控件和弹幕开关。固定控件改为图钉按钮，状态即时可见。
+- 设置面板保持右对齐并抬到控制栏上方，避免遮挡操作按钮；高度和分组间距收紧，减少滚动。
+- 修复重复页签、面板焦点回归和控制栏按钮被设置面板拦截的问题。
+- 发现页「标签片单」新增地区、年代和类型筛选，覆盖更多国家和年代。每个维度作为一个豆瓣标签查询，URL 可分享。
+- 站点设置「搜索」新增「发现页直接进入影片搜索」开关。开启后点击发现页海报直接进入影片搜索，关闭时打开条目详情。
+
+- Player settings now use persistent control-bar icons for playback and buffering, intro and outro, and video downloads. Each icon opens its own panel. The more menu keeps the pin and danmu toggles. The pin control shows its state directly.
+- The settings panel stays right-aligned above the control bar, so it no longer covers controls. Tighter group spacing reduces scrolling.
+- Fix duplicate tabs, focus return after closing a panel, and pointer interception by the settings panel.
+- Tagged Douban lists gain region, decade and genre filters, covering more countries and years. Each dimension maps to a Douban tag and stays shareable in the URL.
+- Site settings now include an "Open film search directly from discovery" switch under Search. When on, a discovery poster opens film search; when off, it opens the title details.
+
 # 月白 0.3.24 · LUNE 0.3.24
 
 - 播放器快捷键在视频、播放器控件和页面空白处都能使用。新增 Shift + ← / → 跳转 5 倍步长、J / L 前后 10 秒、Home / End 跳到开头或结尾、暂停时 , / . 逐帧步进。跳转和音量变化在画面上短暂提示。

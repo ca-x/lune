@@ -14,6 +14,7 @@ export type Site = {
   RequireInviteCode?: boolean;
   requireInviteCode?: boolean;
   FluidSearch?: boolean;
+  DiscoveryDirectSearch?: boolean;
   custom_category?: Array<{ name: string; type: string; query: string }>;
 };
 export type Session = { username: string; admin: boolean; role: string; needsLocalPassword?: boolean };
