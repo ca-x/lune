@@ -13,6 +13,7 @@ import {
   windowFor,
 } from "./skipping.ts";
 import { adjacentEpisode, jump, seekStep } from "./playback.ts";
+import { bufferWindow } from "./streamPolicy.ts";
 import {
   audioChoices,
   bindHlsAudio,
@@ -75,6 +76,25 @@ test("adjustable seeks respect bounds and skip gaps in the direction of travel",
   video.currentTime = 80;
   jump(video, 60);
   assert.equal(video.currentTime, 90);
+});
+
+test("paused playback reads further ahead unless the data saver is active", () => {
+  const playing = bufferWindow("auto", 1, false, true, "healthy", 2_000_000);
+  const paused = bufferWindow("auto", 1, false, true, "healthy", 2_000_000, true);
+  assert.equal(playing.maxBufferLength, 30);
+  assert.ok(paused.maxBufferLength > 90, `paused window ${paused.maxBufferLength}`);
+  assert.ok(paused.maxBufferLength <= 300);
+  assert.equal(paused.maxBufferSize, playing.maxBufferSize * 2);
+  // A 2 Mbps stream: 96 MB is about 384 seconds, so the 180 second target applies.
+  assert.equal(paused.maxBufferLength, 180);
+  const compact = bufferWindow("auto", 1, true, true, "unknown", 0, true);
+  assert.equal(compact.maxBufferLength, 90);
+  const saving = bufferWindow("saving", 1, false, true, "healthy", 2_000_000, true);
+  assert.equal(saving.maxBufferLength, 12);
+  assert.equal(saving.maxBufferSize, 12 * 1024 ** 2);
+  const heavy = bufferWindow("auto", 1, false, true, "healthy", 20_000_000, true);
+  // 20 Mbps: the doubled 96 MB budget is about 38 seconds of media.
+  assert.ok(heavy.maxBufferLength >= 38 && heavy.maxBufferLength <= 40);
 });
 
 test("audio selections distinguish repeated names and enable a single track", () => {

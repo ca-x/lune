@@ -123,7 +123,10 @@ export function OfflinePanel({ account, source, id, title, episode, url, mirror,
   const busy = task?.status === "saving" || task?.status === "finishing";
   return (
     <div className="pt-body">
-      <Link to="/downloads#video-downloads">{t("下载任务", "Download tasks")}</Link>
+      <Link className="pt-link" to="/downloads#video-downloads">{t("下载任务", "Download tasks")}</Link>
+      <section className="pt-group" aria-label={t("下载选项", "Download options")}>
+      <h3 className="pt-group-title">{t("下载选项", "Download options")}</h3>
+      <div className="pt-fields">
       {plans?.mirrored ? (
         <label className="pt-option">
           <span>
@@ -149,7 +152,12 @@ export function OfflinePanel({ account, source, id, title, episode, url, mirror,
           </select>
         </label>
       )}
-      {format === "zip" && <p>{t("解压 ZIP 后，用 VLC 等播放器打开 index.m3u8。", "Extract the ZIP and open index.m3u8 in a player such as VLC.")}</p>}
+      {format === "zip" && <p className="pt-hint">{t("解压 ZIP 后，用 VLC 等播放器打开 index.m3u8。", "Extract the ZIP and open index.m3u8 in a player such as VLC.")}</p>}
+      </div>
+      </section>
+      <section className="pt-group" aria-label={t("保存", "Save")}>
+      <h3 className="pt-group-title">{t("保存", "Save")}</h3>
+      <div className="pt-fields">
       {plan && <span className="pt-hint">{filename}{plan.size ? ` · ${mib(plan.size)}` : ""}</span>}
       <div className="pt-row">
         {status === "checking" ? (
@@ -174,8 +182,13 @@ export function OfflinePanel({ account, source, id, title, episode, url, mirror,
       )}
       {task && <TaskFeedback task={task} t={t} />}
       {status && <p role="status">{status === "checking" ? t("正在检查片源…", "Checking the source…") : status === "cancelled" ? t("已取消。", "Cancelled.") : t(...(errors[error] ?? errors.network))}</p>}
-      {serverDownload && <ServerEpisodeDownload user={account} episode={{ source, videoId: id, episode }}
-        direct={/\.(?:mp4|m4v|webm)(?:[?#]|$)/i.test(url)} />}
+      </div>
+      </section>
+      {serverDownload && <section className="pt-group" aria-label={t("服务器下载", "Server download")}>
+        <h3 className="pt-group-title">{t("服务器下载", "Server download")}</h3>
+        <ServerEpisodeDownload user={account} episode={{ source, videoId: id, episode }}
+          direct={/\.(?:mp4|m4v|webm)(?:[?#]|$)/i.test(url)} />
+      </section>}
     </div>
   );
 }

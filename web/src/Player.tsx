@@ -280,6 +280,8 @@ function Watch({
     setAutoplayEpisode(video && !video.paused ? n : 0);
     choose(n);
   }
+  const selectRef = useRef(selectEpisode);
+  selectRef.current = selectEpisode;
   return (
     <article className="cinema">
       <nav className="cinema-nav" aria-label={t("影片操作", "Title actions")}>
@@ -405,6 +407,12 @@ function Watch({
               strategy={child ? undefined : effectiveStrategy}
               streamId={child ? undefined : { account: user, source: film.source, id: film.id, episode }}
               episodeLabel={child ? undefined : episodeIdentity(film, episode)}
+              adjacent={child ? undefined : (delta) => {
+                const next = episode + delta;
+                if (next < 1 || next > episodes.length) return false;
+                selectRef.current(next);
+                return true;
+              }}
               verifiedStream={!!(mirror?.playbackAvailable && mirror.enabled)}
               onBufferStatus={child ? undefined : setBufferStatus}
               onProgress={savePosition}

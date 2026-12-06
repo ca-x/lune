@@ -5,6 +5,7 @@ import { useText } from "../preferences";
 import LoadingMascot from "../LoadingMascot";
 import { FullscreenActions } from "./PlayerStage";
 import { touchPlayback } from "./touchPlayback";
+import { playerKeys } from "./playback";
 
 export type ArtControls = {
   art: Artplayer;
@@ -14,6 +15,8 @@ export type ArtControls = {
 };
 export type TogglePlayback = (video: HTMLVideoElement) => void;
 export type RenderPlayerTools = (controls: ArtControls, togglePlayback: TogglePlayback) => ReactNode;
+/** Episode navigation for Alt + ← / →. Returns false when there is no such episode. */
+export type AdjacentEpisode = (delta: number) => boolean;
 
 // Media owns the transport and saves progress before releasing the video element.
 Artplayer.REMOVE_SRC_WHEN_DESTROY = false;
@@ -69,7 +72,7 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>, toggleP
   update();
 }
 
-export default function ArtMedia({ onVideo, togglePlayback, title, cover, preload, childStatus, live, renderTools }: {
+export default function ArtMedia({ onVideo, togglePlayback, title, cover, preload, childStatus, live, renderTools, adjacent }: {
   onVideo: (element: HTMLVideoElement | null) => void;
   togglePlayback: TogglePlayback;
   title: string;
@@ -78,6 +81,7 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
   childStatus?: ReactNode;
   live: boolean;
   renderTools?: RenderPlayerTools;
+  adjacent?: AdjacentEpisode;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const [controls, setControls] = useState<ArtControls>();
@@ -85,6 +89,8 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
   const t = useText();
   const lang = t("zh-cn", "en");
   const child = !!childStatus;
+  const adjacentRef = useRef(adjacent);
+  adjacentRef.current = adjacent;
   useEffect(() => {
     if (!container.current) return;
     const buttons = document.createElement("div");
@@ -142,6 +148,17 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
     if (cover) video.poster = cover;
     else video.removeAttribute("poster");
   }, [controls, cover, preload, title]);
+  useEffect(() => {
+    if (!controls || controls.art.isDestroy) return;
+    const { art } = controls;
+    const label: ReturnType<typeof useText> = (zh, en) =>
+      lang === "zh-cn" ? zh : en;
+    return playerKeys(art.video, togglePlayback, {
+      adjacent: (delta) => adjacentRef.current?.(delta) ?? false,
+      notice: (text) => { art.notice.show = text; },
+      t: label,
+    });
+  }, [controls, lang, togglePlayback]);
   return (
     <>
       <div className="art-media" ref={container} onContextMenuCapture={child ? (event) => {

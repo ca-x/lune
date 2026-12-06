@@ -171,6 +171,82 @@ def keyboard(page):
     check(video.evaluate('v => v.paused && v.volume === 1'), 'page shortcut consumed a form control key')
     page.keyboard.press('Escape')
     check(settings.evaluate('el => el === document.activeElement'), 'closing settings did not return focus')
+    # Settings group related fields under titled cards.
+    settings.press('Enter')
+    groups = page.locator('.player-tools .pt-group-title')
+    groups.first.wait_for()
+    check(groups.all_inner_texts()[:3] == ['General', 'Seek', 'Picture and sound'], f'unexpected groups {groups.all_inner_texts()}')
+    check(page.locator('.player-tools .pt-fields').count() >= 4, 'settings fields are not grouped into cards')
+    switches = page.locator('.player-tools .pt-switch input[type=checkbox]')
+    check(switches.count() >= 1 and switches.first.is_visible(), 'keep-controls switch is missing')
+    switches.first.click()
+    check(page.evaluate("localStorage.getItem('lune.autoHidePlayerTools') === 'false'"), 'keep-controls switch did not persist')
+    switches.first.click()
+    keys = page.locator('.player-tools details summary', has_text=re.compile('键盘快捷键|Keyboard shortcuts'))
+    keys.click()
+    check(page.locator('.player-tools .pt-keys kbd').count() >= 10, 'shortcut reference is incomplete')
+    keys.click()
+    page.keyboard.press('Escape')
+    check(settings.evaluate('el => el === document.activeElement'), 'closing settings did not return focus')
+    # Clicking the video pauses it and focuses the element; every shortcut must
+    # keep working from there.
+    video.evaluate('v => { v.currentTime = 0; return v.play(); }')
+    page.wait_for_timeout(400)
+    page.locator('.art-video-player').click(position={'x': 5, 'y': 5})
+    page.wait_for_function("document.querySelector('video').paused", timeout=2000)
+    check(page.evaluate("document.activeElement === document.querySelector('video')"),
+          'clicking the video should focus it')
+    end = video.evaluate('v => v.duration')
+
+    def seek(key, target, *, shift=False, at_least=True):
+        page.keyboard.press(f'Shift+{key}' if shift else key)
+        page.wait_for_timeout(250)
+        current = video.evaluate('v => v.currentTime')
+        check(current >= target if at_least else current <= target,
+              f'{key} seeked to {current:.3f}, expected {"<=" if not at_least else ">="} {target:.3f}')
+
+    video.evaluate('v => { v.currentTime = 2; }')
+    seek('l', end - 0.1)
+    notice = page.locator('.art-notice-inner').inner_text()
+    check('10' in notice, f'seek notice missing: {notice}')
+    seek('j', 2.1, at_least=False)
+    seek('ArrowRight', end - 0.1)
+    seek('ArrowLeft', 2.1, at_least=False)
+    seek('ArrowRight', end - 0.1, shift=True)
+    video.evaluate('v => { v.currentTime = 5; }')
+    page.wait_for_timeout(100)
+    seek(',', 4.99, at_least=False)
+    # The MP4 fixture has one keyframe per second, so Chrome may snap a
+    # one-frame step back to the keyframe. Only require it not to go backwards.
+    page.keyboard.press('.')
+    page.wait_for_timeout(250)
+    check(video.evaluate('v => v.currentTime') >= 4.99, '. stepped backwards')
+    # Frame steps do nothing while playing.
+    video.evaluate('v => { v.currentTime = 5; return v.play(); }')
+    page.keyboard.press(',')
+    page.wait_for_timeout(150)
+    check(video.evaluate('v => v.currentTime >= 5'), 'frame step moved a playing video')
+    video.evaluate('v => v.pause()')
+    page.wait_for_timeout(100)
+    seek('Home', 0.05, at_least=False)
+    seek('End', end - 0.1)
+    page.keyboard.press('ArrowDown')
+    check(video.evaluate('v => Math.abs(v.volume - 0.9) < 1e-6'), 'ArrowDown did not lower the volume')
+    page.keyboard.press('ArrowUp')
+    check(video.evaluate('v => v.volume === 1'), 'ArrowUp did not restore the volume')
+    page.keyboard.press('m')
+    check(video.evaluate('v => v.muted'), 'M did not mute')
+    page.keyboard.press('m')
+    # The same keys work with nothing focused, as after a scroll or a click on
+    # the page around the player.
+    page.evaluate("document.activeElement.blur()")
+    check(page.evaluate("document.activeElement === document.body"), 'blur did not return focus to the page')
+    video.evaluate('v => { v.currentTime = 2; }')
+    seek('ArrowRight', end - 0.1)
+    page.keyboard.press('k')
+    page.wait_for_function("!document.querySelector('video').paused", timeout=2000)
+    page.keyboard.press('k')
+    page.wait_for_function("document.querySelector('video').paused", timeout=2000)
     print('PASS  Page-focused playback, seeking, fullscreen and native speed selector keyboard controls', flush=True)
 
 

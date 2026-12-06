@@ -1,3 +1,17 @@
+# 月白 0.3.24 · LUNE 0.3.24
+
+- 播放器快捷键在视频、播放器控件和页面空白处都能使用。新增 Shift + ← / → 跳转 5 倍步长、J / L 前后 10 秒、Home / End 跳到开头或结尾、暂停时 , / . 逐帧步进。跳转和音量变化在画面上短暂提示。
+- 暂停期间继续预读。HLS 暂停时缓冲目标提高到 180 秒（手机 90 秒），恢复播放不卡顿。省流策略保持原有上限。
+- Chromium 新版会报告支持原生 HLS 但不走 MSE，导致 hls.js 的缓冲和音轨策略失效。现在 Chromium 系浏览器固定使用 hls.js，Safari 和 iOS 保持原生播放。
+- 播放器设置面板按「常规、快进与后退、画面与声音、网络与缓冲」分区，开关改为右侧切换。片头片尾、视频下载和弹幕面板使用相同的分区样式。快捷键说明改为按键对照表。
+- 修复点击视频后再按快捷键无响应、网页全屏时快捷键被当作对话框屏蔽的问题。
+
+- Player shortcuts work on the video, the player chrome and the page background. Shift + ← / → seeks five steps, J / L seeks 10 seconds, Home / End jumps to the start or end, and , / . steps frames while paused. Seeks and volume changes show a brief notice.
+- Paused playback keeps reading ahead. The HLS buffer target rises to 180 seconds while paused (90 on phones), so resuming does not stall. Data saver keeps its ceiling.
+- Recent Chromium reports native HLS support without exposing it through MSE, which skipped hls.js buffering and audio track handling. Chromium browsers now always use hls.js. Safari and iOS keep native playback.
+- Player settings are grouped into General, Seek, Picture and sound, and Network and buffering, with toggles on the right. Intro & outro, Video downloads and Danmu use the same grouped layout. The shortcut list is now a key reference table.
+- Fix shortcuts not responding after clicking the video, and being blocked as a dialog while in web fullscreen.
+
 # 月白 0.3.23 · LUNE 0.3.23
 
 - 弹幕支持配置自建 API 服务器。站点配置「视频播放」可填写服务器地址和可选 token，请求超时可在 1–30 秒间调整。未启用自建时沿用内置服务。

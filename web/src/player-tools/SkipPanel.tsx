@@ -122,34 +122,40 @@ export function SkipPanel({
   if (!open) return null;
   return (
     <div className="pt-body">
-      <label>
-        {t("应用范围", "Apply to")}
-        <select
-          disabled={busy}
-          value={scope}
-          onChange={(e) => {
-            setScope(e.target.value as Scope);
-            setNotice("");
-          }}
-        >
-          <option value="series">{t("全剧", "Entire series")}</option>
-          <option value="episode">
-            {t(`仅第 ${episode} 集`, `Episode ${episode} only`)}
-          </option>
-        </select>
-      </label>
+      <section className="pt-group" aria-label={t("应用范围", "Apply to")}>
+        <h3 className="pt-group-title">{t("应用范围", "Apply to")}</h3>
+        <div className="pt-fields">
+          <label>
+            <span className="sr-only">{t("应用范围", "Apply to")}</span>
+            <select
+              disabled={busy}
+              value={scope}
+              onChange={(e) => {
+                setScope(e.target.value as Scope);
+                setNotice("");
+              }}
+            >
+              <option value="series">{t("全剧", "Entire series")}</option>
+              <option value="episode">
+                {t(`仅第 ${episode} 集`, `Episode ${episode} only`)}
+              </option>
+            </select>
+          </label>
+          {saved && (
+            <p className="pt-hint">
+              {saved.episode
+                ? t("本集使用独立设置。", "This episode has its own settings.")
+                : t("本集沿用全剧设置。", "This episode follows the series settings.")}
+            </p>
+          )}
+        </div>
+      </section>
       {saved && (
         <>
-          <p>
-            {saved.episode
-              ? t("本集使用独立设置。", "This episode has its own settings.")
-              : t(
-                  "本集沿用全剧设置。",
-                  "This episode follows the series settings.",
-                )}
-          </p>
-          <fieldset disabled={busy}>
-            <legend>{t("跳过时长", "Skip durations")}</legend>
+          <section className="pt-group" aria-label={t("跳过时长", "Skip durations")}>
+          <h3 className="pt-group-title">{t("跳过时长", "Skip durations")}</h3>
+          <fieldset disabled={busy} className="pt-fields">
+            <legend className="sr-only">{t("跳过时长", "Skip durations")}</legend>
             <div className="pt-row">
               <label>
                 {t("片头（秒）", "Intro (seconds)")}
@@ -203,7 +209,9 @@ export function SkipPanel({
               }}
             />
           </fieldset>
-          <p>
+          </section>
+          <section className="pt-group" aria-label={t("保存", "Save")}>
+          <p className="pt-hint">
             {t(
               "保存后会用以上时长替换所选范围的片段。填 0 可保留片头或片尾。",
               "Saving replaces the segments in this scope. Enter 0 to keep the intro or outro.",
@@ -223,6 +231,7 @@ export function SkipPanel({
               </button>
             )}
           </div>
+          </section>
         </>
       )}
       <div role="status">

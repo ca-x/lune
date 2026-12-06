@@ -56,54 +56,77 @@ export function jump(video: HTMLVideoElement, seconds: number) {
 
 export function playerKeys(
   video: HTMLVideoElement,
-  step: number,
-  adjacent: (delta: number) => boolean,
   togglePlayback: (video: HTMLVideoElement) => void,
+  {
+    adjacent,
+    notice,
+    t = (zh) => zh,
+  }: {
+    adjacent?: (delta: number) => boolean;
+    notice?: (text: string) => void;
+    t?: (zh: string, en: string) => string;
+  } = {},
 ) {
   const oldTab = video.getAttribute("tabindex");
   if (oldTab === null) video.tabIndex = 0;
   const doc = video.ownerDocument;
+  const stage = video.closest(".cinema-stage");
   const neutral = (node: EventTarget | null) =>
     node === doc.body ||
     node === doc.documentElement ||
     (node instanceof HTMLElement && node.matches("main#content"));
+  // The stage, its heading and the player chrome all belong to the player.
+  const inside = (node: EventTarget | null) =>
+    node instanceof Node && !!stage?.contains(node);
+  // Keys pressed on a control belong to that control: Space activates a
+  // button, arrows move a slider, and text goes into an input.
+  const interactive = (node: EventTarget | null) =>
+    node instanceof Element &&
+    !!node.closest(
+      "input, select, textarea, button, a[href], summary, [contenteditable], [role=slider], [role=listbox], .art-lune-panel",
+    );
   function keydown(event: KeyboardEvent) {
     // Native media buttons and the timeline retarget keyboard events to the
-    // video host, but only the directly focused video matches :focus.
+    // video host, but only the directly focused video matches :focus. The
+    // player may also own focus on non-interactive chrome, or the page may
+    // have nothing focused at all.
     const onVideo =
       event.target === video &&
       doc.activeElement === video &&
       video.matches(":focus");
-    const onPage = neutral(event.target) && neutral(doc.activeElement);
+    const onPage =
+      (neutral(event.target) || inside(event.target)) &&
+      (neutral(doc.activeElement) || inside(doc.activeElement)) &&
+      !interactive(event.target) &&
+      !interactive(doc.activeElement);
     if (
       (!onVideo && !onPage) ||
       event.defaultPrevented ||
       event.isComposing ||
       event.ctrlKey ||
       event.metaKey ||
-      event.shiftKey ||
       doc.designMode === "on" ||
       (event.target instanceof HTMLElement && event.target.isContentEditable) ||
-      doc.getSelection()?.isCollapsed === false ||
-      !/^\/play\/?$/.test(doc.location.pathname)
+      doc.getSelection()?.isCollapsed === false
     )
       return;
     const key = event.key.toLowerCase();
-    if (
-      onPage &&
-      (event.altKey ||
-        ![" ", "arrowleft", "arrowright", "arrowup", "arrowdown", "f"].includes(
-          key,
-        ))
-    )
-      return;
-    // A non-modal popover may leave DOM focus on the page behind it.
+    // A non-modal popover may leave DOM focus on the page behind it. The
+    // stage itself becomes a dialog while it fills the viewport.
     const overlays = doc.querySelectorAll(
       ":is(:popover-open, dialog[open], [role=dialog], [aria-modal=true], [role=menu], [role=listbox])",
     );
-    if (Array.from(overlays).some((el) => el.getClientRects().length)) return;
+    if (
+      Array.from(overlays).some(
+        (el) => el !== stage && !stage?.contains(el) && el.getClientRects().length,
+      )
+    )
+      return;
     if (event.altKey) {
+      // Alt + ← / → changes episode, so it only applies to a series player.
       if (
+        onPage &&
+        adjacent &&
         !event.repeat &&
         (key === "arrowleft" || key === "arrowright") &&
         adjacent(key === "arrowleft" ? -1 : 1)
@@ -113,9 +136,36 @@ export function playerKeys(
       }
       return;
     }
-    if (key === "arrowleft" || key === "arrowright")
-      jump(video, key === "arrowleft" ? -step : step);
-    else if (key === "arrowup" || key === "arrowdown")
+    const seekBy = (seconds: number) => {
+      const before = video.currentTime;
+      jump(video, seconds);
+      const moved = Math.round(Math.abs(video.currentTime - before));
+      if (moved && notice)
+        notice(
+          seconds < 0
+            ? t(`后退 ${moved} 秒`, `Back ${moved} s`)
+            : t(`前进 ${moved} 秒`, `Forward ${moved} s`),
+        );
+    };
+    const seekable =
+      video.seekable.length > 0 && Number.isFinite(video.currentTime);
+    const step = savedSeekStep();
+    const left = key === "arrowleft" || key === "j";
+    const right = key === "arrowright" || key === "l";
+    if ((left || right) && seekable)
+      seekBy(
+        (left ? -1 : 1) *
+          (key === "j" || key === "l" ? 10 : event.shiftKey ? step * 5 : step),
+      );
+    else if (key === "," || key === ".")
+      // Frame stepping only makes sense while paused.
+      seekable && video.paused && seekBy((key === "," ? -1 : 1) / 30);
+    else if ((key === "home" || key === "end") && seekable)
+      Number.isFinite(video.duration) &&
+        video.duration > 0 &&
+        seekBy((key === "home" ? 0 : video.duration) - video.currentTime);
+    else if (key === "arrowup" || key === "arrowdown") {
+      video.muted = false;
       video.volume = Math.min(
         1,
         Math.max(
@@ -124,16 +174,23 @@ export function playerKeys(
             100,
         ),
       );
-    else if (key === " " || key === "k") {
+      if (notice)
+        notice(
+          t(`音量 ${Math.round(video.volume * 100)}%`, `Volume ${Math.round(video.volume * 100)}%`),
+        );
+    } else if (key === " " || key === "k") {
       if (!event.repeat) togglePlayback(video);
     } else if (key === "m") {
-      if (!event.repeat) video.muted = !video.muted;
+      if (!event.repeat) {
+        video.muted = !video.muted;
+        notice?.(video.muted ? t("静音", "Muted") : t("取消静音", "Unmuted"));
+      }
     } else if (key === "f" && doc.fullscreenEnabled) {
       if (!event.repeat)
         void (
           doc.fullscreenElement
             ? doc.exitFullscreen()
-            : (video.closest(".cinema-stage") ?? video).requestFullscreen()
+            : (stage ?? video).requestFullscreen()
         ).catch(() => {});
     } else return;
     event.preventDefault();

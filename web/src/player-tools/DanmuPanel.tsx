@@ -219,22 +219,31 @@ export function DanmuPanel({
   if (!open) return null;
   return (
     <div className="pt-body">
-      <div className="pt-row">
-        <button
-          disabled={busy}
-          onClick={() => void run((signal) => comments(signal))}
-        >
-          {t("匹配本集", "Match this episode")}
-        </button>
-          <label className="pt-check">
-            <input
-              type="checkbox"
-              checked={visible}
-              onChange={(event) => setSettings({ ...settings, visible: event.target.checked })}
-            />
-            {t("显示弹幕", "Show comments")}
-          </label>
-      </div>
+      <section className="pt-group" aria-label={t("本集弹幕", "Comments for this episode")}>
+        <h3 className="pt-group-title">{t("本集弹幕", "Comments for this episode")}</h3>
+        <div className="pt-fields">
+          <div className="pt-row">
+            <button
+              disabled={busy}
+              onClick={() => void run((signal) => comments(signal))}
+            >
+              {t("匹配本集", "Match this episode")}
+            </button>
+            <label className="pt-switch">
+              <span className="pt-switch-text">
+                <span>{t("显示弹幕", "Show comments")}</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={visible}
+                onChange={(event) => setSettings({ ...settings, visible: event.target.checked })}
+              />
+            </label>
+          </div>
+        </div>
+      </section>
+      <section className="pt-group" aria-label={t("查找弹幕", "Find comments")}>
+      <h3 className="pt-group-title">{t("查找弹幕", "Find comments")}</h3>
       <details className="art-danmu-settings">
         <summary>{t("弹幕样式与屏蔽", "Comment style and filters")}</summary>
         <div className="art-danmu-style">
@@ -263,6 +272,7 @@ export function DanmuPanel({
         </form>
       </details>
       <form
+        className="pt-fields pt-fields-form"
         onSubmit={(e) => {
           e.preventDefault();
           search();
@@ -321,6 +331,7 @@ export function DanmuPanel({
           </button>
         </div>
       )}
+      </section>
       {busy && (
         <button
           onClick={() => {

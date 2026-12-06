@@ -5,7 +5,7 @@ import { safeMedia } from "./api";
 import { useText } from "./preferences";
 import { Problem } from "./ui";
 import { bindHlsAudio } from "./player-tools/audio";
-import ArtMedia, { type RenderPlayerTools } from "./player-tools/ArtMedia";
+import ArtMedia, { type AdjacentEpisode, type RenderPlayerTools } from "./player-tools/ArtMedia";
 import { ChildPlaybackStatus, useChildPlayback } from "./player-tools/childPlayback";
 import { readLocalVideo, type LocalVideo } from "./player-tools/localVideo";
 import { canResumeAt, type PlaybackPosition } from "./sourceEpisodes";
@@ -42,6 +42,7 @@ type Props = {
   onInterruption?: (position: PlaybackPosition) => void;
   startup?: { onReady: () => void; onFailure: () => void };
   renderTools?: RenderPlayerTools;
+  adjacent?: AdjacentEpisode;
 };
 export default function Media({
   url,
@@ -70,6 +71,7 @@ export default function Media({
   onInterruption,
   startup,
   renderTools,
+  adjacent,
 }: Props) {
   const t = useText(),
     [element, setElement] = useState<HTMLVideoElement | null>(null),
@@ -90,6 +92,7 @@ export default function Media({
     [failed, setFailed] = useState(false),
     [attempt, retry] = useState(0),
     [forceRelay, useRelay] = useState("");
+  const [paused, setPaused] = useState(false);
   const strategyRef = useRef(strategy), reportBuffer = useRef(onBufferStatus);
   const identity = useRef({ streamId, episodeLabel });
   const applyBuffer = useRef<() => void>(undefined);
@@ -187,7 +190,7 @@ export default function Media({
       const delivery = measured ? streamDelivery(engine.bandwidthEstimate, bitrate * rate,
         engine.config.abrBandWidthFactor, engine.config.abrBandWidthUpFactor) : "unknown";
       const limits = bufferWindow(strategyRef.current, rate, compact.matches, hasPlayed.current,
-        delivery, bitrate);
+        delivery, bitrate, el.paused);
       Object.assign(engine.config, limits);
       const mediaSeconds = limits.maxBufferLength;
       const playoutSeconds = Math.round(mediaSeconds / rate);
@@ -214,6 +217,7 @@ export default function Media({
     }
     blocked.current = false;
     setFailed(false);
+    setPaused(el.paused);
     el.autoplay = playIntent.current;
     function save(force = false) {
       if (
@@ -279,6 +283,7 @@ export default function Media({
     };
     const playing = () => {
       playIntent.current = true;
+      setPaused(false);
     };
     const started = () => {
       if (stopping) return;
@@ -300,6 +305,9 @@ export default function Media({
       )
         playIntent.current = el.autoplay = false;
       save(true);
+      // Keep filling the buffer while paused so resuming does not stall.
+      updateBuffer();
+      setPaused(true);
     };
     const pageHide = () => save(true);
     const error = () => {
@@ -348,12 +356,17 @@ export default function Media({
     window.addEventListener("pagehide", pageHide);
     document.addEventListener("visibilitychange", hide);
     const isHls = usingLocal ? localFile?.playlist : /\.m3u8(?:$|[?#/])/i.test(src);
-    if (isHls && (usingLocal || preferMse || !el.canPlayType("application/vnd.apple.mpegurl"))) {
+    // Chromium reports "maybe" for HLS without exposing it through MSE, so
+    // canPlayType alone would skip hls.js and its buffering, track and relay
+    // handling. Only WebKit (Safari, iOS browsers) plays HLS natively.
+    const nativeHls = !/chrome|chromium|edg\//i.test(navigator.userAgent) &&
+      el.canPlayType("application/vnd.apple.mpegurl") !== "";
+    if (isHls && (usingLocal || preferMse || !nativeHls)) {
       void import("hls.js")
         .then(({ default: Hls }) => {
           if (!active) return;
           if (!Hls.isSupported()) {
-            if (!usingLocal && el.canPlayType("application/vnd.apple.mpegurl")) el.src = src;
+            if (!usingLocal && nativeHls) el.src = src;
             else error();
             return;
           }
@@ -553,12 +566,16 @@ export default function Media({
   useEffect(() => {
     if (element) element.playbackRate = speed;
   }, [element, speed, url]);
-  const preload = live ? "none" : startup ? "auto" : "metadata";
+  // Browsers stop reading a progressive or native HLS source once the
+  // metadata arrives under preload=metadata. Lift it while paused so the
+  // browser keeps downloading what it will need on resume.
+  const preload = live ? "none" : startup || paused ? "auto" : "metadata";
   const childStatus = childUsername ? <ChildPlaybackStatus {...childTime} /> : undefined;
   return (
     <div className="media-block" data-local-video={usingLocal || undefined} data-child-playback={!!childUsername || undefined}>
       <ArtMedia onVideo={setElement} togglePlayback={togglePlayback} title={title} cover={cover}
-        preload={preload} childStatus={childStatus} live={live} renderTools={renderTools} />
+        preload={preload} childStatus={childStatus} live={live} renderTools={renderTools}
+        adjacent={adjacent} />
       {failed && (
         <Problem retry={() => retry((n) => n + 1)}>
           {t(

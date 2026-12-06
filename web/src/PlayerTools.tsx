@@ -137,25 +137,27 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
               ))}
             </div>
           )}
-          {open === "playback" && (
-            <div className="art-lune-preferences">
-              <label>
-                {t("播放速度", "Playback speed")}
-                <select value={speed} onChange={(event) => changeSpeed(Number(event.target.value))}>
-                  {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => <option key={s} value={s}>{s}×</option>)}
-                </select>
-              </label>
-              <label className="pt-check">
-                <input type="checkbox" checked={pinned} onChange={(event) => {
-                  setPinned(event.target.checked);
-                  storeValue("lune.autoHidePlayerTools", String(!event.target.checked));
-                }} />
-                {t("固定播放控件", "Keep controls visible")}
-              </label>
-            </div>
-          )}
           <PlaybackPanel {...props} account={account} strategy={strategy} systemSaving={systemSaving}
-            bufferStatus={bufferStatus} t={t} open={open === "playback"} togglePlayback={togglePlayback} />
+            bufferStatus={bufferStatus} t={t} open={open === "playback"}
+            general={open === "playback" && (
+              <div className="pt-fields pt-fields-row">
+                <label>
+                  {t("播放速度", "Playback speed")}
+                  <select value={speed} onChange={(event) => changeSpeed(Number(event.target.value))}>
+                    {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => <option key={s} value={s}>{s}×</option>)}
+                  </select>
+                </label>
+                <label className="pt-switch">
+                  <span className="pt-switch-text">
+                    <span>{t("固定播放控件", "Keep controls visible")}</span>
+                  </span>
+                  <input type="checkbox" checked={pinned} onChange={(event) => {
+                    setPinned(event.target.checked);
+                    storeValue("lune.autoHidePlayerTools", String(!event.target.checked));
+                  }} />
+                </label>
+              </div>
+            )} />
           <SkipPanel {...props} t={t} open={open === "skip"} />
           {danmuEnabled && <DanmuPanel key={account} {...props} account={account} t={t} art={controls.art} open={open === "danmu"} />}
           {capabilities.data?.download && <OfflinePanel key={JSON.stringify([props.url, props.mirror?.url])}

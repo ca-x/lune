@@ -60,12 +60,229 @@
 }
 .pt-body {
   display: grid;
-  justify-items: start;
+  justify-items: stretch;
   align-items: start;
-  gap: 0.8rem;
+  gap: 1.1rem;
   padding: 1rem;
   border-top: 1px solid var(--line);
   margin: 0;
+}
+/* Grouped settings: a small title above a card of related fields. */
+.pt-group {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.pt-group-title {
+  margin: 0 0 0 0.15rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+.pt-fields {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--bg);
+  min-width: 0;
+}
+.pt-fields-row {
+  grid-auto-flow: column;
+  justify-content: start;
+  align-items: center;
+  column-gap: 1rem;
+}
+.pt-fields .pt-row {
+  align-items: center;
+}
+.pt-stack {
+  display: grid;
+  gap: 0.35rem;
+}
+.pt-fields-form {
+  grid-auto-flow: column;
+  justify-content: space-between;
+  align-items: end;
+}
+.pt-fields-form > label {
+  flex: 1 1 auto;
+}
+.pt-fields-form > label > input {
+  flex: 1 1 100%;
+}
+.pt-fields > fieldset,
+.pt-fields > .pt-row,
+.pt-fields > form,
+.pt-fields > .pt-group {
+  border: 0;
+  padding: 0;
+  background: none;
+}
+.pt-fields > .art-danmu-settings,
+.pt-group > .art-danmu-settings {
+  border: 0;
+  border-radius: 0.75rem;
+  background: var(--bg);
+}
+/* Label on the left, control on the right. */
+.pt-body > label,
+.pt-fields > label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+  width: 100%;
+}
+.pt-fields > label > select,
+.pt-fields > label > input:not([type="checkbox"]):not([type="range"]) {
+  flex: 0 1 auto;
+  min-width: 10.5rem;
+}
+.pt-fields > label > select {
+  flex: 1 1 10.5rem;
+  max-width: 14rem;
+}
+.pt-fields-row > label > select {
+  flex: 0 1 9.5rem;
+  max-width: 9.5rem;
+}
+/* Text on the left, toggle on the right. */
+.pt-switch {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: flex-start !important;
+  justify-content: space-between !important;
+  gap: 0.75rem !important;
+  min-height: 44px;
+  padding: 0.15rem 0;
+  cursor: pointer;
+}
+.pt-switch-text {
+  display: grid;
+  gap: 0.15rem;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+.pt-switch-text > span {
+  white-space: nowrap;
+}
+.pt-switch-text small {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+.pt-switch input[type="checkbox"] {
+  flex: none;
+  width: 2.35rem;
+  height: 1.35rem;
+  margin: 0.2rem 0 0;
+  appearance: none;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  cursor: pointer;
+  position: relative;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+.pt-switch input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: calc(1.35rem - 6px);
+  height: calc(1.35rem - 6px);
+  border-radius: 50%;
+  background: var(--muted);
+  transition: translate 150ms ease, background 150ms ease;
+}
+.pt-switch input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.pt-switch input[type="checkbox"]:checked::after {
+  translate: calc(2.35rem - 1.35rem) 0;
+  background: var(--panel);
+}
+.pt-slider {
+  display: grid;
+  gap: 0.3rem;
+  width: 100%;
+}
+.pt-slider > span {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.pt-slider output {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.pt-slider input[type="range"] {
+  width: 100%;
+}
+.player-tools .pt-link {
+  justify-self: start;
+  min-height: 36px;
+  padding: 0.2rem 0.35rem;
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.88rem;
+}
+.pt-keys {
+  display: grid;
+  gap: 0;
+  margin: 0.25rem 0 0;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  overflow: hidden;
+}
+.pt-keys > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 0.7rem;
+}
+.pt-keys > div + div {
+  border-top: 1px solid var(--line);
+}
+.pt-keys > div:nth-child(odd) {
+  background: var(--bg);
+}
+.pt-keys dt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0;
+  color: var(--text);
+  font-size: 0.84rem;
+}
+.pt-keys dd {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+  text-align: right;
+}
+.pt-keys kbd {
+  display: inline-block;
+  min-width: 1.5rem;
+  padding: 0.1rem 0.35rem;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 0.35rem;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.78rem;
+  line-height: 1.3;
+  text-align: center;
 }
 .pt-body p,
 .pt-body legend,
@@ -144,14 +361,6 @@
 }
 .pt-body select {
   max-width: 100%;
-}
-.pt-stream-strategy {
-  display: grid;
-  gap: 0.35rem;
-  inline-size: 100%;
-}
-.pt-stream-strategy select {
-  min-block-size: 44px;
 }
 .player-tools .pt-primary {
   border-color: var(--accent);

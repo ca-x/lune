@@ -293,6 +293,9 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
   padding-inline: 1rem 0.25rem;
 }
 .art-lune-panel-header h2 { margin: 0; font-size: 1rem; }
+/* The heading is focused programmatically to move focus into the panel. */
+.art-lune-panel-header h2:focus { outline: none; }
+.art-lune-panel-header h2:focus-visible { outline: none; }
 .art-lune-panel-header button {
   display: grid;
   place-items: center;
