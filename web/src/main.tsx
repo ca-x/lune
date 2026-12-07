@@ -53,6 +53,7 @@ import { localizedSiteName } from "./messages";
 import { flush } from "./progress";
 import { CustomCollection } from "./collections";
 import { Browse, Personal, SearchView } from "./library";
+import PersonCredits from "./PersonCredits";
 import { QuickSearch } from "./QuickSearch";
 import { AccountMenu, Preferences } from "./AccountMenu";
 import { TabProgressContext, useTabProgress } from "./TabProgress";
@@ -616,6 +617,7 @@ function App() {
                 }
               />
               <Route path="/discover" element={<Discovery />} />
+              <Route path="/person" element={<PersonCredits />} />
               <Route path="/watch-room" element={<WatchTogetherRoute />} />
               <Route path="/nas" element={<NasLibrary />} />
               <Route path="/openlist" element={<CloudLibrary kind="openlist" />} />

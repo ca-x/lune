@@ -21,8 +21,8 @@ use std::collections::HashSet;
 use url::{Url, form_urlencoded};
 
 use super::{
-    AppState, Browse, Error, Item, Listing, Listings, PAGE_SIZE, Provider, Result, Search, input,
-    invalid_response, json, link, next_page, page, rows,
+    AppState, Browse, Error, Item, Listing, Listings, PAGE_SIZE, PersonListing, Provider, Result,
+    Search, input, invalid_response, json, link, next_page, page, rows,
     settings::{DramaSource, drama_sources},
     text, upstream_error,
 };
@@ -443,7 +443,10 @@ pub(super) enum DoubanList {
 
 pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<Listing> {
     if list == DoubanList::Person {
-        return douban_person_page(data, page);
+        return douban_person_page(data, page, "", PersonRole::Actor).map(|listing| Listing {
+            items: listing.items,
+            next: listing.next,
+        });
     }
     if list == DoubanList::Chart {
         return douban_chart_page(data, page);
@@ -572,12 +575,31 @@ fn douban_chart_page(data: &Value, page: u32) -> Result<Listing> {
 
 /// Celebrity search wraps each title in `target`; only films and series are
 /// returned so a person page never mixes in books or music.
-fn douban_person_page(data: &Value, page: u32) -> Result<Listing> {
+pub(super) fn person_listing(
+    data: &Value,
+    page: u32,
+    person: &str,
+    role: PersonRole,
+) -> Result<PersonListing> {
+    douban_person_page(data, page, person, role)
+}
+
+fn douban_person_page(
+    data: &Value,
+    page: u32,
+    person: &str,
+    role: PersonRole,
+) -> Result<PersonListing> {
     let values = rows(data, "/items")?;
+    let name = person.trim();
     let items: Vec<_> = values
         .iter()
         .filter_map(|entry| {
             if !matches!(entry["target_type"].as_str(), Some("movie" | "tv")) {
+                return None;
+            }
+            let subtitle = text(&entry["target"]["card_subtitle"]);
+            if !name.is_empty() && !credit_matches(&subtitle, name, role) {
                 return None;
             }
             let target = &entry["target"];
@@ -593,7 +615,7 @@ fn douban_person_page(data: &Value, page: u32) -> Result<Listing> {
                 id,
                 title: title.into(),
                 image: link(&target["cover_url"]),
-                subtitle: text(&target["card_subtitle"]),
+                subtitle,
                 date: text(&target["year"]),
                 rating: text(&target["rating"]["value"]),
                 ..Item::default()
@@ -602,10 +624,27 @@ fn douban_person_page(data: &Value, page: u32) -> Result<Listing> {
         .collect();
     let total = data["total"].as_u64().unwrap_or_default();
     let more = u64::from(page * PAGE_SIZE) < total;
-    Ok(Listing {
+    let filtered_total = u64::try_from(items.len()).unwrap_or_default();
+    Ok(PersonListing {
         items,
         next: next_page(page, more),
+        total: filtered_total,
     })
+}
+
+fn credit_matches(subtitle: &str, name: &str, role: PersonRole) -> bool {
+    let credits = subtitle.split('/').map(str::trim).collect::<Vec<_>>();
+    if credits.len() < 4 {
+        return false;
+    }
+    let names = match role {
+        PersonRole::Director => &credits[2..3],
+        PersonRole::Actor => &credits[3..],
+    };
+    names
+        .iter()
+        .flat_map(|credit| credit.split_whitespace())
+        .any(|credit| credit.eq_ignore_ascii_case(name))
 }
 
 fn child_movie(item: &Value) -> bool {
@@ -653,12 +692,22 @@ pub(super) struct DoubanDetailQuery {
 
 /// A person's filmography. Douban exposes it through the celebrity search,
 /// which returns the titles a name appears in as cast or director.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DoubanPersonQuery {
     person: String,
+    #[serde(default)]
+    role: PersonRole,
     page: Option<u32>,
     route: Option<Route>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum PersonRole {
+    #[default]
+    Actor,
+    Director,
 }
 
 pub(super) async fn douban_person(
@@ -678,14 +727,15 @@ pub(super) async fn douban_person(
         ("start", &((page - 1) * PAGE_SIZE).to_string()),
         ("count", &PAGE_SIZE.to_string()),
     ]);
-    let listing = provider_routes::douban_listing(
+    let listing = provider_routes::douban_person_listing(
         &state,
         &user.username,
         &config,
-        params.route,
+        params.route.or(Some(Route::Auto)),
         url,
         page,
-        DoubanList::Person,
+        name,
+        params.role,
     )
     .await?;
     Ok(listing.conditional_response(&headers))

@@ -101,6 +101,14 @@ struct Listing {
     next: Option<String>,
 }
 
+#[derive(Serialize, Default)]
+struct PersonListing {
+    items: Vec<Item>,
+    total: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<String>,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Browse {

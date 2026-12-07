@@ -248,7 +248,7 @@ export function imageProvider(value?: string): Catalogue | undefined {
       url.hash
     )
       return;
-    if (/^img\d+\.doubanio\.com$/.test(url.hostname)) return "douban";
+    if (/^(img\d+|qnmob\d+-sign)\.doubanio\.com$/.test(url.hostname)) return "douban";
     if (["lain.bgm.tv", "lain.bangumi.tv"].includes(url.hostname))
       return "bangumi";
   } catch {

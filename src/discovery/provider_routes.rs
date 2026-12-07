@@ -614,6 +614,40 @@ pub(super) async fn douban_listing(
         .await
 }
 
+pub(super) async fn douban_person_listing(
+    state: &AppState,
+    username: &str,
+    config: &Value,
+    requested: Option<Route>,
+    official: Url,
+    page: u32,
+    person: &str,
+    role: catalogues::PersonRole,
+) -> Result<ListRepresentation> {
+    let routes = plan(state, username, DoubanData, config, requested, official).await?;
+    routes
+        .load(|resolved, selection| {
+            let resolved = resolved.clone();
+            let response = fetch::json_request(
+                DoubanData,
+                config,
+                resolved.clone(),
+                selection.timeout(PROVIDER_TIMEOUT),
+            )
+            .map_err(RouteFailure::unavailable);
+            async move {
+                let response = fetch::send(response?, resolved.0).await?;
+                let data = fetch::json_body(response, fetch::JSON_LIMIT).await?;
+                let listing = catalogues::person_listing(&data, page, person, role)
+                    .map_err(RouteFailure::unavailable)?;
+                let bytes = serde_json::to_vec(&listing)
+                    .map_err(|error| RouteFailure::unavailable(Error::internal(error)))?;
+                Ok(ListRepresentation::new(Bytes::from(bytes), [0; 32]))
+            }
+        })
+        .await
+}
+
 async fn refresh_douban_listing(
     config: &Value,
     resolved: ResolvedRoute,
@@ -668,10 +702,13 @@ fn original_image(channel: Channel, input: &str) -> Result<Url> {
         .ok_or_else(invalid)?;
     let host = url.host_str().unwrap_or_default();
     let allowed = match channel {
-        DoubanImage => host
-            .strip_prefix("img")
-            .and_then(|s| s.strip_suffix(".doubanio.com"))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        DoubanImage => {
+            let numbered = host
+                .strip_prefix("img")
+                .and_then(|s| s.strip_suffix(".doubanio.com"))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            numbered || host == "qnmob3-sign.doubanio.com"
+        }
         BangumiImage => matches!(host, "lain.bgm.tv" | "lain.bangumi.tv"),
         _ => false,
     };

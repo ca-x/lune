@@ -82,6 +82,58 @@ fn douban_handles_both_catalogues_and_unsafe_covers() {
         Some("2")
     );
 }
+
+#[test]
+fn douban_person_credits_match_the_requested_role() {
+    let data = json!({
+        "total": 2,
+        "items": [
+            {
+                "target_type": "movie",
+                "target": {
+                    "id": "1",
+                    "title": "A film",
+                    "card_subtitle": "中国大陆 / 剧情 / 张艺谋 / 张若昀 李沁",
+                    "cover_url": "https://img.example/a.jpg",
+                    "year": "2024",
+                    "rating": {"value": 8.1}
+                }
+            },
+            {
+                "target_type": "tv",
+                "target": {
+                    "id": "2",
+                    "title": "A series",
+                    "card_subtitle": "中国大陆 / 剧情 / 张若昀 / 李沁",
+                    "year": "2023"
+                }
+            }
+        ]
+    });
+    let actor =
+        catalogues::person_listing(&data, 1, "张若昀", catalogues::PersonRole::Actor).unwrap();
+    assert_eq!(
+        actor.items.len(),
+        1,
+        "actor role must only match the cast field"
+    );
+    assert_eq!(actor.items[0].id, "1");
+    assert_eq!(
+        actor.total, 1,
+        "the count describes matched credits, not upstream rows"
+    );
+    let director =
+        catalogues::person_listing(&data, 1, "张若昀", catalogues::PersonRole::Director).unwrap();
+    assert_eq!(
+        director.items.len(),
+        1,
+        "director role must only match the director field"
+    );
+    assert_eq!(director.items[0].id, "2");
+    let unrelated =
+        catalogues::person_listing(&data, 1, "巩俐", catalogues::PersonRole::Actor).unwrap();
+    assert!(unrelated.items.is_empty());
+}
 #[test]
 fn rss_handles_cdata_escaping_and_rejects_html_or_invalid_links() {
     let xml=br#"<rss><channel><item><guid>unique</guid><title><![CDATA[A & B]]></title><link>https://example.org/?a=1&amp;b=2</link><pubDate>Sat, 1 Aug 2026 00:00:00 GMT</pubDate></item><item><title>Bad</title><link>data:text/html,bad</link></item></channel></rss>"#;

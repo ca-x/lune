@@ -49,6 +49,7 @@ import AggregatePlayer, {
 import { episodeIdentity, type PlaybackPosition } from "./sourceEpisodes";
 import { SwitchSource } from "./SourceChoice";
 import { EpisodePicker, episodeName } from "./player-tools/EpisodePicker";
+import { personPagePath, type PersonRole } from "./personCredits";
 
 function searchReturnPath(value: unknown) {
   if (
@@ -117,8 +118,12 @@ function numberParam(value: string | null) {
   return value?.trim() && Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 
-/** Split a CMS credit list and make each name a title search. */
-function CreditLinks({ value, t }: { value: string; t: (zh: string, en: string) => string }) {
+/** Split a CMS credit list and open each person's own credit page. */
+function CreditLinks({ value, role, t }: {
+  value: string;
+  role: PersonRole;
+  t: (zh: string, en: string) => string;
+}) {
   const names = value
     .split(/[\/,、|;]+/)
     .map((name) => name.trim())
@@ -128,7 +133,7 @@ function CreditLinks({ value, t }: { value: string; t: (zh: string, en: string) 
   return (
     <span className="cinema-credit-list">
       {names.map((name) => (
-        <Link key={name} to={query("/search", { q: name })}>
+        <Link key={name} to={personPagePath(name, role)}>
           {name}
           <span className="sr-only">{t(`搜索 ${name}`, `Search for ${name}`)}</span>
         </Link>
@@ -488,13 +493,13 @@ function Watch({
           {film.directors && (
             <p className="cinema-credits">
               <span>{t("导演", "Director")}</span>
-              <CreditLinks value={film.directors} t={t} />
+              <CreditLinks value={film.directors} role="director" t={t} />
             </p>
           )}
           {film.actors && (
             <p className="cinema-credits">
               <span>{t("演员", "Cast")}</span>
-              <CreditLinks value={film.actors} t={t} />
+              <CreditLinks value={film.actors} role="actor" t={t} />
             </p>
           )}
           {film.desc && <p>{film.desc.replace(/<[^>]+>/g, " ")}</p>}
