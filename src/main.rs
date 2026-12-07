@@ -230,6 +230,11 @@ async fn main() -> anyhow::Result<()> {
     let tracking = account::tracking::start(state.clone());
     let backups = account::remote_backup::start(state.clone());
     let subscriptions = tokio::spawn(config::refresh_subscriptions(state.clone()));
+    if let Ok(cache) = state.plugins.service::<player_tools::Cache>()
+        && let Err(error) = cache.resume(&state).await
+    {
+        tracing::warn!(error = %error.1, "could not resume unfinished cache jobs");
+    }
     tracing::info!(address=%listener.local_addr()?, "listening");
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = axum::serve(listener, app(state))

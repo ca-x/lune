@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CloudDownload, Download, HardDriveDownload, Network, Server } from "lucide-react";
+import { CloudDownload, Download, Network, Server } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { query } from "./api";
 import { downloadApi } from "./DownloadAction";
@@ -8,9 +8,7 @@ import IdentityDialog from "./IdentityDialog";
 import { ListSkeleton } from "./ListSkeleton";
 import { useLang, useText } from "./preferences";
 import { Button, Problem } from "./ui";
-import { TaskFeedback } from "./player-tools/OfflinePanel";
 import { ServerJobStatus, serverProblem, serverRunning, serverVideo, useServerVideoDownloads, type ServerJob } from "./player-tools/serverVideoDownloads";
-import { cancelVideoTask, removeVideoTask, useVideoTasks } from "./player-tools/videoDownloadTasks";
 
 type Receipt = { id: string; provider: string; tool: string; instance: string; title: string | null; status: "submitted" | "unknown"; at: number };
 export const downloadIcons = { qbittorrent: Network, openlist: CloudDownload };
@@ -35,9 +33,8 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
     refetchOnMount: "always",
     refetchOnWindowFocus: "always",
   });
-  const browserRows = useVideoTasks(user).filter((job) => (job.status === "done") === (selected === "done"));
   const serverRows = serverEnabled && !server.jobs.isError ? server.jobs.data?.jobs.filter((job) => (job.status === "ready") === (selected === "done")) ?? [] : [];
-  const hasTasks = serverRows.length > 0 || browserRows.length > 0;
+  const hasTasks = serverRows.length > 0;
   const tasksPending = serverEnabled === undefined || serverEnabled && server.jobs.isPending;
   const recent = receipts.data?.tasks ?? [];
   const player = selected === "done" ? serverRows.find((row) => row.id === playing) : undefined;
@@ -79,13 +76,6 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
             {job.status === "running" && <Button className="secondary" disabled={server.busy || server.pausing === job.id} onPress={() => void server.act({ pause: job.id })}>{t("暂停", "Pause")}</Button>}
             {!serverRunning(job) && <Button className="secondary" disabled={server.busy} onPress={() => remove(job)}>{t("删除", "Delete")}</Button>}
           </div>
-        </li>)}
-        {browserRows.map((job) => <li key={job.id}>
-          <span className="download-tool-icon"><HardDriveDownload size={20} aria-hidden /></span>
-          <div className="download-task-name"><strong dir="auto">{job.filename}</strong><small>{t("本机浏览器", "This browser")}</small></div>
-          <div className="download-task-state"><TaskFeedback task={job} t={t} /></div>
-          {job.status === "saving" ? <Button className="secondary" onPress={() => cancelVideoTask(job)}>{t("取消下载", "Cancel download")}</Button>
-            : job.status !== "finishing" && <Button className="secondary" onPress={() => removeVideoTask(job)}>{t("移除记录", "Remove entry")}</Button>}
         </li>)}
       </ul> : !tasksPending && (!serverEnabled || server.jobs.isSuccess) && <p className="download-empty">{selected === "done" ? t("暂无已完成的下载。", "No completed downloads yet.") : t("暂无进行中的下载。", "No downloads in progress.")}</p>}
     </>}

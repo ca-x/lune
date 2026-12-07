@@ -4,7 +4,6 @@ import { Clapperboard, Download, Gauge, MessageSquareText, Pin, X } from "lucide
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { useText } from "./preferences";
-import { usePluginEnabled } from "./plugins";
 import type { ArtControls } from "./player-tools/ArtMedia";
 import { DanmuPanel } from "./player-tools/DanmuPanel";
 import { SkipPanel } from "./player-tools/SkipPanel";
@@ -57,7 +56,6 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
     refetchOnWindowFocus: "always",
     refetchOnMount: "always",
   });
-  const serverDownload = usePluginEnabled("server-video-download") === true;
   const lastTrigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const danmuEnabled = capabilities.data?.danmu === true;
@@ -157,8 +155,8 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
             )} />
           <SkipPanel {...props} t={t} open={open === "skip"} />
           {danmuEnabled && <DanmuPanel key={account} {...props} account={account} t={t} art={controls.art} open={open === "danmu"} />}
-          {capabilities.data?.download && <OfflinePanel key={JSON.stringify([props.url, props.mirror?.url, props.episodes?.length])}
-            {...props} account={account} t={t} open={open === "offline"} serverDownload={serverDownload} />}
+          {capabilities.data?.download && <OfflinePanel key={JSON.stringify([props.source, props.id, props.episodes?.length])}
+            {...props} account={account} t={t} open={open === "offline"} />}
         </section>, controls.panel,
       )}
     </>

@@ -493,6 +493,30 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
   margin-top: 0.6rem;
   overflow-wrap: anywhere;
 }
+.cinema-credits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.6rem;
+  align-items: baseline;
+}
+.cinema-credits > span:first-child {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.cinema-credit-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.75rem;
+}
+.cinema-credit-list a {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 0.22em;
+}
+.cinema-credit-list a:hover {
+  text-decoration-color: var(--accent);
+}
 @media (max-width: 43rem) {
   .workspace.watch-page {
     padding-top: 0.5rem;

@@ -1,3 +1,19 @@
+# 月白 0.3.29 · LUNE 0.3.29
+
+- 离线缓存改为服务端媒体缓存。在播放器里选中剧集即可在服务器缓存整集，关闭浏览器后任务继续，服务重启后自动续跑。
+- 已缓存的剧集播放时直接使用服务器分片，不再等待回源。片源地址或配置变化后旧缓存自动失效。
+- 下载页新增「媒体缓存」标签，显示容量、条目、命中率和最近播放时间，支持固定、删除和清理未固定缓存。
+- 站点设置的视频播放页可配置缓存上限与保留天数。超过上限时先清理过期条目，再按最近访问淘汰。
+- 豆瓣发现页的「分类榜单」和「标签片单」统一为同一套筛选面板，地区、年代、类型和分类可以组合。
+- 影片信息新增导演和演员，点击姓名可搜索该人的相关影片。
+
+- Offline caching now runs on the server. Pick episodes in the player and the server caches whole episodes; closing the browser does not stop it, and unfinished jobs resume after a restart.
+- Cached episodes play from server segments without waiting for the source. Changing the source address or configuration invalidates the old cache.
+- Downloads gains a Media cache tab with capacity, entries, hit rate and last-played time, plus pin, delete and clear-unpinned actions.
+- Playback site settings control the cache limit and retention. Over the limit, expired entries go first, then the least recently used.
+- Douban Category charts and Tagged lists now share one filter panel, so region, decade, genre and chart combine.
+- Title information shows director and cast; each name links to a search for that person.
+
 # 月白 0.3.28 · LUNE 0.3.28
 
 - 视频下载面板改造成批量离线缓存。点击集数选择缓存范围，一次提交多集，任务按顺序排队。剧集网格显示排队、检查、下载和失败状态，支持本页全选、清空和取消排队。

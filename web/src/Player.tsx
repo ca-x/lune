@@ -115,6 +115,26 @@ function numberParam(value: string | null) {
   const n = Number(value);
   return value?.trim() && Number.isFinite(n) && n >= 0 ? n : undefined;
 }
+
+/** Split a CMS credit list and make each name a title search. */
+function CreditLinks({ value, t }: { value: string; t: (zh: string, en: string) => string }) {
+  const names = value
+    .split(/[\/,、|;]+/)
+    .map((name) => name.trim())
+    .filter((name) => name && name !== "unknown")
+    .slice(0, 12);
+  if (!names.length) return null;
+  return (
+    <span className="cinema-credit-list">
+      {names.map((name) => (
+        <Link key={name} to={query("/search", { q: name })}>
+          {name}
+          <span className="sr-only">{t(`搜索 ${name}`, `Search for ${name}`)}</span>
+        </Link>
+      ))}
+    </span>
+  );
+}
 function explicitEpisode(params: URLSearchParams) {
   const episode = numberParam(params.get("episode"));
   if (episode && Number.isSafeInteger(episode)) return episode;
@@ -449,11 +469,23 @@ function Watch({
           </label>
         </EpisodePicker>
       )}
-      {(film.desc || film.type_name || film.remarks) && (
+      {(film.desc || film.type_name || film.remarks || film.directors || film.actors) && (
         <section className="cinema-about">
           <h2>{t("影片信息", "About this title")}</h2>
           {(film.type_name || film.remarks) && (
             <p>{[film.type_name, film.remarks].filter(Boolean).join(" · ")}</p>
+          )}
+          {film.directors && (
+            <p className="cinema-credits">
+              <span>{t("导演", "Director")}</span>
+              <CreditLinks value={film.directors} t={t} />
+            </p>
+          )}
+          {film.actors && (
+            <p className="cinema-credits">
+              <span>{t("演员", "Cast")}</span>
+              <CreditLinks value={film.actors} t={t} />
+            </p>
           )}
           {film.desc && <p>{film.desc.replace(/<[^>]+>/g, " ")}</p>}
         </section>

@@ -14,7 +14,16 @@ export type ArtControls = {
   loading: HTMLDivElement;
 };
 export type TogglePlayback = (video: HTMLVideoElement) => void;
-export type RenderPlayerTools = (controls: ArtControls, togglePlayback: TogglePlayback) => ReactNode;
+export type LocalPlaybackInfo = {
+  cached: boolean;
+  usingLocal: boolean;
+  useNetwork: () => void;
+};
+export type RenderPlayerTools = (
+  controls: ArtControls,
+  togglePlayback: TogglePlayback,
+  local: LocalPlaybackInfo,
+) => ReactNode;
 /** Episode navigation for Alt + ← / →. Returns false when there is no such episode. */
 export type AdjacentEpisode = (delta: number) => boolean;
 
@@ -72,7 +81,7 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>, toggleP
   update();
 }
 
-export default function ArtMedia({ onVideo, togglePlayback, title, cover, preload, childStatus, live, renderTools, adjacent }: {
+export default function ArtMedia({ onVideo, togglePlayback, title, cover, preload, childStatus, live, renderTools, adjacent, localPlayback }: {
   onVideo: (element: HTMLVideoElement | null) => void;
   togglePlayback: TogglePlayback;
   title: string;
@@ -82,6 +91,7 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
   live: boolean;
   renderTools?: RenderPlayerTools;
   adjacent?: AdjacentEpisode;
+  localPlayback: LocalPlaybackInfo;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const [controls, setControls] = useState<ArtControls>();
@@ -167,7 +177,7 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
       } : undefined} />
       {controls && createPortal(<LoadingMascot size="large" />, controls.loading)}
       {controls && childStatus && createPortal(childStatus, controls.art.template.$player)}
-      {controls && createPortal(<>{renderTools?.(controls, togglePlayback)}{fullscreen}</>, controls.buttons)}
+      {controls && createPortal(<>{renderTools?.(controls, togglePlayback, localPlayback)}{fullscreen}</>, controls.buttons)}
     </>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Download, Pencil, Plus, Server, Trash2 } from "lucide-react";
+import { Download, HardDriveDownload, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { TabPanel } from "react-aria-components";
 import { ApiError, message, query, useApi, type Session } from "./api";
@@ -20,6 +20,7 @@ import SettingsTabs from "./SettingsTabs";
 import DownloadTaskDialog from "./DownloadTaskDialog";
 import DownloadTasks, { downloadIcons } from "./DownloadTasks";
 import OpenListDownloadSettings from "./OpenListDownloadSettings";
+import CacheManager from "./CacheManager";
 
 type Instance = {
   id: string;
@@ -575,7 +576,12 @@ export default function DownloadsPage() {
   const entries = owner && list.isSuccess ? list.data.plugins.filter((plugin) =>
     plugin.enabled && plugin.downloadManager && Object.hasOwn(managers, plugin.id),
   ) : [];
-  const selected = entries.some((plugin) => plugin.id === requested) ? requested! : "tasks";
+  const selected =
+    requested === "cache" && serverEnabled
+      ? "cache"
+      : entries.some((plugin) => plugin.id === requested)
+        ? requested!
+        : "tasks";
   const tabList = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -605,11 +611,17 @@ export default function DownloadsPage() {
         <SettingsTabs compact keyboardActivation="manual" label={t("下载管理", "Download management")} selectedKey={selected}
           onSelectionChange={(key) => select(String(key))} items={[
             { id: "tasks", label: t("任务", "Tasks"), icon: Download },
+            ...(serverEnabled ? [{ id: "cache", label: t("媒体缓存", "Media cache"), icon: HardDriveDownload }] : []),
             ...entries.map((plugin) => ({ id: plugin.id, label: plugin.name ?? plugin.id, icon: downloadIcons[plugin.id as keyof typeof downloadIcons] ?? Server })),
           ]}>
           <TabPanel id="tasks">
             <DownloadTasks key={user} user={user} serverEnabled={serverEnabled} />
           </TabPanel>
+          {serverEnabled && (
+            <TabPanel id="cache">
+              <CacheManager key={user} user={user} />
+            </TabPanel>
+          )}
           {entries.map(({ id }) => {
             const Manager = managers[id as keyof typeof managers];
             return <TabPanel key={id} id={id}><Manager key={user} user={user} /></TabPanel>;

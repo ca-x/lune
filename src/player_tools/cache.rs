@@ -1,0 +1,1247 @@
+//! Whole-episode media cache. SQL owns job state; the file tree owns bytes.
+mod hls;
+
+use crate::{
+    AppState, Error,
+    account::{self, User},
+    catalog::{self, EpisodeAddress},
+    plugins, storage,
+};
+use axum::{
+    Extension, Json, Router,
+    body::{Body, Bytes},
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    response::Response,
+    routing::{get, post},
+};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    env, io,
+    path::{Path as FsPath, PathBuf},
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    fs::{self, File},
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    sync::Mutex,
+};
+use tokio_util::{io::ReaderStream, sync::CancellationToken};
+
+pub(crate) const PLUGIN: &str = "server-video-download";
+pub(crate) const KIND: &str = "server_video_download";
+const MAX_ACTIVE: usize = 2;
+const DEFAULT_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+const DEFAULT_RETENTION_DAYS: u64 = 30;
+/// One HLS asset (segment, init section or key) must fit this bound.
+const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
+/// A whole episode is many segments; this is a disk-sanity bound, not a policy limit.
+const MAX_EPISODE_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+
+type Result<T> = std::result::Result<T, Error>;
+type Reply = Result<Json<Value>>;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn missing() -> Error {
+    Error(StatusCode::NOT_FOUND, "Video cache not found".into())
+}
+
+fn full() -> Error {
+    Error(StatusCode::CONFLICT, "cache_full".into())
+}
+
+fn network() -> Error {
+    Error(StatusCode::BAD_GATEWAY, "cache_network".into())
+}
+
+fn disk(_: io::Error) -> Error {
+    Error(StatusCode::INTERNAL_SERVER_ERROR, "cache_storage".into())
+}
+
+fn invalid_type() -> Error {
+    Error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "cache_format".into())
+}
+
+/// Map internal failures to the stable codes the client renders.
+fn error_code(error: &Error) -> String {
+    match error.1.as_str() {
+        "cache_storage" => "storage",
+        "cache_format" => "format",
+        "cache_large" => "limit",
+        "cache_protected" => "protected",
+        "cache_live" => "live",
+        "cache_tracks" => "tracks",
+        _ => "network",
+    }
+    .into()
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Cache limits come from site settings; the environment variable stays as the
+/// deployment default for older configs.
+fn limits(config: &Value) -> (u64, u64) {
+    let cache = config.get("VideoCacheConfig");
+    let env_limit = env::var("LUNE_SERVER_VIDEO_MAX_BYTES")
+        .ok()
+        .and_then(|n| n.parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_LIMIT);
+    let limit = cache
+        .and_then(|c| c.get("maxBytes"))
+        .and_then(Value::as_u64)
+        .filter(|&n| n >= 64 * 1024 * 1024)
+        .unwrap_or(env_limit);
+    let retention = cache
+        .and_then(|c| c.get("retentionDays"))
+        .and_then(Value::as_u64)
+        .filter(|&n| (1..=3650).contains(&n))
+        .unwrap_or(DEFAULT_RETENTION_DAYS);
+    (limit, retention)
+}
+
+#[derive(Clone)]
+pub(crate) struct Cache {
+    root: PathBuf,
+    changes: Arc<Mutex<()>>,
+    active: Arc<Mutex<HashMap<String, (String, CancellationToken)>>>,
+    usage: Arc<Mutex<Usage>>,
+}
+
+#[derive(Default)]
+struct Usage {
+    bytes: u64,
+    entries: u64,
+    hits: u64,
+    misses: u64,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        let data = PathBuf::from(env::var_os("DATA_DIR").unwrap_or_else(|| "data".into()));
+        Self {
+            root: data.join("offline-video"),
+            changes: Default::default(),
+            active: Default::default(),
+            usage: Default::default(),
+        }
+    }
+}
+
+impl Cache {
+    fn path(&self, id: &str) -> PathBuf {
+        self.root.join(id)
+    }
+    fn media(&self, id: &str) -> PathBuf {
+        self.path(id).join("media")
+    }
+    fn manifest(&self, id: &str) -> PathBuf {
+        self.path(id).join("index.m3u8")
+    }
+    pub(crate) async fn prune(&self, db: &sea_orm::DatabaseConnection) -> Result<()> {
+        let _gate = self.changes.lock().await;
+        let ids = self.job_ids(db).await?;
+        self.collect_orphans(&ids).await?;
+        self.refresh_usage(db).await
+    }
+
+    /// Restart unfinished jobs left by a previous process. Completed entries and
+    /// entries the user paused stay where they are.
+    pub(crate) async fn resume(self: &Arc<Self>, state: &AppState) -> Result<()> {
+        let rows = storage::entities::entry::Entity::find()
+            .filter(storage::entities::entry::Column::Kind.eq(KIND))
+            .all(&state.db)
+            .await?;
+        for row in rows {
+            let Ok(job) = decode(row.value) else {
+                continue;
+            };
+            if job.ready || job.error.is_some() || !valid_id(&row.key) {
+                continue;
+            }
+            if self.active.lock().await.len() >= MAX_ACTIVE {
+                break;
+            }
+            let Some(stop) = self.claim(&row.username, &row.key).await? else {
+                continue;
+            };
+            let asset = match catalog::episode_address(
+                state,
+                &row.username,
+                &job.selection.source,
+                &job.selection.video_id,
+                job.selection.episode,
+            )
+            .await
+            {
+                Ok(asset) if asset.media_revision() == job.media_revision => asset,
+                _ => continue,
+            };
+            let runner = Runner {
+                state: state.clone(),
+                cache: self.clone(),
+                user: row.username,
+                digest: None,
+                id: row.key,
+                asset,
+                stop,
+            };
+            tokio::spawn(runner.run(job));
+        }
+        Ok(())
+    }
+
+    async fn claim(&self, user: &str, id: &str) -> Result<Option<CancellationToken>> {
+        let _gate = self.changes.lock().await;
+        if self.active.lock().await.contains_key(id) {
+            return Ok(None);
+        }
+        let stop = CancellationToken::new();
+        self.active
+            .lock()
+            .await
+            .insert(id.to_owned(), (user.to_owned(), stop.clone()));
+        Ok(Some(stop))
+    }
+    pub(crate) async fn shutdown(&self) {
+        for (_, token) in self.active.lock().await.values() {
+            token.cancel();
+        }
+    }
+    /// Find a ready episode cache for one source and upstream address.
+    pub(crate) async fn ready_manifest(
+        &self,
+        db: &sea_orm::DatabaseConnection,
+        user: &str,
+        source: &str,
+        address: &str,
+    ) -> Result<Option<(String, String, Vec<String>)>> {
+        for (id, row) in storage::items(db, user, KIND).await? {
+            let Ok(job) = decode(row) else {
+                continue;
+            };
+            if !valid_id(&id)
+                || !job.ready
+                || job.selection.source != source
+                || job.media_revision
+                    != catalog::media_revision(&address.parse().map_err(|_| missing())?)
+            {
+                continue;
+            }
+            let Ok(manifest) = fs::read_to_string(self.manifest(&id)).await else {
+                continue;
+            };
+            let assets = job.assets.iter().map(|asset| asset.name.clone()).collect();
+            return Ok(Some((id, manifest, assets)));
+        }
+        Ok(None)
+    }
+    async fn job_ids(&self, db: &sea_orm::DatabaseConnection) -> Result<HashSet<String>> {
+        let mut ids: HashSet<String> = storage::entities::entry::Entity::find()
+            .filter(storage::entities::entry::Column::Kind.eq(KIND))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|row| row.key)
+            .collect();
+        ids.extend(self.active.lock().await.keys().cloned());
+        Ok(ids)
+    }
+    async fn collect_orphans(&self, ids: &HashSet<String>) -> Result<()> {
+        let mut entries = match fs::read_dir(&self.root).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(disk(error)),
+        };
+        while let Some(entry) = entries.next_entry().await.map_err(disk)? {
+            let Some(name) = entry.file_name().into_string().ok() else {
+                continue;
+            };
+            if valid_id(&name) && !ids.contains(&name) {
+                remove_dir(&entry.path()).await?;
+            }
+        }
+        Ok(())
+    }
+    async fn refresh_usage(&self, db: &sea_orm::DatabaseConnection) -> Result<()> {
+        let mut bytes = 0u64;
+        let mut entries = 0u64;
+        let rows = storage::entities::entry::Entity::find()
+            .filter(storage::entities::entry::Column::Kind.eq(KIND))
+            .all(db)
+            .await?;
+        for row in rows {
+            if let Ok(job) = serde_json::from_value::<Job>(row.value)
+                && job.ready
+            {
+                entries += 1;
+                bytes = bytes.saturating_add(job.size.unwrap_or(0));
+            }
+        }
+        let mut usage = self.usage.lock().await;
+        usage.bytes = bytes;
+        usage.entries = entries;
+        Ok(())
+    }
+}
+
+async fn remove_dir(path: &FsPath) -> Result<()> {
+    match fs::remove_dir_all(path).await {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(disk(error)),
+        _ => Ok(()),
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Selection {
+    source: String,
+    video_id: String,
+    episode: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Job {
+    selection: Selection,
+    title: String,
+    extension: String,
+    source_revision: String,
+    media_revision: String,
+    adult: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
+    #[serde(default)]
+    bytes: u64,
+    #[serde(default)]
+    parts: u64,
+    #[serde(default)]
+    part: u64,
+    #[serde(default)]
+    size: Option<u64>,
+    ready: bool,
+    error: Option<String>,
+    #[serde(default)]
+    created: u64,
+    #[serde(default)]
+    accessed: u64,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    attempts: u32,
+    #[serde(default)]
+    etag: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Asset {
+    name: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Scope {
+    expected_user: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Patch {
+    expected_user: String,
+    pinned: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectionQuery {
+    expected_user: String,
+    source: String,
+    video_id: String,
+    episode: usize,
+}
+
+fn decode(row: Value) -> Result<Job> {
+    serde_json::from_value(row).map_err(|_| Error::internal("invalid cache record"))
+}
+
+async fn get_job(database: &impl sea_orm::ConnectionTrait, user: &str, id: &str) -> Result<Job> {
+    if !valid_id(id) {
+        return Err(missing());
+    }
+    decode(
+        storage::item(database, user, KIND, id)
+            .await?
+            .ok_or_else(missing)?,
+    )
+}
+
+async fn authorize(
+    state: &AppState,
+    user: &User,
+    scope: &Scope,
+    headers: &HeaderMap,
+) -> Result<Arc<Cache>> {
+    if scope.expected_user != user.username {
+        return Err(Error(StatusCode::CONFLICT, "Active account changed".into()));
+    }
+    account::require_live_session(&state.db, &user.username, headers).await?;
+    if !permitted(state, &user.username).await? {
+        return Err(Error::forbidden());
+    }
+    state.plugins.service()
+}
+
+async fn permitted(state: &AppState, username: &str) -> Result<bool> {
+    Ok(plugins::enabled(state, username, PLUGIN).await? && site_enabled(&state.config().await?))
+}
+
+fn site_enabled(config: &Value) -> bool {
+    config
+        .get("DownloadConfig")
+        .is_none_or(|config| config["enabled"] == true)
+}
+
+async fn accessible(state: &AppState, user: &str, job: &Job) -> Result<bool> {
+    catalog::permits_video_archive(
+        state,
+        user,
+        &job.selection.source,
+        &job.source_revision,
+        job.adult,
+    )
+    .await
+}
+
+fn status(active: bool, job: &Job) -> &'static str {
+    if active {
+        "running"
+    } else if job.ready && job.size.is_some_and(|size| size == job.bytes) && job.bytes > 0 {
+        "ready"
+    } else {
+        "paused"
+    }
+}
+
+async fn view(cache: &Cache, id: &str, job: &Job) -> Value {
+    let running = cache.active.lock().await.contains_key(id);
+    json!({
+        "id": id,
+        "source": job.selection.source,
+        "videoId": job.selection.video_id,
+        "episode": job.selection.episode,
+        "title": job.title,
+        "extension": job.extension,
+        "status": status(running, job),
+        "bytes": job.bytes,
+        "part": job.part,
+        "parts": job.parts,
+        "total": job.size,
+        "error": job.error,
+        "pinned": job.pinned,
+        "created": job.created,
+        "accessed": job.accessed,
+    })
+}
+
+async fn list(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(scope): Query<Scope>,
+    headers: HeaderMap,
+) -> Reply {
+    let cache = authorize(&state, &user, &scope, &headers).await?;
+    let (limit, retention) = limits(&state.config().await?);
+    let mut results = Vec::new();
+    let mut bytes = 0u64;
+    let mut ready = 0u64;
+    for (id, row) in storage::items(&state.db, &user.username, KIND).await? {
+        let job = decode(row)?;
+        if !valid_id(&id) {
+            continue;
+        }
+        if job.ready {
+            bytes = bytes.saturating_add(job.bytes);
+            ready += 1;
+        }
+        if accessible(&state, &user.username, &job).await? {
+            results.push(view(&cache, &id, &job).await);
+        } else {
+            let running = cache.active.lock().await.contains_key(&id);
+            results
+                .push(json!({"id":id,"status":if running { "stopping" } else { "unavailable" }}));
+        }
+    }
+    results.sort_by(|a, b| {
+        b["accessed"]
+            .as_u64()
+            .unwrap_or(0)
+            .cmp(&a["accessed"].as_u64().unwrap_or(0))
+    });
+    let mut usage = cache.usage.lock().await;
+    usage.bytes = bytes;
+    usage.entries = ready;
+    let hits = usage.hits;
+    let misses = usage.misses;
+    drop(usage);
+    Ok(Json(json!({
+        "jobs": results,
+        "limit": limit,
+        "used": bytes,
+        "entries": ready,
+        "hits": hits,
+        "misses": misses,
+        "retentionDays": retention,
+    })))
+}
+
+async fn start(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(scope): Query<Scope>,
+    headers: HeaderMap,
+    Json(selection): Json<Selection>,
+) -> Reply {
+    let cache = authorize(&state, &user, &scope, &headers).await?;
+    if selection.source.len() > 512 || selection.video_id.len() > 128 {
+        return Err(Error::bad("Invalid video source or ID"));
+    }
+    let asset = catalog::episode_address(
+        &state,
+        &user.username,
+        &selection.source,
+        &selection.video_id,
+        selection.episode,
+    )
+    .await?;
+    let _gate = cache.changes.lock().await;
+    authorize(&state, &user, &scope, &headers).await?;
+    let digest = account::session_digest(&headers)?;
+    let mut existing = None;
+    for (id, row) in storage::items(&state.db, &user.username, KIND).await? {
+        let job = decode(row)?;
+        if valid_id(&id) && job.selection == selection {
+            existing = Some((id, job));
+            break;
+        }
+    }
+    if let Some((id, job)) = &existing {
+        let current = view(&cache, id, job).await;
+        let same_asset = job.media_revision == asset.media_revision();
+        if matches!(current["status"].as_str(), Some("running" | "ready"))
+            && same_asset
+            && accessible(&state, &user.username, job).await?
+        {
+            return Ok(Json(current));
+        }
+        if current["status"] == "running" {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "Video cache still running".into(),
+            ));
+        }
+    }
+    fs::create_dir_all(&cache.root).await.map_err(disk)?;
+    let paths = cache.job_ids(&state.db).await?;
+    cache.collect_orphans(&paths).await?;
+    if existing.is_none() && paths.len() >= MAX_ACTIVE * 64 {
+        return Err(full());
+    }
+    {
+        let active = cache.active.lock().await;
+        if active.len() >= MAX_ACTIVE || active.values().any(|(owner, _)| owner == &user.username) {
+            return Err(full());
+        }
+    }
+    let (id, previous) = existing.map_or_else(
+        || (format!("{:032x}", rand::random::<u128>()), None),
+        |(id, job)| (id, Some(job)),
+    );
+    let preserve = previous.filter(|job| {
+        job.media_revision == asset.media_revision() && job.source_revision == asset.source_revision
+    });
+    let job = Job {
+        selection,
+        title: asset.title.clone(),
+        extension: "hls".into(),
+        adult: asset.adult,
+        source_revision: asset.source_revision.clone(),
+        media_revision: asset.media_revision(),
+        assets: preserve
+            .as_ref()
+            .map(|job| job.assets.clone())
+            .unwrap_or_default(),
+        bytes: preserve.as_ref().map_or(0, |job| job.bytes),
+        parts: preserve.as_ref().map_or(0, |job| job.parts),
+        part: preserve.as_ref().map_or(0, |job| job.part),
+        size: preserve.as_ref().and_then(|job| job.size),
+        ready: false,
+        error: None,
+        created: now(),
+        accessed: now(),
+        pinned: preserve.as_ref().is_some_and(|job| job.pinned),
+        attempts: 0,
+        etag: preserve.as_ref().and_then(|job| job.etag.clone()),
+    };
+    let tx = state.db.begin().await?;
+    storage::lock_viewer(&tx, &user.username).await?;
+    account::lock_live_session(&tx, &user.username, &headers).await?;
+    if !plugins::preferences::enabled(&tx, &user.username, PLUGIN).await?
+        || !site_enabled(&storage::locked_config(&tx).await?)
+    {
+        return Err(Error::forbidden());
+    }
+    storage::put(
+        &tx,
+        &user.username,
+        KIND,
+        &id,
+        serde_json::to_value(&job).map_err(Error::internal)?,
+    )
+    .await?;
+    tx.commit().await?;
+    let stop = CancellationToken::new();
+    cache
+        .active
+        .lock()
+        .await
+        .insert(id.clone(), (user.username.clone(), stop.clone()));
+    let current = view(&cache, &id, &job).await;
+    let runner = Runner {
+        state,
+        cache: cache.clone(),
+        user: user.username,
+        digest: Some(digest),
+        id,
+        asset,
+        stop,
+    };
+    tokio::spawn(runner.run(job));
+    Ok(Json(current))
+}
+
+struct Runner {
+    state: AppState,
+    cache: Arc<Cache>,
+    user: String,
+    digest: Option<String>,
+    id: String,
+    asset: EpisodeAddress,
+    stop: CancellationToken,
+}
+
+impl Runner {
+    async fn permitted(&self, job: &Job) -> Result<()> {
+        if let Some(digest) = &self.digest {
+            let current = account::session_user(&self.state, digest).await?;
+            if current.username != self.user {
+                return Err(Error::forbidden());
+            }
+        }
+        if !permitted(&self.state, &self.user).await?
+            || !accessible(&self.state, &self.user, job).await?
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
+    async fn checkpoint(&self, job: &Job) -> Result<()> {
+        let _restore = account::background_write().await;
+        let tx = self.state.db.begin().await?;
+        storage::lock_viewer(&tx, &self.user).await?;
+        let current = get_job(&tx, &self.user, &self.id).await?;
+        if current.media_revision != job.media_revision {
+            return Err(missing());
+        }
+        storage::put(
+            &tx,
+            &self.user,
+            KIND,
+            &self.id,
+            serde_json::to_value(job).map_err(Error::internal)?,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn run(self, mut job: Job) {
+        let result = tokio::select! {
+            _ = self.stop.cancelled() => Ok(()),
+            result = self.copy(&mut job) => result,
+        };
+        if let Err(error) = result {
+            job.error = Some(error_code(&error));
+        }
+        if let Err(error) = self.checkpoint(&job).await
+            && error.0 == StatusCode::NOT_FOUND
+        {
+            let _ = remove_dir(&self.cache.path(&self.id)).await;
+        }
+        tracing::info!(id = %self.id, bytes = job.bytes, ready = job.ready, error = ?job.error, "cache job finished");
+        self.cache.active.lock().await.remove(&self.id);
+        self.cache.refresh_usage(&self.state.db).await.ok();
+    }
+
+    async fn copy(&self, job: &mut Job) -> Result<()> {
+        self.permitted(job).await?;
+        let path = self.cache.path(&self.id);
+        fs::create_dir_all(path.join("media")).await.map_err(disk)?;
+        job.assets.clear();
+        job.bytes = 0;
+        job.ready = false;
+        self.checkpoint(job).await?;
+
+        let mut target = self.asset.address.clone();
+        let mut playlist = None;
+        for _ in 0..4 {
+            let (final_url, response) = self.fetch(&target).await?;
+            let kind = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            let path = final_url.path().to_ascii_lowercase();
+            let mpeg = kind.contains("mpegurl");
+            if mpeg || path.ends_with(".m3u8") {
+                let bytes = response.bytes().await.map_err(|_| network())?;
+                if bytes.len() > 4 * 1024 * 1024 {
+                    return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "cache_large".into()));
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                match hls::parse(&text, &final_url)? {
+                    hls::Parsed::Variant(url) => {
+                        target = url;
+                        continue;
+                    }
+                    hls::Parsed::Media(found) => {
+                        playlist = Some(found);
+                        break;
+                    }
+                }
+            }
+            if matches!(
+                kind.as_str(),
+                "text/html" | "application/json" | "application/xhtml+xml"
+            ) {
+                return Err(invalid_type());
+            }
+            let ext = path
+                .rsplit_once('.')
+                .map(|(_, ext)| ext)
+                .filter(|ext| matches!(*ext, "mp4" | "m4v" | "webm" | "mkv" | "mov"))
+                .unwrap_or("mp4");
+            return self.copy_file(&final_url, ext, response, job).await;
+        }
+        let playlist =
+            playlist.ok_or_else(|| Error(StatusCode::BAD_GATEWAY, "cache_network".into()))?;
+        let manifest = playlist.manifest;
+        let parts = playlist.assets.len() as u64;
+        job.parts = parts;
+        job.part = 0;
+        job.size = None;
+        self.checkpoint(job).await?;
+        let mut assets = Vec::with_capacity(playlist.assets.len());
+        let mut total = 0u64;
+        let mut last_checkpoint = tokio::time::Instant::now();
+        for asset in playlist.assets {
+            self.permitted(job).await?;
+            let name = asset.name.clone();
+            let kind = asset.kind;
+            let (bytes, digest) = self.fetch_asset(&asset.url, &name, job).await?;
+            total = total.saturating_add(bytes);
+            assets.push(Asset {
+                name,
+                bytes,
+                sha256: digest,
+            });
+            job.assets = assets.clone();
+            job.part += 1;
+            if last_checkpoint.elapsed() >= Duration::from_secs(2) {
+                last_checkpoint = tokio::time::Instant::now();
+                self.checkpoint(job).await?;
+            }
+            if kind == hls::AssetKind::Segment && total > MAX_EPISODE_BYTES {
+                return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "cache_large".into()));
+            }
+        }
+        let manifest_path = self.cache.manifest(&self.id);
+        let temporary = manifest_path.with_extension("tmp");
+        fs::write(&temporary, manifest.as_bytes())
+            .await
+            .map_err(disk)?;
+        fs::rename(&temporary, &manifest_path).await.map_err(disk)?;
+        job.assets = assets;
+        job.size = Some(total);
+        job.bytes = total;
+        job.extension = "hls".into();
+        job.ready = true;
+        job.error = None;
+        self.permitted(job).await?;
+        self.checkpoint(job).await?;
+        if let Err(error) = self.evict().await {
+            tracing::warn!(id = %self.id, error = %error.1, "cache eviction failed");
+        }
+        Ok(())
+    }
+
+    async fn fetch(&self, target: &url::Url) -> Result<(url::Url, reqwest::Response)> {
+        let mut target = target.clone();
+        for _ in 0..=4 {
+            let response = self
+                .state
+                .http
+                .get(target.clone())
+                .header(header::ACCEPT_ENCODING, "identity")
+                .header(header::USER_AGENT, &self.asset.source.ua)
+                .send()
+                .await
+                .map_err(|_| network())?;
+            if response.status().is_redirection() {
+                let location = response
+                    .headers()
+                    .get(header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(network)?;
+                target = target.join(location).map_err(|_| network())?;
+                continue;
+            }
+            if !response.status().is_success() {
+                return Err(network());
+            }
+            let final_url = response.url().clone();
+            return Ok((final_url, response));
+        }
+        Err(network())
+    }
+
+    async fn copy_file(
+        &self,
+        _url: &url::Url,
+        ext: &str,
+        mut response: reqwest::Response,
+        job: &mut Job,
+    ) -> Result<()> {
+        let path = self.cache.media(&self.id).join(format!("1.{ext}"));
+        let temporary = path.with_extension("part");
+        let mut file = File::create(&temporary).await.map_err(disk)?;
+        let mut hasher = Sha256::new();
+        let mut bytes = 0u64;
+        let mut reported = 0u64;
+        while let Some(chunk) = response.chunk().await.map_err(|_| network())? {
+            bytes = bytes.saturating_add(chunk.len() as u64);
+            if bytes > MAX_ASSET_BYTES {
+                return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "cache_large".into()));
+            }
+            hasher.update(&chunk);
+            file.write_all(&chunk).await.map_err(disk)?;
+            if bytes - reported >= 256 * 1024 {
+                reported = bytes;
+                job.bytes = reported;
+                self.permitted(job).await?;
+            }
+        }
+        file.sync_all().await.map_err(disk)?;
+        fs::rename(&temporary, &path).await.map_err(disk)?;
+        let manifest = format!(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3600\n#EXTINF:3600,\n1.{ext}\n#EXT-X-ENDLIST\n"
+        );
+        let manifest_path = self.cache.manifest(&self.id);
+        let temporary = manifest_path.with_extension("tmp");
+        fs::write(&temporary, manifest.as_bytes())
+            .await
+            .map_err(disk)?;
+        fs::rename(&temporary, &manifest_path).await.map_err(disk)?;
+        job.assets = vec![Asset {
+            name: format!("1.{ext}"),
+            bytes,
+            sha256: format!("{:x}", hasher.finalize()),
+        }];
+        job.size = Some(bytes);
+        job.bytes = bytes;
+        job.extension = ext.to_owned();
+        job.ready = true;
+        job.error = None;
+        self.checkpoint(job).await?;
+        self.evict().await?;
+        Ok(())
+    }
+
+    async fn fetch_asset(
+        &self,
+        url: &url::Url,
+        name: &str,
+        job: &mut Job,
+    ) -> Result<(u64, String)> {
+        let path = self.cache.media(&self.id).join(name);
+        let temporary = path.with_extension("part");
+        let (_, mut response) = self.fetch(url).await?;
+        let mut file = File::create(&temporary).await.map_err(disk)?;
+        let mut hasher = Sha256::new();
+        let mut bytes = 0u64;
+        let mut reported = 0u64;
+        let mut last_checkpoint = tokio::time::Instant::now();
+        while let Some(chunk) = response.chunk().await.map_err(|_| network())? {
+            bytes = bytes.saturating_add(chunk.len() as u64);
+            if bytes > MAX_ASSET_BYTES {
+                return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "cache_large".into()));
+            }
+            hasher.update(&chunk);
+            file.write_all(&chunk).await.map_err(disk)?;
+            if bytes - reported >= 2 * 1024 * 1024 {
+                reported = bytes;
+                job.bytes = job.bytes.saturating_add(bytes);
+                self.permitted(job).await?;
+                if last_checkpoint.elapsed() >= Duration::from_secs(3) {
+                    last_checkpoint = tokio::time::Instant::now();
+                    self.checkpoint(job).await?;
+                }
+            }
+        }
+        job.bytes = job.bytes.saturating_add(bytes - reported);
+        file.sync_all().await.map_err(disk)?;
+        fs::rename(&temporary, &path).await.map_err(disk)?;
+        Ok((bytes, format!("{:x}", hasher.finalize())))
+    }
+
+    async fn evict(&self) -> Result<()> {
+        let (limit, retention) = limits(&self.state.config().await?);
+        let now = now();
+        let rows = storage::entities::entry::Entity::find()
+            .filter(storage::entities::entry::Column::Kind.eq(KIND))
+            .all(&self.state.db)
+            .await?;
+        let mut ready: Vec<(String, String, Job)> = Vec::new();
+        let mut total = 0u64;
+        for row in rows {
+            let Ok(job) = serde_json::from_value::<Job>(row.value) else {
+                continue;
+            };
+            if !job.ready {
+                continue;
+            }
+            total = total.saturating_add(job.bytes);
+            ready.push((row.key, row.username, job));
+        }
+        ready.sort_by_key(|(_, _, job)| job.accessed);
+        let mut removed = 0;
+        let expired = |job: &Job| {
+            retention > 0
+                && job.accessed > 0
+                && now.saturating_sub(job.accessed) > retention * 86_400
+        };
+        // Expired entries go first. After that, the least recently used entries
+        // leave until the cache fits its configured size.
+        let mut candidates = ready
+            .iter()
+            .filter(|(_, _, job)| !job.pinned && expired(job))
+            .map(|(id, owner, job)| (id.clone(), owner.clone(), job.clone()))
+            .collect::<Vec<_>>();
+        candidates.extend(
+            ready
+                .iter()
+                .filter(|(_, _, job)| !job.pinned && !expired(job))
+                .map(|(id, owner, job)| (id.clone(), owner.clone(), job.clone())),
+        );
+        for (id, owner, job) in candidates {
+            if total <= limit && !expired(&job) {
+                break;
+            }
+            if self.cache.active.lock().await.contains_key(&id) {
+                continue;
+            }
+            if remove_dir(&self.cache.path(&id)).await.is_err() {
+                continue;
+            }
+            storage::remove(&self.state.db, &owner, KIND, Some(&id)).await?;
+            total = total.saturating_sub(job.bytes);
+            removed += 1;
+        }
+        if removed > 0 {
+            self.cache.refresh_usage(&self.state.db).await.ok();
+        }
+        Ok(())
+    }
+}
+
+async fn pause(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(scope): Query<Scope>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<StatusCode> {
+    let cache = authorize(&state, &user, &scope, &headers).await?;
+    get_job(&state.db, &user.username, &id).await?;
+    if let Some((username, token)) = cache.active.lock().await.get(&id)
+        && username == &user.username
+    {
+        token.cancel();
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn patch(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Patch>,
+) -> Reply {
+    let cache = authorize(
+        &state,
+        &user,
+        &Scope {
+            expected_user: input.expected_user,
+        },
+        &headers,
+    )
+    .await?;
+    let _gate = cache.changes.lock().await;
+    let tx = state.db.begin().await?;
+    storage::lock_viewer(&tx, &user.username).await?;
+    account::lock_live_session(&tx, &user.username, &headers).await?;
+    let mut job = get_job(&tx, &user.username, &id).await?;
+    job.pinned = input.pinned;
+    storage::put(
+        &tx,
+        &user.username,
+        KIND,
+        &id,
+        serde_json::to_value(&job).map_err(Error::internal)?,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(view(&cache, &id, &job).await))
+}
+
+async fn remove(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(scope): Query<Scope>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<StatusCode> {
+    let cache = authorize(&state, &user, &scope, &headers).await?;
+    let _gate = cache.changes.lock().await;
+    let tx = state.db.begin().await?;
+    storage::lock_viewer(&tx, &user.username).await?;
+    account::lock_live_session(&tx, &user.username, &headers).await?;
+    get_job(&tx, &user.username, &id).await?;
+    if !plugins::preferences::enabled(&tx, &user.username, PLUGIN).await? {
+        return Err(Error::forbidden());
+    }
+    if cache.active.lock().await.contains_key(&id) {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Video cache still running".into(),
+        ));
+    }
+    remove_dir(&cache.path(&id)).await?;
+    storage::remove(&tx, &user.username, KIND, Some(&id)).await?;
+    tx.commit().await?;
+    cache.refresh_usage(&state.db).await.ok();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn clear(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(scope): Query<Scope>,
+    headers: HeaderMap,
+) -> Reply {
+    let cache = authorize(&state, &user, &scope, &headers).await?;
+    let _gate = cache.changes.lock().await;
+    let active = cache.active.lock().await.clone();
+    let mut removed = 0;
+    for (id, row) in storage::items(&state.db, &user.username, KIND).await? {
+        if !valid_id(&id) || active.contains_key(&id) {
+            continue;
+        }
+        let job = decode(row)?;
+        if job.pinned {
+            continue;
+        }
+        remove_dir(&cache.path(&id)).await?;
+        storage::remove(&state.db, &user.username, KIND, Some(&id)).await?;
+        removed += 1;
+    }
+    cache.refresh_usage(&state.db).await.ok();
+    Ok(Json(json!({"removed":removed})))
+}
+
+async fn collect(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(query): Query<SelectionQuery>,
+    headers: HeaderMap,
+) -> Reply {
+    let scope = Scope {
+        expected_user: query.expected_user,
+    };
+    authorize(&state, &user, &scope, &headers).await?;
+    let selection = Selection {
+        source: query.source,
+        video_id: query.video_id,
+        episode: query.episode,
+    };
+    for (id, row) in storage::items(&state.db, &user.username, KIND).await? {
+        let job = decode(row)?;
+        if job.selection == selection && valid_id(&id) {
+            return Ok(Json(json!({"id":id})));
+        }
+    }
+    Err(missing())
+}
+
+async fn asset(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(scope): Query<Scope>,
+    Path((id, name)): Path<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let cache = authorize(&state, &user, &scope, &headers).await?;
+    if !name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit()) && ext.len() <= 5
+    }) {
+        return Err(missing());
+    }
+    let gate = cache.changes.lock().await;
+    let job = get_job(&state.db, &user.username, &id).await?;
+    if !job.ready || !accessible(&state, &user.username, &job).await? {
+        return Err(missing());
+    }
+    let Some(asset) = job.assets.iter().find(|asset| asset.name == name) else {
+        return Err(missing());
+    };
+    let path = cache.media(&id).join(&asset.name);
+    let mut file = File::open(&path).await.map_err(disk)?;
+    let size = file.metadata().await.map_err(disk)?.len();
+    if size != asset.bytes || size == 0 {
+        return Err(missing());
+    }
+    authorize(&state, &user, &scope, &headers).await?;
+    drop(gate);
+    let mut usage = cache.usage.lock().await;
+    usage.hits += 1;
+    drop(usage);
+    let mime = match path.extension().and_then(|ext| ext.to_str()) {
+        Some("ts") => "video/mp2t",
+        Some("m4s") => "video/iso.segment",
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("vtt") => "text/vtt",
+        Some("key") => "application/octet-stream",
+        _ => "application/octet-stream",
+    };
+    let interval = if headers.contains_key(header::IF_RANGE) {
+        None
+    } else {
+        headers.get(header::RANGE)
+    };
+    let mut reply = Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_ENCODING, "identity")
+        .header(header::CACHE_CONTROL, "private, max-age=3600");
+    let (start, length) = if let Some(range) = interval {
+        let Some((start, end)) = range
+            .to_str()
+            .ok()
+            .and_then(|range| crate::magnet::media_interval(range, size))
+        else {
+            return reply
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                .body(Body::empty())
+                .map_err(Error::internal);
+        };
+        reply = reply
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+        (start, end - start + 1)
+    } else {
+        (0, size)
+    };
+    file.seek(io::SeekFrom::Start(start)).await.map_err(disk)?;
+    reply
+        .header(header::CONTENT_LENGTH, length)
+        .body(if method == Method::HEAD {
+            Body::empty()
+        } else {
+            Body::from_stream(ReaderStream::new(file.take(length)))
+        })
+        .map_err(Error::internal)
+}
+
+async fn manifest(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(scope): Query<Scope>,
+    Path(id): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let cache = authorize(&state, &user, &scope, &headers).await?;
+    let gate = cache.changes.lock().await;
+    let job = get_job(&state.db, &user.username, &id).await?;
+    if !job.ready || !accessible(&state, &user.username, &job).await? {
+        return Err(missing());
+    }
+    let bytes = fs::read(cache.manifest(&id)).await.map_err(|_| missing())?;
+    authorize(&state, &user, &scope, &headers).await?;
+    drop(gate);
+    let mut usage = cache.usage.lock().await;
+    usage.hits += 1;
+    drop(usage);
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+        .header(header::CONTENT_LENGTH, bytes.len())
+        .header(header::CONTENT_ENCODING, "identity")
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .body(if method == Method::HEAD {
+            Body::empty()
+        } else {
+            Body::from(Bytes::from(bytes))
+        })
+        .map_err(Error::internal)
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/video-cache", get(list).post(start).delete(clear))
+        .route("/api/video-cache/clear", post(clear))
+        .route("/api/video-cache/collect", get(collect))
+        .route(
+            "/api/video-cache/{id}",
+            get(manifest).delete(remove).patch(patch),
+        )
+        .route("/api/video-cache/{id}/pause", post(pause))
+        .route("/api/video-cache/{id}/asset/{name}", get(asset))
+}
+
+#[cfg(test)]
+mod tests;

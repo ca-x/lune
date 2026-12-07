@@ -269,7 +269,7 @@ async fn manage(
     }
     tx.commit().await?;
     if action == "deleteUser"
-        && let Ok(archive) = s.plugins.service::<crate::player_tools::Archive>()
+        && let Ok(archive) = s.plugins.service::<crate::player_tools::Cache>()
         && archive.prune(&s.db).await.is_err()
     {
         tracing::warn!("offline video cleanup will be retried at the next download");

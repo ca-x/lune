@@ -1,7 +1,7 @@
 //! Optional playback integrations. The catalog's existing grants carry media downloads.
-mod archive;
+mod cache;
 mod danmu;
-pub(crate) use archive::{Archive, KIND as ARCHIVE_KIND, PLUGIN as ARCHIVE_PLUGIN};
+pub(crate) use cache::{Cache, KIND as ARCHIVE_KIND, PLUGIN as ARCHIVE_PLUGIN};
 
 use axum::{Json, Router, extract::State, routing::get};
 use serde_json::{Value, json};
@@ -13,7 +13,7 @@ type Reply = Result<Json<Value>, Error>;
 /// Mount inside the authenticated API router.
 pub(crate) fn routes() -> Router<crate::AppState> {
     Router::new()
-        .merge(archive::routes())
+        .merge(cache::routes())
         .route("/api/player-tools/capabilities", get(capabilities))
         .route("/api/danmu-external/search", get(danmu::search))
         .route("/api/danmu-external/episodes", get(danmu::episodes))

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::account::parental::{MediaType, SearchRules};
 use axum::{
-    body::Body,
+    body::{Body, HttpBody},
     extract::{Path, State},
     http::{HeaderMap, HeaderValue, header},
     response::Response,
@@ -148,6 +148,79 @@ pub(super) fn public_http(target: &Url) -> bool {
         && target.username().is_empty()
         && target.password().is_none()
         && public_host(target)
+}
+
+/// Serve a ready episode cache in place of the upstream manifest. The grant keeps
+/// authorizing the original upstream address, so the cache only applies while the
+/// current source configuration still produces the same fingerprint.
+async fn cached_vod(
+    state: &AppState,
+    grant: &Grant,
+    headers: &HeaderMap,
+    method: &axum::http::Method,
+) -> Result<Option<Response>> {
+    if !matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD) {
+        return Ok(None);
+    }
+    if grant.personal || grant.child.is_some() || grant.mirror.is_some() {
+        return Ok(None);
+    }
+    let session = match crate::account::session_digest(headers) {
+        Ok(session) => session,
+        Err(_) => return Ok(None),
+    };
+    let Ok(current) = crate::account::session_user(state, &session).await else {
+        return Ok(None);
+    };
+    if current.username != grant.u || current.role == "child" {
+        return Ok(None);
+    }
+    let Ok(cache) = state.plugins.service::<crate::player_tools::Cache>() else {
+        return Ok(None);
+    };
+    let Ok(Some((id, manifest, assets))) = cache
+        .ready_manifest(&state.db, &current.username, &grant.s, &grant.a)
+        .await
+    else {
+        return Ok(None);
+    };
+    let base = format!("/api/video-cache/{id}/asset/");
+    let user = urlencoding(&current.username);
+    let mut rendered = manifest;
+    for asset in assets {
+        let target = format!("{base}{asset}?expectedUser={user}");
+        rendered = rendered.replace(&asset, &target);
+    }
+    let body = if *method == axum::http::Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(rendered)
+    };
+    Ok(Some(
+        Response::builder()
+            .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+            .header(
+                header::CONTENT_LENGTH,
+                body.size_hint().exact().unwrap_or(0),
+            )
+            .header(header::CONTENT_ENCODING, "identity")
+            .header(header::CACHE_CONTROL, "private, no-store")
+            .header("x-lune-cache", id)
+            .body(body)
+            .map_err(|_| UPSTREAM)?,
+    ))
+}
+
+fn urlencoding(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 // Only an operator-configured origin may delegate destination DNS to an egress proxy.
 // Each redirect is classified again before any connection or request headers are sent.
@@ -610,6 +683,11 @@ pub(super) async fn serve(
     }
     if matches!(grant.f, Feed::Poster) {
         return poster(relay, url(&grant.a)?).await;
+    }
+    if matches!(grant.f, Feed::Vod)
+        && let Some(cached) = cached_vod(&state, &grant, &headers, &method).await?
+    {
+        return Ok(cached);
     }
     let configured = url(&source.address)?;
     let allowed_origin = source.personal_revision.is_none().then_some(&configured);

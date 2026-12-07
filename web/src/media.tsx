@@ -5,7 +5,7 @@ import { safeMedia } from "./api";
 import { useText } from "./preferences";
 import { Problem } from "./ui";
 import { bindHlsAudio } from "./player-tools/audio";
-import ArtMedia, { type AdjacentEpisode, type RenderPlayerTools } from "./player-tools/ArtMedia";
+import ArtMedia, { type AdjacentEpisode, type LocalPlaybackInfo, type RenderPlayerTools } from "./player-tools/ArtMedia";
 import { ChildPlaybackStatus, useChildPlayback } from "./player-tools/childPlayback";
 import { readLocalVideo, type LocalVideo } from "./player-tools/localVideo";
 import { canResumeAt, type PlaybackPosition } from "./sourceEpisodes";
@@ -575,7 +575,12 @@ export default function Media({
     <div className="media-block" data-local-video={usingLocal || undefined} data-child-playback={!!childUsername || undefined}>
       <ArtMedia onVideo={setElement} togglePlayback={togglePlayback} title={title} cover={cover}
         preload={preload} childStatus={childStatus} live={live} renderTools={renderTools}
-        adjacent={adjacent} />
+        adjacent={adjacent}
+        localPlayback={{
+          cached: !!localFile,
+          usingLocal,
+          useNetwork: () => useRelay(localFile?.url || url),
+        }} />
       {failed && (
         <Problem retry={() => retry((n) => n + 1)}>
           {t(

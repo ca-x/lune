@@ -413,6 +413,17 @@ pub(super) fn video(site: &Source, item: &Value, detail: bool) -> Option<Value> 
     result["episodes"] = json!(urls);
     result["episodes_titles"] = json!(titles);
     result["desc"] = json!(clean(&content));
+    for (field, key) in [
+        ("vod_actor", "actors"),
+        ("vod_director", "directors"),
+        ("vod_area", "area"),
+        ("vod_lang", "language"),
+    ] {
+        let value = text(item, &[field]);
+        if !value.is_empty() {
+            result[key] = json!(value);
+        }
+    }
     if let Some(class) = item.get("class").or_else(|| item.get("vod_class")) {
         result["class"] = class.clone();
     }

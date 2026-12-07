@@ -29,6 +29,10 @@ export type Film = {
   type_name?: string;
   remarks?: string;
   desc?: string;
+  actors?: string;
+  directors?: string;
+  area?: string;
+  language?: string;
   spotlight?: boolean;
   episodes?: string[];
   episodes_titles?: string[];

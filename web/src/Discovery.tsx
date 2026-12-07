@@ -586,18 +586,10 @@ function Browser({
   function selectDouban(key: 'view' | 'genre' | 'chart' | 'region' | 'year' | 'tagGenre', value: string) {
     const next = new URLSearchParams(params);
     const param = key === 'tagGenre' ? 'tagGenre' : key;
-    if (applied.mode === 'list' && key !== 'view') {
-      // Tag-list filters combine: keep each dimension in the URL.
-      next.delete('chart');
-      if (value === '全部' || value === 'all') next.delete(param);
-      else next.set(param, value);
-    } else {
-      next.set(param, value);
-    }
-    if (key === 'genre' || key === 'view') {
-      next.delete('region');
-      next.delete('chart');
-    }
+    // Both views keep each dimension in the URL so filters combine.
+    if (value === '全部' || value === 'all') next.delete(param);
+    else next.set(param, value);
+    if (key === 'genre' || key === 'view') next.delete('chart');
     openList({ ...applied, ...doubanFilters(next, defaultChannel) }, []);
   }
   function openDetail({ id: subjectId, title }: Item) {
@@ -828,7 +820,12 @@ function Browser({
   const documentary = applied.group === 'documentary';
   const showSeriesTypes = applied.kind === 'tv' && !documentary && applied.mode === 'categories';
   const showCharts = charts.length > 1 && applied.mode !== 'list';
-  const showRegions = applied.mode === 'categories' && regions.length > 1;
+  const showRegions = regions.length > 1;
+  const regionSelection =
+    applied.mode === 'list' ? applied.filter.region || '全部' : applied.category;
+  const regionChoices = applied.mode === 'list' ? movieTagRegions : regions;
+  const yearSelection = applied.filter.year || '全部';
+  const genreSelection = applied.filter.genre || '全部';
   const mediaName = documentary ? documentaryType
     : applied.kind === 'tv' ? seriesTypes.find(([key]) => key === applied.group) ?? seriesTypes[0]
     : media[0];
@@ -847,20 +844,14 @@ function Browser({
               <div className="discovery-media-filters">
                 {showSeriesTypes && <FilterStrip label={t('类型', 'Type')} selected={applied.group} options={seriesTypes}
                   choose={(value) => selectDouban('genre', value)} t={t} />}
+                <FilterStrip label={t('地区', 'Region')} selected={regionSelection} options={regionChoices}
+                  choose={(value) => selectDouban('region', value)} t={t} />
+                <FilterStrip label={t('年代', 'Decade')} selected={yearSelection} options={movieTagYears}
+                  choose={(value) => selectDouban('year', value)} t={t} />
+                <FilterStrip label={t('类型', 'Genre')} selected={genreSelection} options={movieTagGenres}
+                  choose={(value) => selectDouban('tagGenre', value)} t={t} />
                 {showCharts && <FilterStrip label={t('分类', 'Chart')} selected={applied.tag} options={charts}
                   choose={(value) => selectDouban('chart', value)} t={t} />}
-                {showRegions && <FilterStrip label={t('地区', 'Region')} selected={applied.category} options={regions}
-                  choose={(value) => selectDouban('region', value)} t={t} />}
-                {applied.mode === 'list' && (
-                  <>
-                    <FilterStrip label={t('地区', 'Region')} selected={applied.filter.region || '全部'} options={movieTagRegions}
-                      choose={(value) => selectDouban('region', value)} t={t} />
-                    <FilterStrip label={t('年代', 'Decade')} selected={applied.filter.year || '全部'} options={movieTagYears}
-                      choose={(value) => selectDouban('year', value)} t={t} />
-                    <FilterStrip label={t('类型', 'Genre')} selected={applied.filter.genre || '全部'} options={movieTagGenres}
-                      choose={(value) => selectDouban('tagGenre', value)} t={t} />
-                  </>
-                )}
               </div>
             )}
           </>

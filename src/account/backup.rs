@@ -265,7 +265,7 @@ async fn finish_import(
         let _cache_guard = s.catalog.fence_restore(&s.db).await?;
         restore_checked(&s.db, &s.owner, data, Some((headers, target, &s.licenses))).await?;
     }
-    if let Ok(archive) = s.plugins.service::<crate::player_tools::Archive>()
+    if let Ok(archive) = s.plugins.service::<crate::player_tools::Cache>()
         && archive.prune(&s.db).await.is_err()
     {
         tracing::warn!("offline video cleanup will be retried at the next download");

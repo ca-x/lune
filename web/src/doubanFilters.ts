@@ -116,6 +116,32 @@ export function doubanCharts(kind: string, group: string, mode: string) {
   return limitedRegions[group] ? tvCharts.slice(1) : tvCharts;
 }
 
+/// Chart lists become one tag inside the same combined filter request.
+export function chartLabels(chart: string) {
+  const labels: Record<string, string> = {
+    '热门': '热门',
+    '最新': '最新',
+    '豆瓣高分': '豆瓣高分',
+    '冷门佳片': '冷门佳片',
+    '最近热门': '最近热门',
+  };
+  return chart === '全部' ? [] : [labels[chart] ?? chart];
+}
+
+/// Region names differ between chart categories and the tag endpoint.
+export function filterRegion(value: string) {
+  if (!value || value === '全部' || value === 'tv') return undefined;
+  const mapped: Record<string, string> = {
+    tv_domestic: '华语',
+    tv_american: '欧美',
+    tv_japanese: '日本',
+    tv_korean: '韩国',
+    show_domestic: '华语',
+    show_foreign: '国外',
+  };
+  return mapped[value] ?? value;
+}
+
 type DoubanFilters = { kind: string; group: string; mode: string; tag: string; tagKind: string; category: string; filter: DoubanTagFilters };
 export type DoubanTagFilters = { region?: string; year?: string; genre?: string; format?: string };
 function selection(options: Option[], value: string | null, fallback: string) {
@@ -168,17 +194,14 @@ export function doubanListingPath(f: DoubanFilters, page?: string) {
       category: f.filter.genre ?? tag, format: f.filter.format, page,
     });
   }
-  if (f.tag === '全部') {
-    const selected = doubanRegions(f.kind, f.group)[0][0] !== f.category;
-    return query('/api/douban/recommends', {
-      kind: f.kind,
-      format: f.kind === 'tv' ? f.group === 'variety' ? '综艺' : '电视剧' : undefined,
-      region: selected ? recommendRegions[f.category] ?? f.category : undefined,
-      page,
-    });
-  }
-  return query('/api/douban/categories', {
-    kind: f.kind, category: f.kind === 'movie' ? f.tag : f.group === 'variety' ? 'show' : 'tv',
-    type: f.category, page,
+  const labels = chartLabels(f.tag);
+  return query('/api/douban/recommends', {
+    kind: f.kind,
+    format: f.kind === 'tv' ? (f.group === 'variety' ? '综艺' : '电视剧') : undefined,
+    region: filterRegion(f.category),
+    year: f.filter.year,
+    category: f.filter.genre,
+    label: labels.length ? labels.join(' ') : undefined,
+    page,
   });
 }

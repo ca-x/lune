@@ -26,6 +26,7 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
   const site = config.SiteConfig as Config | undefined;
   const netdisk = config.NetDiskConfig as Config | undefined;
   const danmu = config.DanmuApiConfig as Config | undefined;
+  const cache = config.VideoCacheConfig as Config | undefined;
   const name = typeof site?.SiteName === "string" ? site.SiteName : "";
   const concurrencyProfiles = [
     { id: "low", label: t("省资源", "Low resource") },
@@ -40,6 +41,9 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
   }
   function changeNetDisk(patch: Config) {
     edit({ ...config, NetDiskConfig: { ...netdisk, ...patch } });
+  }
+  function changeCache(patch: Config) {
+    edit({ ...config, VideoCacheConfig: { ...cache, ...patch } });
   }
 
   return (
@@ -157,6 +161,38 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
                 "Balanced by default. Actual concurrency follows playback demand and the memory budget for large segments.",
               )}</small>
             </div>
+            <label>
+              {t("服务器缓存上限（GiB）", "Server cache limit (GiB)")}
+              <input
+                type="number"
+                min={1}
+                max={4096}
+                step={1}
+                value={Math.max(1, Math.round((Number(cache?.maxBytes) || 4 * 1024 ** 3) / 1024 ** 3))}
+                onChange={(event) => {
+                  const gib = Math.min(4096, Math.max(1, Math.round(event.target.valueAsNumber || 4)));
+                  changeCache({ maxBytes: Math.round(gib * 1024 ** 3) });
+                }}
+              />
+            </label>
+            <small>{t(
+              "超过上限时按最近使用淘汰未固定的缓存。",
+              "When the limit is exceeded, unpinned entries are evicted by least recent use.",
+            )}</small>
+            <label>
+              {t("缓存保留天数", "Cache retention (days)")}
+              <input
+                type="number"
+                min={1}
+                max={3650}
+                step={1}
+                value={Number(cache?.retentionDays) || 30}
+                onChange={(event) => {
+                  const days = Math.min(3650, Math.max(1, Math.round(event.target.valueAsNumber || 30)));
+                  changeCache({ retentionDays: days });
+                }}
+              />
+            </label>
           </fieldset>
         </TabPanel>
         <TabPanel id="subscriptions" shouldForceMount>

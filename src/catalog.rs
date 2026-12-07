@@ -622,48 +622,33 @@ impl Catalog {
     }
 }
 
-pub(crate) struct VideoAsset {
+pub(crate) struct EpisodeAddress {
     pub(crate) title: String,
     pub(crate) source_revision: String,
-    pub(crate) media_revision: String,
     pub(crate) adult: bool,
-    pub(crate) extension: &'static str,
-    source: Source,
-    address: Url,
+    pub(crate) source: Source,
+    pub(crate) address: Url,
 }
 
-impl VideoAsset {
-    pub(crate) async fn open(
-        &self,
-        state: &AppState,
-        headers: &axum::http::HeaderMap,
-    ) -> std::result::Result<reqwest::Response, crate::Error> {
-        let configured = url(&self.source.address)?;
-        Ok(state
-            .catalog
-            .relay
-            .response(
-                self.source
-                    .personal_revision
-                    .is_none()
-                    .then_some(&configured),
-                &self.source.ua,
-                self.address.clone(),
-                Some(headers),
-            )
-            .await?
-            .1)
+impl EpisodeAddress {
+    pub(crate) fn media_revision(&self) -> String {
+        crate::catalog::media_revision(&self.address)
     }
 }
 
-pub(crate) async fn video_asset(
+pub(crate) fn media_revision(address: &Url) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(address.as_str().as_bytes()))
+}
+
+/// Resolve one episode's upstream address without requiring a direct-file extension.
+pub(crate) async fn episode_address(
     state: &AppState,
     user: &str,
     source: &str,
     id: &str,
     episode: usize,
-) -> std::result::Result<VideoAsset, crate::Error> {
-    use sha2::{Digest, Sha256};
+) -> std::result::Result<EpisodeAddress, crate::Error> {
     let input = state.config().await?;
     let cfg = Sources::for_user(state, &input, user).await?;
     let site = cfg.site(source)?;
@@ -681,18 +666,7 @@ pub(crate) async fn video_asset(
         .and_then(Value::as_str)
         .ok_or_else(|| crate::Error::bad("Episode is unavailable"))?;
     let address = url(address)?;
-    let ext = address.path().to_ascii_lowercase();
-    let extension = match ext.rsplit_once('.').map(|(_, ext)| ext) {
-        Some("mp4" | "m4v") => "mp4",
-        Some("webm") => "webm",
-        _ => {
-            return Err(crate::Error(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Server downloads require a direct video file".into(),
-            ));
-        }
-    };
-    Ok(VideoAsset {
+    Ok(EpisodeAddress {
         title: video["title"]
             .as_str()
             .unwrap_or(id)
@@ -700,9 +674,7 @@ pub(crate) async fn video_asset(
             .take(160)
             .collect(),
         source_revision: relay::fingerprint(site),
-        media_revision: format!("{:x}", Sha256::digest(address.as_str().as_bytes())),
         adult,
-        extension,
         source: site.clone(),
         address,
     })

@@ -95,7 +95,7 @@ impl Runtime {
             mount(
                 &ctx,
                 crate::player_tools::ARCHIVE_PLUGIN,
-                crate::player_tools::Archive::default(),
+                crate::player_tools::Cache::default(),
             )
             .await?;
             fixed.push(Entry::new(
@@ -152,7 +152,7 @@ impl Runtime {
         if let Some(player) = self.ctx.get::<crate::magnet::MagnetPlayer>() {
             player.shutdown().await;
         }
-        if let Some(archive) = self.ctx.get::<crate::player_tools::Archive>() {
+        if let Some(archive) = self.ctx.get::<crate::player_tools::Cache>() {
             archive.shutdown().await;
         }
         self.ctx.shutdown().await?;
