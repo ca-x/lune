@@ -195,6 +195,19 @@ export function doubanListingPath(f: DoubanFilters, page?: string) {
     });
   }
   const labels = chartLabels(f.tag);
+  const filtered =
+    f.filter.year !== undefined ||
+    f.filter.genre !== undefined ||
+    f.filter.format !== undefined ||
+    filterRegion(f.category) !== undefined;
+  if (!filtered) {
+    return query('/api/douban/categories', {
+      kind: f.kind,
+      category: f.kind === 'movie' ? f.tag : f.group === 'variety' ? 'show' : 'tv',
+      type: f.category,
+      page,
+    });
+  }
   return query('/api/douban/recommends', {
     kind: f.kind,
     format: f.kind === 'tv' ? (f.group === 'variety' ? '综艺' : '电视剧') : undefined,
