@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { HardDriveDownload, Pin, PinOff, Trash2 } from "lucide-react";
 import { client } from "./api";
 import { ListSkeleton } from "./ListSkeleton";
@@ -7,6 +8,7 @@ import { Button, Problem } from "./ui";
 import type { Text } from "./PlayerTools";
 import {
   cachePercent,
+  cachePlayLink,
   cacheProgressLabel,
   cacheKey,
   cacheProblem,
@@ -79,6 +81,7 @@ function CacheRow({
         )}
       </div>
       <div className="download-instance-actions">
+        {job.status === "ready" && <Link className="secondary" to={cachePlayLink(job)} state={{ autoplay: true }}>{t("播放", "Play")}</Link>}
         {job.status === "running" || job.status === "queued" ? (
           <Button className="secondary" disabled={busy} onPress={() => act("pause")}>
             {t("暂停", "Pause")}

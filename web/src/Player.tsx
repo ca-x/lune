@@ -33,6 +33,7 @@ import { useChildContent } from "./childContent";
 import { usePlaybackPoster } from "./catalogPosters";
 import { Button, Empty, Problem, Waiting } from "./ui";
 import { useEnabledSourceKeys, usePluginEnabled, usePlugins } from "./plugins";
+import { cachedMediaUrl, useVideoCache } from "./player-tools/videoCache";
 import { useText } from "./preferences";
 import Media from "./media";
 import PlayerTools from "./PlayerTools";
@@ -199,6 +200,11 @@ function Watch({
   const mirrorUrl =
     !child && canonical && signedRelayUrl(film.verified_mirror_urls?.[episode - 1]);
   const episodeUrl = child ? canonical : episodes[episode - 1];
+  const cacheEnabled = usePluginEnabled("server-video-download") === true && !child;
+  const cache = useVideoCache(user, cacheEnabled);
+  const cached = cacheEnabled && cache.data?.jobs.find((job) => job.status === "ready" &&
+    job.source === film.source && job.videoId === film.id && job.episode === episode);
+  const cachedUrl = cached && cached.status === "ready" ? cachedMediaUrl(cached, user) : undefined;
   const mirrorSupport = useMirrorSupport();
   const strategy = useStreamStrategy(user);
   const systemSaving = mirrorSupport === "low-data";
@@ -409,6 +415,7 @@ function Watch({
                 }
               }}
               url={
+                cachedUrl ||
                 (mirrorUrl && (mirror?.playbackAvailable && mirror.enabled ? mirror.url : canonical)) ||
                 canonical ||
                 episodeUrl ||

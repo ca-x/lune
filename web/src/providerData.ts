@@ -36,12 +36,15 @@ function fixedTarget(provider: Catalogue, path: string) {
       throw new Error("Invalid page");
     const start = String((page - 1) * 20);
     if (pathname === "/api/douban/categories") {
+      const format = p.get("format");
+      const category = kind === "movie" ? p.get("label") : format === "综艺" ? "show" : "tv";
+      const type = kind === "movie" ? "全部" : format === "动漫" ? "tv_animation" : category;
       const url = new URL(
         `https://m.douban.com/rexxar/api/v2/subject/recent_hot/${kind}`,
       );
       url.search = new URLSearchParams({
-        category: p.get("category") || "",
-        type: p.get("type") || "",
+        category: p.get("category") ?? category ?? "",
+        type: p.get("type") ?? type ?? "",
         limit: "20",
         start,
       }).toString();

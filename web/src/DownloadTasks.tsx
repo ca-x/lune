@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CloudDownload, Download, Network, Server } from "lucide-react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { query } from "./api";
 import { downloadApi } from "./DownloadAction";
 import IdentityDialog from "./IdentityDialog";
@@ -10,6 +10,7 @@ import { useLang, useText } from "./preferences";
 import { Button, Problem } from "./ui";
 import {
   cachePercent,
+  cachePlayLink,
   cacheProgressLabel,
   cacheProblem,
   pauseCache,
@@ -20,10 +21,6 @@ import {
 } from "./player-tools/videoCache";
 
 type CacheRow = Extract<CacheJob, { bytes: number }>;
-
-function cacheVideo(user: string, id: string) {
-  return query(`/api/video-cache/${encodeURIComponent(id)}`, { expectedUser: user });
-}
 
 function CacheStatus({ job, t }: { job: CacheRow; t: (zh: string, en: string) => string }) {
   const percent = cachePercent(job);
@@ -63,7 +60,6 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
     { id: "remote", label: t("远程投递", "Remote submissions") },
   ];
   const selected = tabs.find(({ id }) => id === filter)?.id ?? "active";
-  const [playing, play] = useState<string>();
   const [removing, remove] = useState<CacheRow>();
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<unknown>();
@@ -103,7 +99,6 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
   const hasTasks = serverRows.length > 0;
   const tasksPending = serverEnabled === undefined || (serverEnabled && cache.isPending);
   const recent = receipts.data?.tasks ?? [];
-  const player = selected === "done" ? serverRows.find((row) => row.id === playing) : undefined;
   const date = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short" });
   if (changed) return null;
   return <section id="video-downloads" className="download-card video-downloads" aria-label={t("下载任务", "Download tasks")}>
@@ -112,10 +107,8 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
         const next = new URLSearchParams(params);
         if (id === "active") next.delete("status"); else next.set("status", id);
         setParams(next, { replace: true });
-        play(undefined);
       }}>{label}</button>)}
     </div>
-    {player && <video className="download-player" controls playsInline preload="metadata" aria-label={player.title} src={cacheVideo(user, player.id)} />}
     {selected === "remote" ? receipts.isPending ? <ListSkeleton label={t("正在加载远程投递回执…", "Loading remote submission receipts…")} />
       : receipts.isError ? <Problem retry={receipts.refetch}>{t("无法读取远程投递回执。", "Could not load remote submission receipts.")}</Problem>
       : recent.length ? <ul className="download-task-list" role="list">
@@ -137,7 +130,7 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
           <div className="download-task-name"><strong dir="auto">{job.title}</strong><small>{t("服务器", "Server")}{t(` · 第 ${job.episode} 集`, ` · Episode ${job.episode}`)}</small></div>
           <div className="download-task-state"><CacheStatus job={job} t={t} /></div>
           <div className="download-instance-actions">
-            {job.status === "ready" && <Button className="secondary" onPress={() => play(playing === job.id ? undefined : job.id)}>{playing === job.id ? t("关闭播放", "Close player") : t("播放", "Play")}</Button>}
+            {job.status === "ready" && <Link className="secondary" to={cachePlayLink(job)} state={{ autoplay: true }}>{t("播放", "Play")}</Link>}
             {job.status === "paused" && <Button className="secondary" disabled={busy} onPress={() => void act(job, "resume")}>{t("继续", "Resume")}</Button>}
             {(job.status === "running" || job.status === "queued") && <Button className="secondary" disabled={busy} onPress={() => void act(job, "pause")}>{t("暂停", "Pause")}</Button>}
             {job.status !== "running" && job.status !== "queued" && <Button className="secondary" disabled={busy} onPress={() => remove(job)}>{t("删除", "Delete")}</Button>}

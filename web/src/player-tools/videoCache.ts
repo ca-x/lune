@@ -38,6 +38,15 @@ export type CacheList = {
 const base = "/api/video-cache";
 export const cacheKey = (user: string) => ["video-cache", user];
 
+export function cachePlayLink(job: CacheEpisode) {
+  return query("/play", { source: job.source, id: job.videoId, episode: job.episode });
+}
+
+export function cachedMediaUrl(job: Extract<CacheJob, { bytes: number }>, user: string) {
+  const resource = job.extension === "hls" ? "index.m3u8" : `asset/1.${job.extension}`;
+  return query(`${base}/${encodeURIComponent(job.id)}/${resource}`, { expectedUser: user });
+}
+
 /// Whole-episode size is only known once every segment lands, so an in-flight
 /// job reports progress by segment count and falls back to bytes when it can.
 export function cachePercent(job: {
@@ -75,7 +84,7 @@ export function useVideoCache(user: string, enabled: boolean) {
     refetchOnMount: "always",
     refetchOnWindowFocus: "always",
     refetchInterval: ({ state }) =>
-      state.data?.jobs.some((job) => "status" in job && job.status === "running")
+      state.data?.jobs.some((job) => job.status === "running" || job.status === "queued")
         ? 2000
         : false,
   });

@@ -63,7 +63,6 @@ import { defaultHomeLayout, HomeLayoutControls, useHomeLayout, type HomeSection 
 import { CategoryLinks } from "./collections";
 import { useEnabledSourceKeys, usePluginEnabled, usePluginSources, usePlugins } from "./plugins";
 import { useSourceSearch } from "./useSourceSearch";
-import { PeopleResults } from "./PeopleResults";
 import { useText } from "./preferences";
 import IdentityDialog from "./IdentityDialog";
 import MediaSteps from "./MediaSteps";
@@ -893,7 +892,6 @@ export function SearchView({ site }: { site: Site }) {
       </header>
       {term ? (
         <>
-          <PeopleResults term={term} />
           <ResultSet key={term} term={term} fluid={site.FluidSearch !== false} />
         </>
       ) : (

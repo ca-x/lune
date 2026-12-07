@@ -182,12 +182,12 @@ export function AggregateGrid({
         {films.slice(0, visible).map((film) => {
           const count = new Set(film.candidates.map((c) => c.source)).size;
           const href = titleLink(film);
-          const playback = fromCatalog ? catalogPlayback(film) : { to: href, state: undefined };
+          const playback = catalogPlayback(film);
           return (
             <Link
               className="film-card"
               key={href}
-              to={playback.to}
+              to={fromCatalog ? playback.to : href}
               state={{
                 ...playback.state,
                 candidates: film.candidates,

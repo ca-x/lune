@@ -585,12 +585,12 @@ export default function DownloadsPage() {
   const tabList = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!list.isSuccess || !requested || requested === selected) return;
+    if (!list.isSuccess || !requested || requested === selected || (requested === "cache" && checkingServer)) return;
     const next = new URLSearchParams(params);
     next.delete("tab");
     setParams(next, { replace: true });
     if (document.activeElement === document.body) tabList.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
-  }, [list.isSuccess, requested, selected, params, setParams]);
+  }, [list.isSuccess, requested, selected, checkingServer, params, setParams]);
 
   function select(tab: string) {
     const next = new URLSearchParams(params);

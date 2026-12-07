@@ -22,6 +22,7 @@ def run(args, playwright):
         sub.SUBSCRIPTION = SUBSCRIPTION
         app.login().close()
         key, site = sub.pick_source(app, 'ffzy5.tv')
+        app.client.json('/api/plugins', method='PUT', data={'id': 'server-video-download', 'enabled': True})
         film_id, title, episodes = sub.find_episode(app, key, '庆余年')
         check(len(episodes) >= 3, 'title has fewer than 3 episodes')
         browser = playwright.chromium.launch(executable_path=args.chromium)
@@ -51,19 +52,14 @@ def run(args, playwright):
             selected = page.get_by_text('已选 3 集').count() or page.get_by_text('3 selected').count()
             print('INFO  selected', selected, flush=True)
             page.get_by_role('button', name='缓存所选', exact=True).click()
-            page.wait_for_timeout(600)
-            check(page.get_by_role('button', name='缓存所选', exact=True).is_disabled(),
-                  'cache button should be disabled while a batch is active')
-            page.wait_for_timeout(3000)
-            page.get_by_role('link', name='查看下载列表', exact=True).click()
-            page.wait_for_timeout(800)
-            rows = page.locator('.download-task-list > li').count()
-            text = page.locator('.download-task-list').inner_text() if rows else ''
-            print('INFO  download rows', rows, text[:400], flush=True)
-            check(rows >= 3, f'expected at least 3 batch tasks, got {rows}: {text[:300]}')
-            print('INFO  task names', page.locator('.download-task-name strong').all_inner_texts(), flush=True)
-            names = ' '.join(page.locator('.download-task-name strong').all_inner_texts())
-            check(all(f' - {n}.' in names for n in (1, 2, 3)), f'episode numbers missing: {names}')
+            page.get_by_text('已提交，关闭页面后仍会继续。', exact=True).wait_for(timeout=90_000)
+            page.get_by_role('link', name='管理缓存', exact=True).click()
+            rows = page.locator('#video-cache .download-task-list > li')
+            for episode in (1, 2, 3):
+                row = rows.filter(has_text=title).filter(has_text=f'第 {episode} 集')
+                row.wait_for()
+                check(any(status in row.inner_text() for status in ('正在缓存', '排队中', '已缓存')),
+                      f'episode {episode} was not queued or cached: {row.inner_text()}')
             print('PASS  Batch cache queue with real episodes', flush=True)
         finally:
             browser.close()

@@ -1366,12 +1366,16 @@ async fn manifest(
     if !job.ready || !accessible(&state, &user.username, &job).await? {
         return Err(missing());
     }
-    let bytes = fs::read(cache.manifest(&id)).await.map_err(|_| missing())?;
+    let manifest = fs::read_to_string(cache.manifest(&id))
+        .await
+        .map_err(|_| missing())?;
     authorize(&state, &user, &scope, &headers).await?;
     drop(gate);
     let mut usage = cache.usage.lock().await;
     usage.hits += 1;
     drop(usage);
+    let rendered = rewrite_manifest(&manifest, &job.assets, &id, &user.username);
+    let bytes = rendered.as_bytes();
     Response::builder()
         .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
         .header(header::CONTENT_LENGTH, bytes.len())
@@ -1380,9 +1384,73 @@ async fn manifest(
         .body(if method == Method::HEAD {
             Body::empty()
         } else {
-            Body::from(Bytes::from(bytes))
+            Body::from(Bytes::from(rendered.into_bytes()))
         })
         .map_err(Error::internal)
+}
+
+/// The cached manifest stores bare asset names. Rewrite each URI to the
+/// `/api/video-cache/{id}/asset/{name}` route so the browser resolves segments
+/// against this job instead of `/api/video-cache/{name}`.
+fn rewrite_manifest(manifest: &str, assets: &[Asset], id: &str, username: &str) -> String {
+    let base = format!("/api/video-cache/{id}/asset/");
+    let user = urlencoding(username);
+    let targets: HashMap<&str, String> = assets
+        .iter()
+        .map(|asset| {
+            (
+                asset.name.as_str(),
+                format!("{base}{}?expectedUser={user}", asset.name),
+            )
+        })
+        .collect();
+
+    let mut rendered = String::with_capacity(manifest.len());
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed == "#EXTM3U" {
+            rendered.push_str(line);
+        } else if !trimmed.starts_with('#') {
+            match targets.get(trimmed) {
+                Some(target) => rendered.push_str(target),
+                None => rendered.push_str(line),
+            }
+        } else if (trimmed.starts_with("#EXT-X-KEY:") || trimmed.starts_with("#EXT-X-MAP:"))
+            && let Some(start) = trimmed.find("URI=\"")
+        {
+            let value = &trimmed[start + 5..];
+            match value.find('"') {
+                Some(end) => {
+                    let name = &value[..end];
+                    match targets.get(name) {
+                        Some(target) => {
+                            rendered.push_str(&trimmed[..start + 5]);
+                            rendered.push_str(target);
+                            rendered.push_str(&value[end..]);
+                        }
+                        None => rendered.push_str(line),
+                    }
+                }
+                None => rendered.push_str(line),
+            }
+        } else {
+            rendered.push_str(line);
+        }
+        rendered.push('\n');
+    }
+    rendered
+}
+
+fn urlencoding(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 pub(super) fn routes() -> Router<AppState> {
@@ -1395,6 +1463,7 @@ pub(super) fn routes() -> Router<AppState> {
             get(manifest).delete(remove).patch(patch),
         )
         .route("/api/video-cache/{id}/pause", post(pause))
+        .route("/api/video-cache/{id}/index.m3u8", get(manifest))
         .route("/api/video-cache/{id}/asset/{name}", get(asset))
 }
 

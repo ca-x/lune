@@ -7,14 +7,14 @@ import { dataRoute, useProviderRoutes } from "./providerRoutes";
 import { Poster } from "./ui";
 
 export const doubanShelves = {
-  movies: { zh: "热门电影", en: "Popular films", kind: "movie", category: "热门", type: "全部" },
-  series: { zh: "热门剧集", en: "Popular series", kind: "tv", category: "tv", type: "tv" },
-  animation: { zh: "热门动漫", en: "Popular animation", kind: "tv", category: "tv", type: "tv_animation" },
-  variety: { zh: "热门综艺", en: "Popular variety shows", kind: "tv", category: "show", type: "show" },
+  movies: { zh: "热门电影", en: "Popular films", kind: "movie", label: "热门" },
+  series: { zh: "热门剧集", en: "Popular series", kind: "tv", label: "最近热门", format: "电视剧" },
+  animation: { zh: "热门动漫", en: "Popular animation", kind: "tv", label: "最近热门", format: "动漫" },
+  variety: { zh: "热门综艺", en: "Popular variety shows", kind: "tv", label: "最近热门", format: "综艺" },
 } as const;
 
 export type DoubanShelf = keyof typeof doubanShelves;
-type CatalogueFilter = { kind: "movie" | "tv"; category: string; type: string };
+type CatalogueFilter = { kind: "movie" | "tv"; label: string; format?: string };
 
 export function shelfSearchPath(id: DoubanShelf) {
   return query("/discover", {
@@ -24,10 +24,10 @@ export function shelfSearchPath(id: DoubanShelf) {
   });
 }
 
-export function useDoubanShelf({ kind, category, type }: CatalogueFilter, enabled = true) {
+export function useDoubanShelf({ kind, label, format }: CatalogueFilter, enabled = true) {
   const routes = useProviderRoutes();
   const { choice, key } = dataRoute(routes, "douban");
-  const url = query("/api/douban/categories", { kind, category, type });
+  const url = query("/api/douban/categories", { kind, label, format });
   return useQuery({
     queryKey: [...key, url],
     queryFn: ({ signal }) => providerListing("douban", url, choice, routes.site.doubanData, signal),
