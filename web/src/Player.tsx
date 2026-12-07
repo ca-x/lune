@@ -361,6 +361,8 @@ function Watch({
                   id={film.id}
                   title={film.title}
                   episode={episode}
+                  episodes={film.playback_urls?.length ? film.playback_urls : episodes}
+                  episodeTitles={film.episodes_titles}
                   url={film.playback_urls?.[episode - 1] || episodes[episode - 1]}
                   speed={speed}
                   strategy={strategy}

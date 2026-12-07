@@ -21,6 +21,8 @@ export type PlayerToolsProps = {
   title: string;
   episode: number;
   url: string;
+  episodes?: string[];
+  episodeTitles?: string[];
   mirror?: {
     url: string;
     playbackAvailable: boolean;
@@ -155,7 +157,7 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
             )} />
           <SkipPanel {...props} t={t} open={open === "skip"} />
           {danmuEnabled && <DanmuPanel key={account} {...props} account={account} t={t} art={controls.art} open={open === "danmu"} />}
-          {capabilities.data?.download && <OfflinePanel key={JSON.stringify([props.url, props.mirror?.url])}
+          {capabilities.data?.download && <OfflinePanel key={JSON.stringify([props.url, props.mirror?.url, props.episodes?.length])}
             {...props} account={account} t={t} open={open === "offline"} serverDownload={serverDownload} />}
         </section>, controls.panel,
       )}

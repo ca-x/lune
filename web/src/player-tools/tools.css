@@ -460,3 +460,27 @@
 .player-tools .pt-body {
   padding: clamp(0.9rem, 2vw, 1.5rem);
 }
+
+.pt-episode-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(3rem, 1fr));
+  gap: 0.35rem;
+  inline-size: 100%;
+}
+.pt-episode {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-block-size: 2.75rem;
+  padding: 0.2rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  background: var(--panel);
+  font-variant-numeric: tabular-nums;
+}
+.pt-episode[data-state="selected"] { border-color: var(--accent); color: var(--accent); }
+.pt-episode[data-state="preparing"] { border-color: var(--accent); color: var(--accent); }
+.pt-episode[data-state="active"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+.pt-episode[data-state="done"] { border-color: #62a876; color: #9bd6ad; }
+.pt-episode[data-state="failed"] { border-color: #d08b8b; color: #e6a3a3; }
+.pt-episode small { font-size: 0.66rem; line-height: 1; }

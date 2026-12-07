@@ -1,3 +1,13 @@
+# 月白 0.3.28 · LUNE 0.3.28
+
+- 视频下载面板改造成批量离线缓存。点击集数选择缓存范围，一次提交多集，任务按顺序排队。剧集网格显示排队、检查、下载和失败状态，支持本页全选、清空和取消排队。
+- 批量任务与下载任务页共用同一列表；进行中禁用重复提交，单集失败不阻断后续剧集。
+- 播放器设置保留原有下载格式、镜像和服务器下载入口。
+
+- The video download panel is now a batch cache workspace. Pick episode numbers, submit them together and let tasks run one at a time. The episode grid shows queued, checking, downloading and failed states, with select-page, clear and cancel-queued actions.
+- Batch jobs appear in the same download task list. Repeated submissions are blocked while a batch runs, and a failed episode does not stop the remaining queue.
+- Existing download format, verified mirrors and server download options remain in the panel.
+
 # 月白 0.3.27 · LUNE 0.3.27
 
 - 播放器控制栏去掉多余的「更多」入口。固定播放控件改为常驻图钉按钮，直接显示当前状态；弹幕入口只在站点启用弹幕时显示。

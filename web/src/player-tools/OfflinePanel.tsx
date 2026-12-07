@@ -1,10 +1,10 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { availableFormats, canStreamToDisk, prepare, saveEpisode, type ExportFormat, type Plan } from "./offline";
 import { savedValue, storeValue } from "./playback";
 import { canSaveFolder, localVideoKey, saveToFolder } from "./localVideo";
 import { ServerEpisodeDownload } from "./serverVideoDownloads";
-import { cancelVideoTask, startVideoTask, useVideoTasks, type VideoTask } from "./videoDownloadTasks";
+import { cancelQueuedVideoTasks, cancelVideoTask, queueVideoTasks, removeVideoTask, startVideoTask, useVideoTasks, type VideoTask, type VideoTaskRequest } from "./videoDownloadTasks";
 import type { PlayerToolsProps, Text } from "../PlayerTools";
 
 const errors: Record<string, [string, string]> = {
@@ -66,7 +66,9 @@ export function TaskFeedback({ task, t }: { task: VideoTask; t: Text }) {
         </div>
       )}
       <p role="status">
-        {task.status === "saving" ? progress?.retry ? t("连接中断，正在重试…", "Connection interrupted. Retrying…") : t("正在保存…", "Saving…")
+        {task.status === "queued" ? t("排队中", "Queued")
+          : task.status === "preparing" ? t("正在检查片源…", "Checking the source…")
+          : task.status === "saving" ? progress?.retry ? t("连接中断，正在重试…", "Connection interrupted. Retrying…") : t("正在保存…", "Saving…")
           : task.status === "finishing" ? t("正在完成写入…", "Finishing the file…")
           : task.status === "done" ? t("文件已保存。", "File saved.")
           : task.status === "cancelled" ? t("已取消。", "Cancelled.")
@@ -76,15 +78,18 @@ export function TaskFeedback({ task, t }: { task: VideoTask; t: Text }) {
   );
 }
 
-export function OfflinePanel({ account, source, id, title, episode, url, mirror, t, open, serverDownload }:
+export function OfflinePanel({ account, source, id, title, episode, url, episodes, episodeTitles, mirror, t, open, serverDownload }:
   PlayerToolsProps & { account: string; t: Text; open: boolean; serverDownload: boolean }) {
+  const tasks = useVideoTasks(account);
   const key = JSON.stringify([source, id, episode]);
-  const task = useVideoTasks(account).find((item) => item.id === key);
+  const task = tasks.find((item) => item.id === key);
   const [plans, setPlans] = useState<{ ordinary: Plan; mirrored?: Plan }>();
   const [preferMirror, setPreferMirror] = useState<boolean>();
   const mirrorHint = useId();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [selected, setSelected] = useState<Set<number>>(() => new Set([episode]));
+  const [group, setGroup] = useState(() => Math.floor((episode - 1) / 24));
   const formatKey = `lune.videoDownloadFormat:${JSON.stringify(account)}`;
   const [preferred, setPreferred] = useState(() => savedValue(formatKey));
   const request = useRef<AbortController | null>(null);
@@ -94,7 +99,17 @@ export function OfflinePanel({ account, source, id, title, episode, url, mirror,
   const plan = useMirror ? plans?.mirrored : plans?.ordinary;
   const formats = plan ? availableFormats(plan) : [];
   const format = formats.find((value) => value === preferred) ?? formats[0] ?? "original";
-  const filename = `${title.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 96).replace(/[. ]+$/, "") || t("视频", "Video")} - ${episode}.${format === "original" ? plan?.ext || "mp4" : format}`;
+  const filenameFor = (n: number) =>
+    `${title.replace(/[<>:"'/\\|?*\x00-\x1f]/g, "_").slice(0, 96).replace(/[. ]+$/, "") || t("视频", "Video")} - ${n}.${format === "original" ? plan?.ext || "mp4" : format}`;
+  const filename = filenameFor(episode);
+  const count = Math.max(1, episodes?.length || 1);
+  const pageCount = Math.ceil(count / 24);
+  const numbers = useMemo(() => {
+    const first = group * 24 + 1;
+    return Array.from({ length: Math.min(24, count - first + 1) }, (_, index) => first + index);
+  }, [group, count]);
+  const taskFor = (n: number) => tasks.find((item) =>
+    item.id === JSON.stringify([account, title, n]) || item.id === JSON.stringify([source, id, n]));
   async function check() {
     if (request.current) return;
     const controller = new AbortController();
@@ -118,71 +133,150 @@ export function OfflinePanel({ account, source, id, title, episode, url, mirror,
       request.current = null;
     }
   }
+  function toggleEpisode(n: number) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(n)) {
+        next.delete(n);
+        cancelQueuedVideoTasks(account, title, [n]);
+      } else next.add(n);
+      return next;
+    });
+  }
+  function startBatch() {
+    if (!selected.size) return;
+    const choices = [...selected].sort((a, b) => a - b);
+    const prepared = new Map<number, Plan>();
+    const useFolder = canSaveFolder();
+    const requests: VideoTaskRequest[] = choices.map((n) => ({
+      episode: n,
+      filename: filenameFor(n),
+      prepare: async (signal) => {
+        const sourceUrl = episodes?.[n - 1] || url;
+        const chosen = await prepare(sourceUrl, signal);
+        prepared.set(n, chosen);
+        return { plan: chosen, total: chosen.size };
+      },
+      run: async (signal, update, finishing) => {
+        const chosen = prepared.get(n) ?? await prepare(episodes?.[n - 1] || url, signal);
+        if (useFolder) {
+          await saveToFolder(localVideoKey(account, source, id, n), chosen, filenameFor(n), signal, update, finishing);
+        } else {
+          await saveEpisode(chosen, format, filenameFor(n), signal, update, finishing);
+        }
+      },
+    }));
+    queueVideoTasks(account, title, requests);
+  }
   if (!open) return null;
   const native = !!plan && !plan.playlist && new URL(plan.url).origin === location.origin;
-  const busy = task?.status === "saving" || task?.status === "finishing";
+  const busy = task?.status === "saving" || task?.status === "finishing" || task?.status === "preparing";
+  const activeCount = tasks.filter((item) => item.title === title &&
+    (item.status === "queued" || item.status === "preparing" || item.status === "saving" || item.status === "finishing")).length;
   return (
     <div className="pt-body">
-      <Link className="pt-link" to="/downloads#video-downloads">{t("下载任务", "Download tasks")}</Link>
+      <Link className="pt-link" to="/downloads#video-downloads">{t("查看下载列表", "View downloads")}</Link>
       <section className="pt-group" aria-label={t("下载选项", "Download options")}>
-      <h3 className="pt-group-title">{t("下载选项", "Download options")}</h3>
-      <div className="pt-fields">
-      {plans?.mirrored ? (
-        <label className="pt-option">
-          <span>
-            <input type="checkbox" checked={useMirror} disabled={busy}
-              aria-labelledby={`${mirrorHint}-label`} aria-describedby={mirrorHint}
-              onChange={(event) => setPreferMirror(event.target.checked)} />
-            <span id={`${mirrorHint}-label`}>{t("通过已验证分段镜像下载", "Download via verified segment mirrors")}</span>
-          </span>
-          <small id={mirrorHint}>{t("保存当前版本。服务器校验每段 SHA-256，并按条件使用多条线路。",
-            "Save this version. The server checks each segment’s SHA-256 and uses multiple routes when available.")}</small>
-        </label>
-      ) : mirrorInput && plans?.ordinary.playlist ? (
-        <p>{t("当前清单无法使用已验证分段镜像，可从原线路保存。", "Verified mirrors are unavailable for this playlist. You can save from the original source.")}</p>
-      ) : null}
-      {formats.length > 1 && (
-        <label>{t("下载格式", "Download format")}
-          <select disabled={busy} value={format} onChange={(event) => {
-            const value = event.target.value as ExportFormat;
-            setPreferred(value);
-            storeValue(formatKey, value);
-          }}>
-            {formats.map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}
-          </select>
-        </label>
-      )}
-      {format === "zip" && <p className="pt-hint">{t("解压 ZIP 后，用 VLC 等播放器打开 index.m3u8。", "Extract the ZIP and open index.m3u8 in a player such as VLC.")}</p>}
-      </div>
+        <h3 className="pt-group-title">{t("下载选项", "Download options")}</h3>
+        <div className="pt-fields">
+          {plans?.mirrored ? (
+            <label className="pt-option">
+              <span>
+                <input type="checkbox" checked={useMirror} disabled={busy}
+                  aria-labelledby={`${mirrorHint}-label`} aria-describedby={mirrorHint}
+                  onChange={(event) => setPreferMirror(event.target.checked)} />
+                <span id={`${mirrorHint}-label`}>{t("通过已验证分段镜像下载", "Download via verified segment mirrors")}</span>
+              </span>
+              <small id={mirrorHint}>{t("服务器校验每段 SHA-256。", "The server checks each segment's SHA-256.")}</small>
+            </label>
+          ) : null}
+          {formats.length > 1 && (
+            <label>{t("下载格式", "Download format")}
+              <select disabled={busy} value={format} onChange={(event) => {
+                const value = event.target.value as ExportFormat;
+                setPreferred(value);
+                storeValue(formatKey, value);
+              }}>
+                {formats.map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}
+              </select>
+            </label>
+          )}
+          {format === "zip" && <p className="pt-hint">{t("ZIP 解压后可用 VLC 打开 index.m3u8。", "Extract the ZIP and open index.m3u8 in a player such as VLC.")}</p>}
+        </div>
       </section>
-      <section className="pt-group" aria-label={t("保存", "Save")}>
-      <h3 className="pt-group-title">{t("保存", "Save")}</h3>
-      <div className="pt-fields">
-      {plan && <span className="pt-hint">{filename}{plan.size ? ` · ${mib(plan.size)}` : ""}</span>}
-      <div className="pt-row">
-        {status === "checking" ? (
-          <button type="button" onClick={() => request.current?.abort()}>{t("取消", "Cancel")}</button>
-        ) : busy && task ? (
-          task.status === "saving" && <button type="button" onClick={() => cancelVideoTask(task)}>{t("取消下载", "Cancel download")}</button>
-        ) : !plan ? (
-          <button type="button" className="pt-primary" disabled={!url} onClick={() => void check()}>{t("检查可用格式", "Check available formats")}</button>
-        ) : canStreamToDisk() ? (
-          <button type="button" className="pt-primary" onClick={() => void startVideoTask(account, key, filename, plan.size, (signal, update, finishing) => saveEpisode(plan, format, filename, signal, update, finishing))}>{t("保存到设备", "Save to device")}</button>
-        ) : native ? (
-          <a download={filename} href={plan.url}>{t("使用浏览器下载", "Download with browser")}</a>
-        ) : (
-          <p>{t("请使用支持文件写入的浏览器，通过 HTTPS 或本机地址打开本页。", "Open this page over HTTPS or localhost in a browser that supports saving files.")}</p>
-        )}
-      </div>
-      {plan && !busy && status !== "checking" && canSaveFolder() && (
-        <button type="button" onClick={() => void startVideoTask(account, key, filename, plan.size,
-          (signal, update, finishing) => saveToFolder(localVideoKey(account, source, id, episode), plan, filename, signal, update, finishing))}>
-          {t("保存到本地文件夹", "Save to a local folder")}
-        </button>
+      {episodes && episodes.length > 1 && (
+        <section className="pt-group" aria-label={t("选择剧集", "Select episodes")}>
+          <h3 className="pt-group-title">{t("点击集数选择缓存范围", "Tap episode numbers to choose what to cache")}</h3>
+          <div className="pt-fields">
+            {pageCount > 1 && (
+              <label>
+                {t("集数范围", "Episode range")}
+                <select value={group} onChange={(event) => setGroup(Number(event.target.value))}>
+                  {Array.from({ length: pageCount }, (_, index) => (
+                    <option key={index} value={index}>
+                      {index * 24 + 1} – {Math.min(count, (index + 1) * 24)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <div className="pt-episode-grid">
+              {numbers.map((n) => {
+                const item = taskFor(n);
+                const state = item?.status === "done" ? "done"
+                  : item?.status === "failed" ? "failed"
+                  : item?.status === "queued" ? "queued"
+                  : item?.status === "preparing" ? "preparing"
+                  : item?.status === "saving" || item?.status === "finishing" ? "active"
+                  : selected.has(n) ? "selected" : "";
+                const label = t(`第 ${n} 集`, `Episode ${n}`);
+                return (
+                  <button key={n} type="button" className="pt-episode" data-state={state}
+                    aria-pressed={selected.has(n)} aria-label={label}
+                    onClick={() => {
+                      if (item?.status === "done" || item?.status === "failed") {
+                        cancelQueuedVideoTasks(account, title, [n]);
+                        removeVideoTask(item);
+                        setSelected((current) => new Set(current).add(n));
+                        return;
+                      }
+                      toggleEpisode(n);
+                    }}>
+                    <span>{String(n).padStart(2, "0")}</span>
+                    {item?.status === "saving" && item.progress && (
+                      <small>{Math.round(item.progress.bytes / Math.max(1, item.total || 1) * 100)}%</small>
+                    )}
+                    {state === "queued" && <small>{t("排队", "Queued")}</small>}
+                    {state === "preparing" && <small>{t("检查", "Check")}</small>}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="pt-row">
+              <button type="button" onClick={() => setSelected(new Set(numbers))}>{t("本页全选", "Select this page")}</button>
+              <button type="button" onClick={() => setSelected(new Set())}>{t("清空选择", "Clear selection")}</button>
+            </div>
+          </div>
+        </section>
       )}
-      {task && <TaskFeedback task={task} t={t} />}
-      {status && <p role="status">{status === "checking" ? t("正在检查片源…", "Checking the source…") : status === "cancelled" ? t("已取消。", "Cancelled.") : t(...(errors[error] ?? errors.network))}</p>}
-      </div>
+      <section className="pt-group" aria-label={t("缓存", "Cache")}>
+        <h3 className="pt-group-title">{t("缓存", "Cache")}</h3>
+        <div className="pt-fields">
+          <p className="pt-hint">
+            {t(`已选 ${selected.size} 集${activeCount ? ` · ${activeCount} 个任务进行中` : ""}`,
+              `${selected.size} selected${activeCount ? ` · ${activeCount} task(s) active` : ""}`)}
+          </p>
+          <div className="pt-row">
+            <button type="button" className="pt-primary" disabled={!selected.size || activeCount > 0} onClick={startBatch}>
+              {t("缓存所选", "Cache selected")}
+            </button>
+            {activeCount > 0 && (
+              <button type="button" onClick={() => cancelQueuedVideoTasks(account, title)}>{t("取消排队", "Cancel queued")}</button>
+            )}
+          </div>
+          {task && <TaskFeedback task={task} t={t} />}
+          {status && <p role="status">{status === "checking" ? t("正在检查片源…", "Checking the source…") : status === "cancelled" ? t("已取消。", "Cancelled.") : t(...(errors[error] ?? errors.network))}</p>}
+        </div>
       </section>
       {serverDownload && <section className="pt-group" aria-label={t("服务器下载", "Server download")}>
         <h3 className="pt-group-title">{t("服务器下载", "Server download")}</h3>
