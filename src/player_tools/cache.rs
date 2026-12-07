@@ -29,7 +29,7 @@ use std::{
 use tokio::{
     fs::{self, File},
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    sync::Mutex,
+    sync::{Mutex, Notify},
 };
 use tokio_util::{io::ReaderStream, sync::CancellationToken};
 
@@ -38,10 +38,13 @@ pub(crate) const KIND: &str = "server_video_download";
 const MAX_ACTIVE: usize = 2;
 const DEFAULT_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const DEFAULT_RETENTION_DAYS: u64 = 30;
+const DEFAULT_PER_USER_JOBS: usize = 1;
 /// One HLS asset (segment, init section or key) must fit this bound.
 const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 /// A whole episode is many segments; this is a disk-sanity bound, not a policy limit.
 const MAX_EPISODE_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+/// Bound the queue so a misbehaving batch cannot grow the SQLite table forever.
+const MAX_QUEUE_ENTRIES: usize = 64;
 
 type Result<T> = std::result::Result<T, Error>;
 type Reply = Result<Json<Value>>;
@@ -93,7 +96,7 @@ fn valid_id(id: &str) -> bool {
 
 /// Cache limits come from site settings; the environment variable stays as the
 /// deployment default for older configs.
-fn limits(config: &Value) -> (u64, u64) {
+fn limits(config: &Value) -> (u64, u64, usize) {
     let cache = config.get("VideoCacheConfig");
     let env_limit = env::var("LUNE_SERVER_VIDEO_MAX_BYTES")
         .ok()
@@ -110,7 +113,13 @@ fn limits(config: &Value) -> (u64, u64) {
         .and_then(Value::as_u64)
         .filter(|&n| (1..=3650).contains(&n))
         .unwrap_or(DEFAULT_RETENTION_DAYS);
-    (limit, retention)
+    let per_user = cache
+        .and_then(|c| c.get("maxParallelPerUser"))
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| (1..=MAX_ACTIVE).contains(&n))
+        .unwrap_or(DEFAULT_PER_USER_JOBS);
+    (limit, retention, per_user)
 }
 
 #[derive(Clone)]
@@ -118,13 +127,26 @@ pub(crate) struct Cache {
     root: PathBuf,
     changes: Arc<Mutex<()>>,
     active: Arc<Mutex<HashMap<String, (String, CancellationToken)>>>,
+    /// Jobs accepted but waiting for a free slot, oldest first.
+    queue: Arc<Mutex<Vec<Pending>>>,
+    /// Wakes the queue worker when a slot frees up.
+    wake: Arc<Notify>,
     usage: Arc<Mutex<Usage>>,
+}
+
+/// A job that was accepted while the account already had an episode running.
+struct Pending {
+    id: String,
+    user: String,
+    digest: Option<String>,
 }
 
 #[derive(Default)]
 struct Usage {
     bytes: u64,
     entries: u64,
+    partial: u64,
+    queued: u64,
     hits: u64,
     misses: u64,
 }
@@ -136,12 +158,18 @@ impl Default for Cache {
             root: data.join("offline-video"),
             changes: Default::default(),
             active: Default::default(),
+            queue: Default::default(),
+            wake: Default::default(),
             usage: Default::default(),
         }
     }
 }
 
 impl Cache {
+    async fn queued(&self, id: &str) -> bool {
+        self.queue.lock().await.iter().any(|item| item.id == id)
+    }
+
     fn path(&self, id: &str) -> PathBuf {
         self.root.join(id)
     }
@@ -158,9 +186,35 @@ impl Cache {
         self.refresh_usage(db).await
     }
 
+    /// Retention and size limits must hold even when nobody starts a new job.
+    /// Sweep periodically so an idle deployment still frees expired episodes.
+    pub(crate) fn start_sweeper(self: &Arc<Self>, state: &AppState) {
+        let cache = self.clone();
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(3600));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                if let Err(error) = cache.sweep(&state).await {
+                    tracing::warn!(error = %error.1, "cache sweep failed");
+                }
+            }
+        });
+    }
+
+    async fn sweep(&self, state: &AppState) -> Result<()> {
+        let _gate = self.changes.lock().await;
+        let ids = self.job_ids(&state.db).await?;
+        self.collect_orphans(&ids).await?;
+        self.evict(state).await?;
+        self.refresh_usage(&state.db).await
+    }
+
     /// Restart unfinished jobs left by a previous process. Completed entries and
     /// entries the user paused stay where they are.
     pub(crate) async fn resume(self: &Arc<Self>, state: &AppState) -> Result<()> {
+        let per_user = limits(&state.config().await?).2;
         let rows = storage::entities::entry::Entity::find()
             .filter(storage::entities::entry::Column::Kind.eq(KIND))
             .all(&state.db)
@@ -172,11 +226,8 @@ impl Cache {
             if job.ready || job.error.is_some() || !valid_id(&row.key) {
                 continue;
             }
-            if self.active.lock().await.len() >= MAX_ACTIVE {
+            let Some(stop) = self.claim(&row.username, &row.key, per_user).await? else {
                 break;
-            }
-            let Some(stop) = self.claim(&row.username, &row.key).await? else {
-                continue;
             };
             let asset = match catalog::episode_address(
                 state,
@@ -204,17 +255,94 @@ impl Cache {
         Ok(())
     }
 
-    async fn claim(&self, user: &str, id: &str) -> Result<Option<CancellationToken>> {
+    async fn claim(
+        &self,
+        user: &str,
+        id: &str,
+        per_user: usize,
+    ) -> Result<Option<CancellationToken>> {
         let _gate = self.changes.lock().await;
-        if self.active.lock().await.contains_key(id) {
+        let mut active = self.active.lock().await;
+        if active.contains_key(id) {
+            return Ok(None);
+        }
+        if active.len() >= MAX_ACTIVE
+            || active.values().filter(|(owner, _)| *owner == user).count() >= per_user
+        {
             return Ok(None);
         }
         let stop = CancellationToken::new();
-        self.active
-            .lock()
-            .await
-            .insert(id.to_owned(), (user.to_owned(), stop.clone()));
+        active.insert(id.to_owned(), (user.to_owned(), stop.clone()));
         Ok(Some(stop))
+    }
+
+    /// Run queued jobs whenever a slot frees up. One account keeps a single
+    /// running episode; the rest wait their turn so a batch pick never fails.
+    async fn dispatch(self: &Arc<Self>, state: &AppState) {
+        loop {
+            // Read the active owners first, then release the guard: neither lock
+            // may stay held across an await point.
+            let per_user = limits(&state.config().await.ok().unwrap_or_default()).2;
+            let next = {
+                let mut queue = self.queue.lock().await;
+                if queue.is_empty() {
+                    None
+                } else {
+                    Some(queue.remove(0))
+                }
+            };
+            let Some(pending) = next else { return };
+            let Pending { id, user, digest } = pending;
+            let Ok(job) = get_job(&state.db, &user, &id).await else {
+                continue;
+            };
+            let Ok(Some(stop)) = self.claim(&user, &id, per_user).await else {
+                // The slot was taken by a concurrent dispatch; keep the job
+                // queued so the next kick can run it.
+                self.queue
+                    .lock()
+                    .await
+                    .insert(0, Pending { id, user, digest });
+                return;
+            };
+            let asset = match catalog::episode_address(
+                state,
+                &user,
+                &job.selection.source,
+                &job.selection.video_id,
+                job.selection.episode,
+            )
+            .await
+            {
+                Ok(asset) if asset.media_revision() == job.media_revision => asset,
+                _ => {
+                    self.active.lock().await.remove(&id);
+                    self.refresh_usage(&state.db).await.ok();
+                    continue;
+                }
+            };
+            let runner = Runner {
+                state: state.clone(),
+                cache: self.clone(),
+                user,
+                digest,
+                id,
+                asset,
+                stop,
+            };
+            tokio::spawn(runner.run(job));
+        }
+    }
+
+    /// Queue work off the request path so `dispatch` never has to be awaited
+    /// from inside a job that is itself spawned by `dispatch`.
+    fn kick(self: &Arc<Self>, state: &AppState) {
+        self.wake.notify_one();
+        let cache = self.clone();
+        let state = state.clone();
+        tokio::spawn(async move {
+            cache.dispatch(&state).await;
+        });
     }
     pub(crate) async fn shutdown(&self) {
         for (_, token) in self.active.lock().await.values() {
@@ -440,6 +568,12 @@ fn status(active: bool, job: &Job) -> &'static str {
 
 async fn view(cache: &Cache, id: &str, job: &Job) -> Value {
     let running = cache.active.lock().await.contains_key(id);
+    let queued = !running && !job.ready && job.error.is_none() && cache.queued(id).await;
+    let state = if queued {
+        "queued"
+    } else {
+        status(running, job)
+    };
     json!({
         "id": id,
         "source": job.selection.source,
@@ -447,7 +581,7 @@ async fn view(cache: &Cache, id: &str, job: &Job) -> Value {
         "episode": job.selection.episode,
         "title": job.title,
         "extension": job.extension,
-        "status": status(running, job),
+        "status": state,
         "bytes": job.bytes,
         "part": job.part,
         "parts": job.parts,
@@ -466,10 +600,12 @@ async fn list(
     headers: HeaderMap,
 ) -> Reply {
     let cache = authorize(&state, &user, &scope, &headers).await?;
-    let (limit, retention) = limits(&state.config().await?);
+    let (limit, retention, per_user) = limits(&state.config().await?);
     let mut results = Vec::new();
     let mut bytes = 0u64;
     let mut ready = 0u64;
+    let mut partial = 0u64;
+    let mut queued = 0u64;
     for (id, row) in storage::items(&state.db, &user.username, KIND).await? {
         let job = decode(row)?;
         if !valid_id(&id) {
@@ -478,6 +614,12 @@ async fn list(
         if job.ready {
             bytes = bytes.saturating_add(job.bytes);
             ready += 1;
+        } else if job.error.is_none() {
+            // In-flight bytes already sit on disk; count them so usage is truthful.
+            partial = partial.saturating_add(job.bytes);
+            if cache.queued(&id).await {
+                queued += 1;
+            }
         }
         if accessible(&state, &user.username, &job).await? {
             results.push(view(&cache, &id, &job).await);
@@ -494,19 +636,25 @@ async fn list(
             .cmp(&a["accessed"].as_u64().unwrap_or(0))
     });
     let mut usage = cache.usage.lock().await;
-    usage.bytes = bytes;
+    usage.bytes = bytes.saturating_add(partial);
     usage.entries = ready;
+    usage.partial = partial;
+    usage.queued = queued;
     let hits = usage.hits;
     let misses = usage.misses;
     drop(usage);
     Ok(Json(json!({
         "jobs": results,
         "limit": limit,
-        "used": bytes,
+        "used": bytes.saturating_add(partial),
+        "readyBytes": bytes,
         "entries": ready,
+        "partialBytes": partial,
+        "queued": queued,
         "hits": hits,
         "misses": misses,
         "retentionDays": retention,
+        "maxParallelPerUser": per_user,
     })))
 }
 
@@ -543,8 +691,10 @@ async fn start(
     if let Some((id, job)) = &existing {
         let current = view(&cache, id, job).await;
         let same_asset = job.media_revision == asset.media_revision();
-        if matches!(current["status"].as_str(), Some("running" | "ready"))
-            && same_asset
+        if matches!(
+            current["status"].as_str(),
+            Some("running" | "ready" | "queued")
+        ) && same_asset
             && accessible(&state, &user.username, job).await?
         {
             return Ok(Json(current));
@@ -561,12 +711,6 @@ async fn start(
     cache.collect_orphans(&paths).await?;
     if existing.is_none() && paths.len() >= MAX_ACTIVE * 64 {
         return Err(full());
-    }
-    {
-        let active = cache.active.lock().await;
-        if active.len() >= MAX_ACTIVE || active.values().any(|(owner, _)| owner == &user.username) {
-            return Err(full());
-        }
     }
     let (id, previous) = existing.map_or_else(
         || (format!("{:032x}", rand::random::<u128>()), None),
@@ -598,6 +742,12 @@ async fn start(
         attempts: 0,
         etag: preserve.as_ref().and_then(|job| job.etag.clone()),
     };
+    {
+        let queue = cache.queue.lock().await;
+        if !queue.iter().any(|item| item.id == id) && queue.len() >= MAX_QUEUE_ENTRIES {
+            return Err(full());
+        }
+    }
     let tx = state.db.begin().await?;
     storage::lock_viewer(&tx, &user.username).await?;
     account::lock_live_session(&tx, &user.username, &headers).await?;
@@ -615,23 +765,18 @@ async fn start(
     )
     .await?;
     tx.commit().await?;
-    let stop = CancellationToken::new();
-    cache
-        .active
-        .lock()
-        .await
-        .insert(id.clone(), (user.username.clone(), stop.clone()));
+    // A batch pick queues behind the running episode instead of failing.
+    {
+        let mut queue = cache.queue.lock().await;
+        queue.retain(|item| item.id != id);
+        queue.push(Pending {
+            id: id.clone(),
+            user: user.username.clone(),
+            digest: Some(digest),
+        });
+    }
     let current = view(&cache, &id, &job).await;
-    let runner = Runner {
-        state,
-        cache: cache.clone(),
-        user: user.username,
-        digest: Some(digest),
-        id,
-        asset,
-        stop,
-    };
-    tokio::spawn(runner.run(job));
+    cache.kick(&state);
     Ok(Json(current))
 }
 
@@ -697,6 +842,7 @@ impl Runner {
         tracing::info!(id = %self.id, bytes = job.bytes, ready = job.ready, error = ?job.error, "cache job finished");
         self.cache.active.lock().await.remove(&self.id);
         self.cache.refresh_usage(&self.state.db).await.ok();
+        self.cache.kick(&self.state);
     }
 
     async fn copy(&self, job: &mut Job) -> Result<()> {
@@ -901,6 +1047,7 @@ impl Runner {
         let mut hasher = Sha256::new();
         let mut bytes = 0u64;
         let mut reported = 0u64;
+        let base = job.bytes;
         let mut last_checkpoint = tokio::time::Instant::now();
         while let Some(chunk) = response.chunk().await.map_err(|_| network())? {
             bytes = bytes.saturating_add(chunk.len() as u64);
@@ -911,7 +1058,7 @@ impl Runner {
             file.write_all(&chunk).await.map_err(disk)?;
             if bytes - reported >= 2 * 1024 * 1024 {
                 reported = bytes;
-                job.bytes = job.bytes.saturating_add(bytes);
+                job.bytes = base.saturating_add(bytes);
                 self.permitted(job).await?;
                 if last_checkpoint.elapsed() >= Duration::from_secs(3) {
                     last_checkpoint = tokio::time::Instant::now();
@@ -919,18 +1066,26 @@ impl Runner {
                 }
             }
         }
-        job.bytes = job.bytes.saturating_add(bytes - reported);
+        job.bytes = base.saturating_add(bytes);
         file.sync_all().await.map_err(disk)?;
         fs::rename(&temporary, &path).await.map_err(disk)?;
         Ok((bytes, format!("{:x}", hasher.finalize())))
     }
 
     async fn evict(&self) -> Result<()> {
-        let (limit, retention) = limits(&self.state.config().await?);
+        self.cache.evict(&self.state).await
+    }
+}
+
+impl Cache {
+    /// Drop expired entries first, then the least recently used ones, until the
+    /// cache fits its configured size. Pinned entries stay.
+    async fn evict(&self, state: &AppState) -> Result<()> {
+        let (limit, retention, _) = limits(&state.config().await?);
         let now = now();
         let rows = storage::entities::entry::Entity::find()
             .filter(storage::entities::entry::Column::Kind.eq(KIND))
-            .all(&self.state.db)
+            .all(&state.db)
             .await?;
         let mut ready: Vec<(String, String, Job)> = Vec::new();
         let mut total = 0u64;
@@ -968,18 +1123,18 @@ impl Runner {
             if total <= limit && !expired(&job) {
                 break;
             }
-            if self.cache.active.lock().await.contains_key(&id) {
+            if self.active.lock().await.contains_key(&id) {
                 continue;
             }
-            if remove_dir(&self.cache.path(&id)).await.is_err() {
+            if remove_dir(&self.path(&id)).await.is_err() {
                 continue;
             }
-            storage::remove(&self.state.db, &owner, KIND, Some(&id)).await?;
+            storage::remove(&state.db, &owner, KIND, Some(&id)).await?;
             total = total.saturating_sub(job.bytes);
             removed += 1;
         }
         if removed > 0 {
-            self.cache.refresh_usage(&self.state.db).await.ok();
+            self.refresh_usage(&state.db).await.ok();
         }
         Ok(())
     }

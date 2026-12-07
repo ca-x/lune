@@ -108,14 +108,22 @@ pub(super) struct TagQuery {
     page: Option<u32>,
     route: Option<Route>,
 }
+/// Category charts share one filter row. Every dimension goes to the official
+/// subject search so decade and genre combine instead of being dropped.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct CategoryQuery {
+pub(super) struct ChartQuery {
     #[serde(default)]
     kind: Media,
-    category: String,
+    label: Option<String>,
+    /// Legacy chart parameters. Old links and clients still send them.
+    category: Option<String>,
     #[serde(rename = "type")]
-    filter: String,
+    filter: Option<String>,
+    region: Option<String>,
+    year: Option<String>,
+    genre: Option<String>,
+    format: Option<String>,
     page: Option<u32>,
     route: Option<Route>,
 }
@@ -150,18 +158,13 @@ pub(super) async fn douban_list(
 }
 pub(super) async fn douban_categories(
     State(state): State<AppState>,
-    Query(params): Query<CategoryQuery>,
+    Query(params): Query<ChartQuery>,
     Extension(user): Extension<User>,
     headers: HeaderMap,
 ) -> Result<Response> {
     let config = Provider::Douban.config(&state).await?;
     let page = page(params.page)?;
-    let url = douban_chart(
-        params.kind,
-        input(&params.category, 40)?,
-        input(&params.filter, 40)?,
-        page,
-    );
+    let url = chart_url(&params, page)?;
     let listing = provider_routes::douban_listing(
         &state,
         &user.username,
@@ -175,19 +178,99 @@ pub(super) async fn douban_categories(
     Ok(listing.conditional_response(&headers))
 }
 
-fn douban_chart(kind: Media, category: &str, filter: &str, page: u32) -> Url {
-    let mut url = Url::parse(&format!(
-        "https://m.douban.com/rexxar/api/v2/subject/recent_hot/{}",
-        kind.as_str()
-    ))
-    .expect("official category URL");
+/// Chart labels double as sort orders: 最新 is newest-first, 豆瓣高分 and
+/// 冷门佳片 rank by score, everything else keeps Douban's default order.
+fn chart_sort(label: Option<&str>) -> &'static str {
+    match label {
+        Some("最新" | "最新电影") => "R",
+        Some("豆瓣高分" | "冷门佳片") => "S",
+        _ => "U",
+    }
+}
+
+fn chart_tags(label: Option<&str>) -> &'static str {
+    match label {
+        Some("豆瓣高分") => "豆瓣高分",
+        Some("冷门佳片") => "冷门佳片",
+        _ => "",
+    }
+}
+
+/// The subject search distinguishes media through `tags`, not `type`/`format`.
+fn chart_media(kind: Media, format: Option<&str>) -> &'static str {
+    match (kind, format) {
+        (Media::Movie, _) => "电影",
+        (Media::Tv, Some("综艺")) => "综艺",
+        (Media::Tv, Some("动漫")) => "动漫",
+        (Media::Tv, _) => "电视剧",
+    }
+}
+
+/// Douban spells a decade as a numeric range; "全部" and unknown values stay empty.
+fn chart_years(year: Option<&str>) -> Option<String> {
+    let year = year.filter(|value| !matches!(*value, "全部" | "all" | ""))?;
+    let digits = |value: &str| value.chars().all(|c| c.is_ascii_digit());
+    if digits(year) {
+        return Some(format!("{year},{year}"));
+    }
+    let decade = year.strip_suffix("年代")?;
+    if !digits(decade) {
+        return None;
+    }
+    let start = if decade.len() == 2 {
+        format!("19{decade}")
+    } else {
+        decade.to_owned()
+    };
+    let end = start.parse::<u32>().ok()?.checked_add(9)?;
+    Some(format!("{start},{end}"))
+}
+
+fn chart_url(params: &ChartQuery, page: u32) -> Result<Url> {
+    let mut url = Url::parse("https://movie.douban.com/j/new_search_subjects")
+        .expect("official subject search URL");
+    let start = ((page - 1) * PAGE_SIZE).to_string();
+    let filter = |value: &Option<String>| -> Result<String> {
+        match value
+            .as_deref()
+            .filter(|v| !matches!(*v, "全部" | "all" | ""))
+        {
+            Some(value) => input(value, 40).map(str::to_owned),
+            None => Ok(String::new()),
+        }
+    };
+    // `category` carried the chart label and `type` the region in the old API.
+    let label = params
+        .label
+        .as_deref()
+        .or(params.category.as_deref())
+        .filter(|value| !matches!(*value, "all" | "全部"));
+    let region = filter(&params.region.clone().or_else(|| {
+        params
+            .filter
+            .clone()
+            .filter(|value| !matches!(value.as_str(), "all" | "全部"))
+    }))?;
+    let genre = filter(&params.genre)?;
+    let format = filter(&params.format)?;
+    let years = chart_years(params.year.as_deref()).unwrap_or_default();
+    let tags = [chart_tags(label), chart_media(params.kind, Some(&format))]
+        .into_iter()
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
     url.query_pairs_mut().extend_pairs([
-        ("category", category),
-        ("type", filter),
-        ("limit", &PAGE_SIZE.to_string()),
-        ("start", &((page - 1) * PAGE_SIZE).to_string()),
+        ("sort", chart_sort(label)),
+        ("range", "0,10"),
+        ("tags", tags.as_str()),
+        ("start", start.as_str()),
+        ("playable", ""),
+        ("unwatched", ""),
+        ("genres", genre.as_str()),
+        ("countries", region.as_str()),
+        ("year_range", years.as_str()),
     ]);
-    url
+    Ok(url)
 }
 
 pub(super) async fn child_movies(
@@ -294,14 +377,15 @@ pub(super) async fn douban_recommends(
         params.region.as_deref(),
         params.year.as_deref(),
         params.platform.as_deref(),
-    ] {
-        if let Some(value) = value {
-            let value = input(value, 40)?;
-            if value == "all" || value == "全部" || value.is_empty() || tags.contains(&value) {
-                continue;
-            }
-            tags.push(value);
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let value = input(value, 40)?;
+        if value == "all" || value == "全部" || value.is_empty() || tags.contains(&value) {
+            continue;
         }
+        tags.push(value);
     }
     let sort = params.sort.as_deref().unwrap_or("T");
     let sort = if sort == "all" || sort == "none" {
@@ -354,9 +438,16 @@ pub(super) enum DoubanList {
     Chart,
     ChildMovies,
     Recommendations,
+    Person,
 }
 
 pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<Listing> {
+    if list == DoubanList::Person {
+        return douban_person_page(data, page);
+    }
+    if list == DoubanList::Chart {
+        return douban_chart_page(data, page);
+    }
     let category = list != DoubanList::Tags;
     let values = rows(data, if category { "/items" } else { "/subjects" })?;
     if values.iter().any(|row| !row.is_object()) {
@@ -438,6 +529,85 @@ pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<L
     })
 }
 
+/// The subject search answers with a flat `data` array; its page length is the
+/// only signal for whether another page exists.
+fn douban_chart_page(data: &Value, page: u32) -> Result<Listing> {
+    let values = rows(data, "/data")?;
+    if values.iter().any(|row| !row.is_object()) {
+        return Err(invalid_response());
+    }
+    let items: Vec<_> = values
+        .iter()
+        .filter_map(|v| {
+            let id = text(&v["id"]);
+            if id.parse::<u64>().is_err() {
+                return None;
+            }
+            let title = v["title"]
+                .as_str()
+                .filter(|title| !title.trim().is_empty())?;
+            Some(Item {
+                url: format!("https://movie.douban.com/subject/{id}/"),
+                id,
+                title: title.into(),
+                image: link(&v["cover"]),
+                subtitle: text(&v["card_subtitle"]),
+                date: text(&v["year"]),
+                rating: text(&v["rate"]),
+                ..Item::default()
+            })
+        })
+        .collect();
+    // A non-empty page whose rows carry no usable subject is a bad shape, not
+    // an empty result: fail over instead of showing "no results".
+    if !values.is_empty() && items.is_empty() {
+        return Err(invalid_response());
+    }
+    let more = values.len() == PAGE_SIZE as usize;
+    Ok(Listing {
+        items,
+        next: next_page(page, more),
+    })
+}
+
+/// Celebrity search wraps each title in `target`; only films and series are
+/// returned so a person page never mixes in books or music.
+fn douban_person_page(data: &Value, page: u32) -> Result<Listing> {
+    let values = rows(data, "/items")?;
+    let items: Vec<_> = values
+        .iter()
+        .filter_map(|entry| {
+            if !matches!(entry["target_type"].as_str(), Some("movie" | "tv")) {
+                return None;
+            }
+            let target = &entry["target"];
+            let id = text(&target["id"]);
+            if id.parse::<u64>().is_err() {
+                return None;
+            }
+            let title = target["title"]
+                .as_str()
+                .filter(|title| !title.trim().is_empty())?;
+            Some(Item {
+                url: format!("https://movie.douban.com/subject/{id}/"),
+                id,
+                title: title.into(),
+                image: link(&target["cover_url"]),
+                subtitle: text(&target["card_subtitle"]),
+                date: text(&target["year"]),
+                rating: text(&target["rating"]["value"]),
+                ..Item::default()
+            })
+        })
+        .collect();
+    let total = data["total"].as_u64().unwrap_or_default();
+    let more = u64::from(page * PAGE_SIZE) < total;
+    Ok(Listing {
+        items,
+        next: next_page(page, more),
+    })
+}
+
 fn child_movie(item: &Value) -> bool {
     let adult = crate::catalog::adult_category;
     item["type"] == "movie"
@@ -479,6 +649,46 @@ pub(super) struct DoubanDetailQuery {
     #[serde(default, rename = "type")]
     kind: Media,
     route: Option<Route>,
+}
+
+/// A person's filmography. Douban exposes it through the celebrity search,
+/// which returns the titles a name appears in as cast or director.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DoubanPersonQuery {
+    person: String,
+    page: Option<u32>,
+    route: Option<Route>,
+}
+
+pub(super) async fn douban_person(
+    State(state): State<AppState>,
+    Query(params): Query<DoubanPersonQuery>,
+    Extension(user): Extension<User>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let config = Provider::Douban.config(&state).await?;
+    let page = page(params.page)?;
+    let name = input(&params.person, 120)?;
+    let mut url = Url::parse("https://m.douban.com/rexxar/api/v2/search/weixin")
+        .expect("official celebrity search URL");
+    url.query_pairs_mut().extend_pairs([
+        ("q", name),
+        ("type", "celebrity"),
+        ("start", &((page - 1) * PAGE_SIZE).to_string()),
+        ("count", &PAGE_SIZE.to_string()),
+    ]);
+    let listing = provider_routes::douban_listing(
+        &state,
+        &user.username,
+        &config,
+        params.route,
+        url,
+        page,
+        DoubanList::Person,
+    )
+    .await?;
+    Ok(listing.conditional_response(&headers))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

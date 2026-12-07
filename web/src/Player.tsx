@@ -409,7 +409,10 @@ function Watch({
                 }
               }}
               url={
-                (mirrorUrl && (mirror?.playbackAvailable && mirror.enabled ? mirror.url : canonical)) || episodeUrl || ""
+                (mirrorUrl && (mirror?.playbackAvailable && mirror.enabled ? mirror.url : canonical)) ||
+                canonical ||
+                episodeUrl ||
+                ""
               }
               preferMse={mirror?.playbackAvailable}
               relay={child ? undefined : canonical}

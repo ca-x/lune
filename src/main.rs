@@ -235,6 +235,9 @@ async fn main() -> anyhow::Result<()> {
     {
         tracing::warn!(error = %error.1, "could not resume unfinished cache jobs");
     }
+    if let Ok(cache) = state.plugins.service::<player_tools::Cache>() {
+        cache.start_sweeper(&state);
+    }
     tracing::info!(address=%listener.local_addr()?, "listening");
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = axum::serve(listener, app(state))

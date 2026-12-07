@@ -769,10 +769,10 @@ async fn auto_tags_and_charts_distinguish_bad_shapes_from_empty_pages() {
             TENCENT_MOVIE,
         ),
         (
-            "/api/douban/categories?kind=tv&category=all&type=all&route=auto",
-            "items",
-            OFFICIAL_MOBILE,
-            TENCENT_MOBILE,
+            "/api/douban/categories?kind=tv&route=auto",
+            "data",
+            OFFICIAL_MOVIE,
+            TENCENT_MOVIE,
         ),
     ] {
         fixture.script([

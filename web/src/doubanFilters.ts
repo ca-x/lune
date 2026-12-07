@@ -19,6 +19,8 @@ const movieCharts: Option[] = [
 const tvCharts: Option[] = [
   ['全部', '全部', 'All'],
   ['最近热门', '最近热门', 'Recently popular'],
+  ['最新', '最新', 'Latest'],
+  ['豆瓣高分', '豆瓣高分', 'Highly rated'],
 ];
 export const movieTagRegions: Option[] = [
   ['全部', '全部', 'All'],
@@ -104,6 +106,9 @@ const limitedRegions: Record<string, Option[]> = {
   documentary: [['tv_documentary', '全部', 'All']],
 };
 
+/// Those keys are channel markers, not places: a filter request must drop them.
+const regionMarkers = new Set(['tv', 'tv_animation', 'tv_documentary']);
+
 export function doubanRegions(kind: string, group: string) {
   if (kind === 'movie') return movieRegions;
   if (group === 'variety') return showRegions;
@@ -113,7 +118,7 @@ export function doubanRegions(kind: string, group: string) {
 export function doubanCharts(kind: string, group: string, mode: string) {
   if (mode === 'list') return movieCharts.slice(1);
   if (kind === 'movie') return movieCharts;
-  return limitedRegions[group] ? tvCharts.slice(1) : tvCharts;
+  return tvCharts;
 }
 
 /// Chart lists become one tag inside the same combined filter request.
@@ -130,7 +135,7 @@ export function chartLabels(chart: string) {
 
 /// Region names differ between chart categories and the tag endpoint.
 export function filterRegion(value: string) {
-  if (!value || value === '全部' || value === 'tv') return undefined;
+  if (!value || value === '全部' || regionMarkers.has(value)) return undefined;
   const mapped: Record<string, string> = {
     tv_domestic: '华语',
     tv_american: '欧美',
@@ -174,10 +179,13 @@ export function doubanFilterPath(f: DoubanFilters) {
     view: f.mode === 'list' ? 'tags' : undefined,
     chart: f.mode === 'list' ? f.tag === '热门' ? undefined : f.tag : f.tag,
     tagKind: undefined,
-    region: f.mode === 'list' ? f.filter.region : f.mode === 'categories' && f.category !== doubanRegions(f.kind, f.group)[0][0] ? f.category : undefined,
-    year: f.mode === 'list' ? f.filter.year : undefined,
-    tagGenre: f.mode === 'list' ? f.filter.genre : undefined,
-    format: f.mode === 'list' ? f.filter.format : undefined,
+    // Both views keep every dimension so the URL reflects what the user picked.
+    region: f.mode === 'list'
+      ? f.filter.region
+      : f.category !== doubanRegions(f.kind, f.group)[0][0] ? f.category : undefined,
+    year: f.filter.year,
+    tagGenre: f.filter.genre,
+    format: f.filter.format,
   });
 }
 
@@ -195,26 +203,14 @@ export function doubanListingPath(f: DoubanFilters, page?: string) {
     });
   }
   const labels = chartLabels(f.tag);
-  const filtered =
-    f.filter.year !== undefined ||
-    f.filter.genre !== undefined ||
-    f.filter.format !== undefined ||
-    filterRegion(f.category) !== undefined;
-  if (!filtered) {
-    return query('/api/douban/categories', {
-      kind: f.kind,
-      category: f.kind === 'movie' ? f.tag : f.group === 'variety' ? 'show' : 'tv',
-      type: f.category,
-      page,
-    });
-  }
-  return query('/api/douban/recommends', {
+  // Charts use the combined subject search so every filter row applies at once.
+  return query('/api/douban/categories', {
     kind: f.kind,
-    format: f.kind === 'tv' ? (f.group === 'variety' ? '综艺' : '电视剧') : undefined,
+    label: labels.length ? labels.join(' ') : undefined,
     region: filterRegion(f.category),
     year: f.filter.year,
-    category: f.filter.genre,
-    label: labels.length ? labels.join(' ') : undefined,
+    genre: f.filter.genre,
+    format: f.kind === 'tv' ? (f.group === 'variety' ? '综艺' : f.group === 'animation' ? '动漫' : '电视剧') : undefined,
     page,
   });
 }

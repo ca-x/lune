@@ -55,6 +55,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/bangumi/calendar", get(catalogues::bangumi))
         .route("/api/douban", get(catalogues::douban_list))
         .route("/api/douban/categories", get(catalogues::douban_categories))
+        .route("/api/douban/person", get(catalogues::douban_person))
         .route(
             "/api/parental-control/movies",
             get(catalogues::child_movies),

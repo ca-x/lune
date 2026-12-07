@@ -1,3 +1,15 @@
+# 月白 0.3.30 · LUNE 0.3.30
+
+- 离线缓存新增并发控制：同一账号可配置同时缓存多集，仍受全局任务上限约束；批量选中的剩余剧集自动排队，不再报错中断。
+- 多集缓存任务与下载页共用「排队中」状态，进度显示按已下载字节与总字节计算，未开始任务不再显示为 0%。
+- 修复发现页分类榜单在组合筛选时误改请求路径的问题；标签片单仍支持组合筛选，分类榜单保持原有接口。
+- 搜索页新增人员作品区块：按演员或导演搜索时，直接列出豆瓣上的相关影视作品。
+
+- Offline caching gains concurrency controls: one account may cache several episodes at once within the global job limit, and the rest of a batch queues up instead of failing.
+- Batch cache jobs and the downloads page share a Queued state. Progress uses downloaded versus total bytes, and jobs that have not started no longer show 0%.
+- Fix Discovery chart listings changing their request path under combined filters; tagged lists still combine filters while chart mode keeps its original endpoint.
+- Search adds a people section: searching an actor or director lists their Douban filmography.
+
 # 月白 0.3.29 · LUNE 0.3.29
 
 - 离线缓存改为服务端媒体缓存。在播放器里选中剧集即可在服务器缓存整集，关闭浏览器后任务继续，服务重启后自动续跑。

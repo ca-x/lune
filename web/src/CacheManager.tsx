@@ -6,6 +6,8 @@ import { useText } from "./preferences";
 import { Button, Problem } from "./ui";
 import type { Text } from "./PlayerTools";
 import {
+  cachePercent,
+  cacheProgressLabel,
   cacheKey,
   cacheProblem,
   clearCache,
@@ -43,7 +45,7 @@ function CacheRow({
   busy: boolean;
   act: (action: "pause" | "remove" | "pin") => void;
 }) {
-  const percent = job.total ? Math.min(100, Math.round((job.bytes / job.total) * 100)) : undefined;
+  const percent = cachePercent(job);
   return (
     <li>
       <span className="download-tool-icon">
@@ -63,19 +65,21 @@ function CacheRow({
             ? t("已缓存", "Cached")
             : job.status === "running"
               ? t("正在缓存", "Caching")
+              : job.status === "queued"
+                ? t("排队中", "Queued")
               : job.error
                 ? t("失败", "Failed")
                 : t("已暂停", "Paused")}
         </strong>
-        {job.status === "running" && (
+        {(job.status === "running" || job.status === "queued") && (
           <div className="pt-transfer">
             <progress aria-label={t("缓存进度", "Cache progress")} max={100} value={percent} />
-            <small>{percent ?? 0}%</small>
+            <small>{percent === undefined ? cacheProgressLabel(job) : `${percent}%`}</small>
           </div>
         )}
       </div>
       <div className="download-instance-actions">
-        {job.status === "running" ? (
+        {job.status === "running" || job.status === "queued" ? (
           <Button className="secondary" disabled={busy} onPress={() => act("pause")}>
             {t("暂停", "Pause")}
           </Button>
@@ -85,7 +89,7 @@ function CacheRow({
             {job.pinned ? t("取消固定", "Unpin") : t("固定", "Pin")}
           </Button>
         )}
-        <Button className="secondary" disabled={busy || job.status === "running"} onPress={() => act("remove")}>
+        <Button className="secondary" disabled={busy || job.status === "running" || job.status === "queued"} onPress={() => act("remove")}>
           <Trash2 size={16} aria-hidden />
           {t("删除", "Delete")}
         </Button>
@@ -161,8 +165,8 @@ export default function CacheManager({ user }: { user: string }) {
         />
         <p>
           {t(
-            `${data?.entries ?? 0} 个条目 · 命中率 ${hitRate === undefined ? "—" : `${hitRate}%`} · 保留 ${data?.retentionDays ?? 30} 天`,
-            `${data?.entries ?? 0} entries · ${hitRate === undefined ? "no samples yet" : `${hitRate}% hit rate`} · kept ${data?.retentionDays ?? 30} days`,
+            `${data?.entries ?? 0} 个已缓存 · ${data?.queued ?? 0} 个排队 · 命中率 ${hitRate === undefined ? "—" : `${hitRate}%`} · 保留 ${data?.retentionDays ?? 30} 天`,
+            `${data?.entries ?? 0} cached · ${data?.queued ?? 0} queued · ${hitRate === undefined ? "no samples yet" : `${hitRate}% hit rate`} · kept ${data?.retentionDays ?? 30} days`,
           )}
         </p>
       </div>

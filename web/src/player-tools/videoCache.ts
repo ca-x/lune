@@ -11,7 +11,7 @@ export type CacheJob =
       id: string;
       title: string;
       extension: string;
-      status: "running" | "paused" | "ready";
+      status: "running" | "paused" | "ready" | "queued";
       bytes: number;
       part: number;
       parts: number;
@@ -25,14 +25,45 @@ export type CacheList = {
   jobs: CacheJob[];
   limit: number;
   used: number;
+  readyBytes: number;
   entries: number;
+  partialBytes: number;
+  queued: number;
   hits: number;
   misses: number;
   retentionDays: number;
+  maxParallelPerUser: number;
 };
 
 const base = "/api/video-cache";
 export const cacheKey = (user: string) => ["video-cache", user];
+
+/// Whole-episode size is only known once every segment lands, so an in-flight
+/// job reports progress by segment count and falls back to bytes when it can.
+export function cachePercent(job: {
+  bytes: number;
+  part: number;
+  parts: number;
+  total: number | null;
+}): number | undefined {
+  if (job.total && job.total > 0) {
+    return Math.min(100, Math.round((job.bytes / job.total) * 100));
+  }
+  if (job.parts > 0) {
+    return Math.min(100, Math.round((job.part / job.parts) * 100));
+  }
+  return undefined;
+}
+
+export function cacheProgressLabel(job: {
+  bytes: number;
+  part: number;
+  parts: number;
+  total: number | null;
+}): string {
+  if (job.parts > 0 && !job.total) return `${job.part}/${job.parts}`;
+  return `${(job.bytes / 1048576).toFixed(1)} MiB`;
+}
 
 export function useVideoCache(user: string, enabled: boolean) {
   const changed = useDownloadAccountChanged(user);
@@ -90,10 +121,16 @@ export async function clearCache(user: string) {
 
 export function cacheProblem(error: unknown, t: Text) {
   if (error instanceof ApiError) {
-    if (error.message === "cache_full" || error.status === 409) {
+    if (error.message === "cache_full") {
       return t(
-        "服务器缓存空间已满，或这个账号已有一个缓存任务在运行。清理缓存或等任务完成后再试。",
-        "The server cache is full, or this account already has a cache job running. Free space or wait for it to finish.",
+        "服务器缓存空间已满。清理缓存后再试。",
+        "The server cache is full. Free some space and try again.",
+      );
+    }
+    if (error.status === 409) {
+      return t(
+        "这一集正在缓存中，请稍后再试。",
+        "This episode is already being cached. Try again shortly.",
       );
     }
     if (error.status === 403 || error.status === 404) {

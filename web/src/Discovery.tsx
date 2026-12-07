@@ -589,7 +589,8 @@ function Browser({
     // Both views keep each dimension in the URL so filters combine.
     if (value === '全部' || value === 'all') next.delete(param);
     else next.set(param, value);
-    if (key === 'genre' || key === 'view') next.delete('chart');
+    // Switching media type or view must not silently reset the chart choice.
+    if (key === 'view') next.delete('chart');
     openList({ ...applied, ...doubanFilters(next, defaultChannel) }, []);
   }
   function openDetail({ id: subjectId, title }: Item) {

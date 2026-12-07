@@ -263,8 +263,8 @@ async fn fixture(OriginalUri(uri): OriginalUri, headers: HeaderMap) -> Response 
             assert!(url.query_pairs().any(|p| p.0 == "tag" && p.1 == "a&b"));
             Json(json!({"subjects":[{"id":17,"title":"Film","cover":COVER}]})).into_response()
         }
-        "/rexxar/api/v2/subject/recent_hot/tv" => {
-            Json(json!({"items":[{"id":17,"title":"Film","pic":{"normal":COVER}}]})).into_response()
+        "/j/new_search_subjects" => {
+            Json(json!({"data":[{"id":17,"title":"Film","cover":COVER}]})).into_response()
         }
         "/rexxar/api/v2/movie/recommend" => {
             Json(json!({"items":[{"id":17,"type":"movie","title":"Film"}]})).into_response()
@@ -335,11 +335,7 @@ async fn configured_site_serves_both_catalogues_details_and_posters() {
     );
     for (path, pointer, expected) in [
         ("/api/douban?tag=a%26b", "/items/0/title", "Film"),
-        (
-            "/api/douban/categories?kind=tv&category=all&type=all",
-            "/items/0/image",
-            COVER,
-        ),
+        ("/api/douban/categories?kind=tv", "/items/0/image", COVER),
         ("/api/douban/recommends", "/items/0/title", "Film"),
         (
             "/api/douban/details?id=17&type=tv&route=site",

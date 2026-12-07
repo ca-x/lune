@@ -42,3 +42,23 @@ fn ids_are_fixed_length_hex() {
     assert!(!valid_id("../../etc/passwd"));
     assert!(!valid_id("abcd"));
 }
+
+#[test]
+fn parallel_limit_reads_config_and_clamps_to_active_slots() {
+    assert_eq!(
+        limits(&json!({})),
+        (DEFAULT_LIMIT, DEFAULT_RETENTION_DAYS, DEFAULT_PER_USER_JOBS)
+    );
+    assert_eq!(
+        limits(&json!({"VideoCacheConfig": {"maxParallelPerUser": 2}})),
+        (DEFAULT_LIMIT, DEFAULT_RETENTION_DAYS, 2)
+    );
+    assert_eq!(
+        limits(&json!({"VideoCacheConfig": {"maxParallelPerUser": 99}})),
+        (DEFAULT_LIMIT, DEFAULT_RETENTION_DAYS, DEFAULT_PER_USER_JOBS)
+    );
+    assert_eq!(
+        limits(&json!({"VideoCacheConfig": {"maxParallelPerUser": 0}})),
+        (DEFAULT_LIMIT, DEFAULT_RETENTION_DAYS, DEFAULT_PER_USER_JOBS)
+    );
+}

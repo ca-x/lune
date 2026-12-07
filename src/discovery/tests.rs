@@ -63,9 +63,19 @@ fn douban_handles_both_catalogues_and_unsafe_covers() {
     let page = catalogues::douban_page(&tag, 1, catalogues::DoubanList::Tags).unwrap();
     assert_eq!(page.items[0].rating, "8.4");
     assert!(page.items[0].image.is_empty());
-    let cat = json!({"total":21,"items":[{"id":42,"title":"Film","rating":{"value":8.4},"pic":{"large":"https://img.example/p"}}]});
+    let cat =
+        json!({"data":[{"id":42,"title":"Film","rate":"8.4","cover":"https://img.example/p"}]});
     assert_eq!(
         catalogues::douban_page(&cat, 1, catalogues::DoubanList::Chart)
+            .unwrap()
+            .next
+            .as_deref(),
+        None
+    );
+    let full =
+        json!({"data":(0..20).map(|id| json!({"id":id,"title":"Film"})).collect::<Vec<_>>()});
+    assert_eq!(
+        catalogues::douban_page(&full, 1, catalogues::DoubanList::Chart)
             .unwrap()
             .next
             .as_deref(),

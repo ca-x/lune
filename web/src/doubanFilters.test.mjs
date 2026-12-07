@@ -48,3 +48,22 @@ test("chart mode is unchanged", () => {
   assert.equal(charts.tag, "热门");
   assert.match(doubanListingPath(charts), /\/api\/douban\/categories/);
 });
+
+test("channel markers never leak into the region filter", () => {
+  const animation = doubanFilters(new URLSearchParams(
+    "provider=douban&kind=tv&genre=animation&chart=最近热门"));
+  const path = new URL(doubanListingPath(animation), "https://example.test");
+  assert.equal(path.pathname, "/api/douban/categories");
+  assert.equal(path.searchParams.get("region"), null);
+  assert.equal(path.searchParams.get("format"), "动漫");
+  assert.equal(path.searchParams.get("label"), "最近热门");
+});
+
+test("chart filters keep decade and genre together", () => {
+  const filters = doubanFilters(new URLSearchParams(
+    "provider=douban&kind=movie&chart=热门&year=2010年代&tagGenre=奇幻"));
+  const path = new URL(doubanListingPath(filters), "https://example.test");
+  assert.equal(path.searchParams.get("year"), "2010年代");
+  assert.equal(path.searchParams.get("genre"), "奇幻");
+  assert.equal(path.searchParams.get("label"), "热门");
+});

@@ -193,6 +193,24 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
                 }}
               />
             </label>
+            <label>
+              {t("单账号并行缓存数", "Parallel caches per account")}
+              <input
+                type="number"
+                min={1}
+                max={2}
+                step={1}
+                value={Number(cache?.maxParallelPerUser) || 1}
+                onChange={(event) => {
+                  const jobs = Math.min(2, Math.max(1, Math.round(event.target.valueAsNumber || 1)));
+                  changeCache({ maxParallelPerUser: jobs });
+                }}
+              />
+            </label>
+            <small>{t(
+              "允许同一账号同时缓存多集；总并发仍受全局缓存任务上限约束。",
+              "Lets one account cache multiple episodes at once; total concurrency is still bounded by the global job limit.",
+            )}</small>
           </fieldset>
         </TabPanel>
         <TabPanel id="subscriptions" shouldForceMount>

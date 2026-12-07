@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     net::IpAddr,
     sync::{Arc, LazyLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -184,13 +185,7 @@ async fn cached_vod(
     else {
         return Ok(None);
     };
-    let base = format!("/api/video-cache/{id}/asset/");
-    let user = urlencoding(&current.username);
-    let mut rendered = manifest;
-    for asset in assets {
-        let target = format!("{base}{asset}?expectedUser={user}");
-        rendered = rendered.replace(&asset, &target);
-    }
+    let rendered = rewrite_cache_manifest(&manifest, &assets, &id, &current.username);
     let body = if *method == axum::http::Method::HEAD {
         Body::empty()
     } else {
@@ -209,6 +204,55 @@ async fn cached_vod(
             .body(body)
             .map_err(|_| UPSTREAM)?,
     ))
+}
+
+/// Rewrite the cached manifest once per unique asset name instead of doing
+/// recursive substring replacement. Names like `1.ts` and `21.ts` are not
+/// unique substrings of each other, so a global `str::replace` corrupts both
+/// segment lines and already-rewritten URLs.
+fn rewrite_cache_manifest(manifest: &str, assets: &[String], id: &str, username: &str) -> String {
+    let base = format!("/api/video-cache/{id}/asset/");
+    let user = urlencoding(username);
+    let targets: HashMap<&str, String> = assets
+        .iter()
+        .map(|asset| (asset.as_str(), format!("{base}{asset}?expectedUser={user}")))
+        .collect();
+
+    let mut rendered = String::with_capacity(manifest.len());
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed == "#EXTM3U" {
+            rendered.push_str(line);
+        } else if !trimmed.starts_with('#') {
+            // Plain segment URI: the cached manifest stores the bare asset name.
+            match targets.get(trimmed) {
+                Some(target) => rendered.push_str(target),
+                None => rendered.push_str(line),
+            }
+        } else if (trimmed.starts_with("#EXT-X-KEY:") || trimmed.starts_with("#EXT-X-MAP:"))
+            && let Some(start) = trimmed.find("URI=\"")
+        {
+            let value = &trimmed[start + 5..];
+            match value.find('"') {
+                Some(end) => {
+                    let name = &value[..end];
+                    match targets.get(name) {
+                        Some(target) => {
+                            rendered.push_str(&trimmed[..start + 5]);
+                            rendered.push_str(target);
+                            rendered.push_str(&value[end..]);
+                        }
+                        None => rendered.push_str(line),
+                    }
+                }
+                None => rendered.push_str(line),
+            }
+        } else {
+            rendered.push_str(line);
+        }
+        rendered.push('\n');
+    }
+    rendered
 }
 
 fn urlencoding(value: &str) -> String {
@@ -964,6 +1008,40 @@ mod tests {
             assert!(!internet(addr.parse().unwrap()), "{addr}");
         }
         assert!(internet("2606:4700:4700::1111".parse().unwrap()));
+    }
+    #[test]
+    fn cache_manifest_rewrite_keeps_each_asset_uri_flat() {
+        let manifest = "#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXTINF:6.4,\n1.ts\n#EXTINF:4,\n8.ts\n#EXT-X-ENDLIST\n";
+        let assets = vec!["1.ts".to_string(), "8.ts".to_string()];
+        let rendered = rewrite_cache_manifest(
+            manifest,
+            &assets,
+            "9dcd124fb16c1095cd4d15313327cbb7",
+            "admin",
+        );
+        assert_eq!(
+            rendered,
+            "#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXTINF:6.4,\n/api/video-cache/9dcd124fb16c1095cd4d15313327cbb7/asset/1.ts?expectedUser=admin\n#EXTINF:4,\n/api/video-cache/9dcd124fb16c1095cd4d15313327cbb7/asset/8.ts?expectedUser=admin\n#EXT-X-ENDLIST\n"
+        );
+    }
+    #[test]
+    fn cache_manifest_rewrite_handles_key_uris_and_ambiguous_names() {
+        let manifest = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"1.key\"\n#EXTINF:4,\n1.ts\n#EXTINF:4,\n21.ts\n#EXT-X-ENDLIST\n";
+        let assets = vec!["1.key".to_string(), "1.ts".to_string(), "21.ts".to_string()];
+        let rendered = rewrite_cache_manifest(
+            manifest,
+            &assets,
+            "id12345678901234567890123456789012",
+            "admin",
+        );
+        assert!(rendered.contains("#EXT-X-KEY:METHOD=AES-128,URI=\"/api/video-cache/id12345678901234567890123456789012/asset/1.key?expectedUser=admin\""));
+        assert!(rendered.contains(
+            "\n/api/video-cache/id12345678901234567890123456789012/asset/1.ts?expectedUser=admin\n"
+        ));
+        assert!(rendered.contains(
+            "\n/api/video-cache/id12345678901234567890123456789012/asset/21.ts?expectedUser=admin\n"
+        ));
+        assert!(!rendered.contains("asset/1.ts?expectedUser=admin/asset"));
     }
     #[tokio::test]
     async fn relay_rewrites_nested_hls_and_keys_preserves_ranges_and_honors_revocation() {

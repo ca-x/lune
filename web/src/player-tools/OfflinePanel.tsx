@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { PlayerToolsProps, Text } from "../PlayerTools";
 import {
+  cachePercent,
+  cacheProgressLabel,
   cacheProblem,
   startEpisodeCache,
   useVideoCache,
@@ -50,6 +52,8 @@ export function cacheState(job: CacheJob | undefined) {
       return "done";
     case "running":
       return "active";
+    case "queued":
+      return "queued";
     case "paused":
       return job.error ? "failed" : "paused";
     default:
@@ -71,23 +75,21 @@ export function CacheFeedback({ job, t }: { job: CacheJob; t: Text }) {
       </p>
     );
   }
-  const percent = job.total
-    ? Math.min(100, Math.round((job.bytes / job.total) * 100))
-    : job.parts
-      ? Math.min(100, Math.round((job.part / job.parts) * 100))
-      : undefined;
+  const percent = cachePercent(job);
   const label =
     job.status === "ready"
       ? t("已缓存，可直接播放。", "Cached. Playback starts immediately.")
       : job.status === "running"
         ? t("正在缓存…", "Caching…")
+        : job.status === "queued"
+          ? t("已排队，等待前面的任务完成。", "Queued behind the episode that is caching now.")
         : job.error
           ? t(...(errors[job.error] ?? errors.network))
           : t("已暂停，可继续。", "Paused. You can resume.");
   return (
     <>
       <p role="status">{label}</p>
-      {job.status === "running" && (
+      {(job.status === "running" || job.status === "queued") && (
         <div className="pt-transfer">
           <progress
             aria-label={t("缓存进度", "Cache progress")}
@@ -95,7 +97,7 @@ export function CacheFeedback({ job, t }: { job: CacheJob; t: Text }) {
             value={percent}
           />
           <span>
-            {job.parts ? `${job.part}/${job.parts}` : mib(job.bytes)}
+            {cacheProgressLabel(job)}
             {job.total ? ` · ${mib(job.total)}` : ""}
           </span>
         </div>
@@ -144,8 +146,10 @@ export function OfflinePanel({
       "episode" in item &&
       item.source === source &&
       item.videoId === id &&
-      item.status === "running",
+      (item.status === "running" || item.status === "queued"),
   );
+  const running = active.find((item) => item.status === "running");
+  const queued = active.filter((item) => item.status === "queued").length;
   const cachedCount = jobs.filter(
     (item) =>
       "episode" in item &&
@@ -161,10 +165,17 @@ export function OfflinePanel({
     setStatus("submitting");
     const choices = [...selected].sort((a, b) => a - b);
     try {
+      let failed = 0;
       for (const n of choices) {
-        await startEpisodeCache(account, { source, videoId: id, episode: n });
+        try {
+          await startEpisodeCache(account, { source, videoId: id, episode: n });
+        } catch (cause) {
+          // One rejected episode must not drop the rest of the batch.
+          failed += 1;
+          setError(cause);
+        }
       }
-      setStatus("queued");
+      setStatus(failed && failed === choices.length ? "failed" : "queued");
       await query.refetch();
     } catch (cause) {
       setError(cause);
@@ -222,13 +233,9 @@ export function OfflinePanel({
                 >
                   <span>{String(n).padStart(2, "0")}</span>
                   {state === "active" && job && "bytes" in job ? (
-                    <small>
-                      {job.total
-                        ? `${Math.min(100, Math.round((job.bytes / job.total) * 100))}%`
-                        : job.parts
-                          ? `${job.part}/${job.parts}`
-                          : ""}
-                    </small>
+                    <small>{cacheProgressLabel(job)}</small>
+                  ) : state === "queued" ? (
+                    <small>{t("排队中", "Queued")}</small>
                   ) : state === "done" ? (
                     <small>{t("已缓存", "Cached")}</small>
                   ) : state === "failed" ? (
@@ -253,8 +260,8 @@ export function OfflinePanel({
         <div className="pt-fields">
           <p className="pt-hint">
             {t(
-              `已选 ${selected.size} 集 · 本剧已缓存 ${cachedCount} 集${active.length ? " · 正在缓存" : ""}`,
-              `${selected.size} selected · ${cachedCount} cached${active.length ? " · caching now" : ""}`,
+              `已选 ${selected.size} 集 · 本剧已缓存 ${cachedCount} 集${running ? " · 正在缓存" : ""}${queued ? ` · ${queued} 集排队` : ""}`,
+              `${selected.size} selected · ${cachedCount} cached${running ? " · caching now" : ""}${queued ? ` · ${queued} queued` : ""}`,
             )}
           </p>
           <div className="pt-row">
@@ -275,7 +282,7 @@ export function OfflinePanel({
           {status === "failed" && error != null && (
             <p role="status">{cacheProblem(error, t)}</p>
           )}
-          {active[0] && "bytes" in active[0] && <CacheFeedback job={active[0]} t={t} />}
+          {running && "bytes" in running && <CacheFeedback job={running} t={t} />}
           {query.isError && <p role="status">{cacheProblem(query.error, t)}</p>}
         </div>
       </section>
