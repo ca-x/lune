@@ -1,7 +1,9 @@
 //! Optional playback integrations. The catalog's existing grants carry media downloads.
 mod cache;
 mod danmu;
-pub(crate) use cache::{Cache, KIND as ARCHIVE_KIND, PLUGIN as ARCHIVE_PLUGIN};
+pub(crate) use cache::{
+    Cache, KIND as ARCHIVE_KIND, PLUGIN as ARCHIVE_PLUGIN, valid_cache_quality_name,
+};
 
 use axum::{Json, Router, extract::State, routing::get};
 use serde_json::{Value, json};

@@ -69,7 +69,7 @@ export default function PersonCredits() {
   return (
     <div className="person-credits-page">
       <header className="person-credits-intro">
-        <Link to="/" onClick={back} className="text-action person-credits-back" aria-label={t("返回", "Back")}>
+        <Link to="/" onClick={back} className="text-action person-credits-back">
           <ArrowLeft size={16} aria-hidden />{t("返回", "Back")}
         </Link>
         <p className="person-credits-kicker">{t("人物作品", "Filmography")}</p>

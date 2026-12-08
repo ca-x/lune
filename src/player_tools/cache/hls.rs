@@ -323,22 +323,34 @@ mod tests {
 
     #[test]
     fn master_playlist_selects_the_lowest_bandwidth_variant() {
-        assert_eq!(pick(MASTER, Quality::Lowest), "https://cdn.example/a/lo.m3u8");
+        assert_eq!(
+            pick(MASTER, Quality::Lowest),
+            "https://cdn.example/a/lo.m3u8"
+        );
     }
 
     #[test]
     fn master_playlist_selects_the_lower_middle_variant_for_medium() {
         // Known: 200k, 500k, 700k, 900k -> lower-middle is 500k.
-        assert_eq!(pick(MASTER, Quality::Medium), "https://cdn.example/a/mid.m3u8");
+        assert_eq!(
+            pick(MASTER, Quality::Medium),
+            "https://cdn.example/a/mid.m3u8"
+        );
         let odd = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3\nc.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2\nb.m3u8\n";
         assert_eq!(pick(odd, Quality::Medium), "https://cdn.example/a/b.m3u8");
     }
 
     #[test]
     fn master_playlist_selects_the_highest_known_bandwidth_variant() {
-        assert_eq!(pick(MASTER, Quality::Highest), "https://cdn.example/a/hi.m3u8");
+        assert_eq!(
+            pick(MASTER, Quality::Highest),
+            "https://cdn.example/a/hi.m3u8"
+        );
         let unknown = "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1x1\nx.m3u8\n";
-        assert_eq!(pick(unknown, Quality::Highest), "https://cdn.example/a/x.m3u8");
+        assert_eq!(
+            pick(unknown, Quality::Highest),
+            "https://cdn.example/a/x.m3u8"
+        );
     }
 
     #[test]
@@ -363,7 +375,9 @@ mod tests {
         let encrypted =
             "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k\"\n#EXTINF:4,\nseg.ts\n#EXT-X-ENDLIST\n";
         assert_eq!(
-            parse(encrypted, &base(), Quality::default()).err().map(|error| error.1),
+            parse(encrypted, &base(), Quality::default())
+                .err()
+                .map(|error| error.1),
             Some("cache_protected".into())
         );
     }

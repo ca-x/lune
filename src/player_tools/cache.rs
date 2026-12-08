@@ -15,11 +15,11 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use futures_util::{StreamExt, stream};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use futures_util::{StreamExt, stream};
 use std::{
     collections::{HashMap, HashSet},
     env, io,
@@ -126,6 +126,8 @@ fn limits(config: &Value) -> (u64, u64, usize) {
 /// One segment gets this long per attempt before it counts as failed.
 const SEGMENT_TIMEOUT: Duration = Duration::from_secs(90);
 const SEGMENT_ATTEMPTS: u32 = 3;
+const SEGMENT_BACKOFF: Duration = Duration::from_millis(500);
+const TOUCH_INTERVAL: u64 = 60;
 
 /// Parallel segment downloads follow the site's existing
 /// `VerifiedHlsConcurrency` profile (same mapping as catalog::mirrors).
@@ -137,6 +139,10 @@ fn segment_workers(config: &Value) -> usize {
     }
 }
 
+fn segment_backoff(attempt: u32) -> Duration {
+    SEGMENT_BACKOFF * 2_u32.pow(attempt.min(4))
+}
+
 /// HLS variant preference for cached copies; defaults to medium.
 fn cache_quality(config: &Value) -> hls::Quality {
     config
@@ -145,6 +151,10 @@ fn cache_quality(config: &Value) -> hls::Quality {
         .and_then(Value::as_str)
         .and_then(hls::Quality::from_name)
         .unwrap_or_default()
+}
+
+pub(crate) fn valid_cache_quality_name(name: &str) -> bool {
+    hls::Quality::from_name(name).is_some()
 }
 
 #[derive(Clone)]
@@ -381,19 +391,27 @@ impl Cache {
     }
 
     /// Mark an entry as just watched so eviction is truly least-recently-used.
-    async fn touch(&self, db: &sea_orm::DatabaseConnection, user: &str, id: &str) {
-        let Ok(mut job) = get_job(db, user, id).await else {
-            return;
-        };
+    async fn touch(&self, db: &sea_orm::DatabaseConnection, user: &str, id: &str) -> Result<()> {
+        let _restore = account::background_write().await;
+        let tx = db.begin().await?;
+        storage::lock_viewer(&tx, user).await?;
+        let mut job = get_job(&tx, user, id).await?;
         let now = now();
         // Avoid a DB write on every segment request.
-        if now.saturating_sub(job.accessed) < 60 {
-            return;
+        if now.saturating_sub(job.accessed) < TOUCH_INTERVAL {
+            return Ok(());
         }
         job.accessed = now;
-        if let Ok(value) = serde_json::to_value(&job) {
-            let _ = storage::put(db, user, KIND, id, value).await;
-        }
+        storage::put(
+            &tx,
+            user,
+            KIND,
+            id,
+            serde_json::to_value(&job).map_err(Error::internal)?,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     pub(crate) async fn ready_manifest(
@@ -403,12 +421,14 @@ impl Cache {
         source: &str,
         address: &str,
     ) -> Result<Option<(String, String, Vec<String>)>> {
+        let quality = cache_quality(&storage::config(db).await?.unwrap_or_default()).name();
         for (id, row) in storage::items(db, user, KIND).await? {
             let Ok(job) = decode(row) else {
                 continue;
             };
             if !valid_id(&id)
                 || !job.ready
+                || job.quality != quality
                 || job.selection.source != source
                 || job.media_revision
                     != catalog::media_revision(&address.parse().map_err(|_| missing())?)
@@ -420,7 +440,9 @@ impl Cache {
             };
             let assets = job.assets.iter().map(|asset| asset.name.clone()).collect();
             self.usage.lock().await.hits += 1;
-            self.touch(db, user, &id).await;
+            if let Err(error) = self.touch(db, user, &id).await {
+                tracing::warn!(id = %id, error = %error.1, "cache access time update failed");
+            }
             return Ok(Some((id, manifest, assets)));
         }
         Ok(None)
@@ -497,6 +519,8 @@ struct Job {
     extension: String,
     source_revision: String,
     media_revision: String,
+    #[serde(default = "default_quality")]
+    quality: String,
     adult: bool,
     #[serde(default)]
     assets: Vec<Asset>,
@@ -520,6 +544,10 @@ struct Job {
     attempts: u32,
     #[serde(default)]
     etag: Option<String>,
+}
+
+fn default_quality() -> String {
+    hls::Quality::default().name().into()
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -717,6 +745,7 @@ async fn start(
     Json(selection): Json<Selection>,
 ) -> Reply {
     let cache = authorize(&state, &user, &scope, &headers).await?;
+    let quality = cache_quality(&state.config().await?).name().to_owned();
     if selection.source.len() > 512 || selection.video_id.len() > 128 {
         return Err(Error::bad("Invalid video source or ID"));
     }
@@ -741,7 +770,7 @@ async fn start(
     }
     if let Some((id, job)) = &existing {
         let current = view(&cache, id, job).await;
-        let same_asset = job.media_revision == asset.media_revision();
+        let same_asset = job.media_revision == asset.media_revision() && job.quality == quality;
         if matches!(
             current["status"].as_str(),
             Some("running" | "ready" | "queued")
@@ -768,7 +797,9 @@ async fn start(
         |(id, job)| (id, Some(job)),
     );
     let preserve = previous.filter(|job| {
-        job.media_revision == asset.media_revision() && job.source_revision == asset.source_revision
+        job.media_revision == asset.media_revision()
+            && job.source_revision == asset.source_revision
+            && job.quality == quality
     });
     let job = Job {
         selection,
@@ -777,6 +808,7 @@ async fn start(
         adult: asset.adult,
         source_revision: asset.source_revision.clone(),
         media_revision: asset.media_revision(),
+        quality,
         assets: preserve
             .as_ref()
             .map(|job| job.assets.clone())
@@ -898,6 +930,8 @@ impl Runner {
 
     async fn copy(&self, job: &mut Job) -> Result<()> {
         self.permitted(job).await?;
+        let config = self.state.config().await?;
+        let quality = cache_quality(&config);
         let path = self.cache.path(&self.id);
         fs::create_dir_all(path.join("media")).await.map_err(disk)?;
         // Keep finished segments from an earlier attempt so a resume skips them.
@@ -932,7 +966,6 @@ impl Runner {
                     return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "cache_large".into()));
                 }
                 let text = String::from_utf8_lossy(&bytes);
-                let quality = cache_quality(&self.state.config().await.unwrap_or_default());
                 match hls::parse(&text, &final_url, quality)? {
                     hls::Parsed::Variant(url) => {
                         target = url;
@@ -965,7 +998,7 @@ impl Runner {
         job.part = 0;
         job.size = None;
         self.checkpoint(job).await?;
-        let workers = segment_workers(&self.state.config().await?);
+        let workers = segment_workers(&config);
         let mut assets = Vec::with_capacity(playlist.assets.len());
         let mut total = 0u64;
         let mut last_checkpoint = tokio::time::Instant::now();
@@ -974,13 +1007,16 @@ impl Runner {
         let previous = &previous;
         let mut downloads = stream::iter(playlist.assets.into_iter().map(|asset| async move {
             if let Some(done) = previous.get(&asset.name) {
-                let on_disk = fs::metadata(self.cache.media(&self.id).join(&asset.name))
-                    .await
-                    .map(|meta| meta.len())
-                    .ok();
-                if done.bytes > 0 && on_disk == Some(done.bytes) {
-                    let reused = Ok((done.bytes, done.sha256.clone()));
-                    return (asset, reused);
+                let path = self.cache.media(&self.id).join(&asset.name);
+                if done.bytes > 0
+                    && fs::metadata(&path)
+                        .await
+                        .is_ok_and(|meta| meta.len() == done.bytes)
+                    && fs::read(&path)
+                        .await
+                        .is_ok_and(|bytes| format!("{:x}", Sha256::digest(&bytes)) == done.sha256)
+                {
+                    return (asset, Ok((done.bytes, done.sha256.clone())));
                 }
             }
             let result = self.fetch_asset(&asset.url, &asset.name).await;
@@ -1116,7 +1152,7 @@ impl Runner {
         let mut last = network();
         for attempt in 0..SEGMENT_ATTEMPTS {
             if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(500 << attempt)).await;
+                tokio::time::sleep(segment_backoff(attempt)).await;
             }
             match tokio::time::timeout(SEGMENT_TIMEOUT, self.download_asset(url, name)).await {
                 Ok(Ok(done)) => return Ok(done),
@@ -1124,6 +1160,8 @@ impl Runner {
                 Ok(Err(error)) => last = error,
                 Err(_) => last = network(),
             }
+            let temporary = self.cache.media(&self.id).join(format!("{name}.part"));
+            let _ = fs::remove_file(&temporary).await;
         }
         Err(last)
     }
@@ -1143,9 +1181,16 @@ impl Runner {
             hasher.update(&chunk);
             file.write_all(&chunk).await.map_err(disk)?;
         }
+        if response
+            .content_length()
+            .is_some_and(|expected| expected != bytes)
+        {
+            return Err(network());
+        }
+        let digest = format!("{:x}", hasher.finalize());
         file.sync_all().await.map_err(disk)?;
         fs::rename(&temporary, &path).await.map_err(disk)?;
-        Ok((bytes, format!("{:x}", hasher.finalize())))
+        Ok((bytes, digest))
     }
 
     async fn evict(&self) -> Result<()> {
@@ -1447,10 +1492,15 @@ async fn manifest(
         .map_err(|_| missing())?;
     authorize(&state, &user, &scope, &headers).await?;
     drop(gate);
+    if job.quality != cache_quality(&state.config().await?).name() {
+        return Err(missing());
+    }
     let mut usage = cache.usage.lock().await;
     usage.hits += 1;
     drop(usage);
-    cache.touch(&state.db, &user.username, &id).await;
+    if let Err(error) = cache.touch(&state.db, &user.username, &id).await {
+        tracing::warn!(id = %id, error = %error.1, "cache access time update failed");
+    }
     let rendered = rewrite_manifest(&manifest, &job.assets, &id, &user.username);
     let bytes = rendered.as_bytes();
     Response::builder()

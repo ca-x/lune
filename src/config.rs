@@ -53,6 +53,26 @@ fn http_url(value: &str) -> bool {
     Url::parse(value).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_cache_quality_is_validated() {
+        for quality in ["lowest", "medium", "highest", "Highest"] {
+            assert!(validate(&json!({"VideoCacheConfig": {"quality": quality}})).is_ok());
+        }
+        for quality in [Value::String("ultra".into()), Value::from(3), Value::Null] {
+            assert!(
+                validate(&json!({"VideoCacheConfig": {"quality": quality}})).is_err(),
+                "quality {quality:?} must be rejected"
+            );
+        }
+        assert!(validate(&json!({"VideoCacheConfig": []})).is_err());
+        assert!(validate(&json!({"VideoCacheConfig": {}})).is_ok());
+    }
+}
+
 pub(crate) fn validate(config: &Value) -> Result<(), Error> {
     if !config.is_object() {
         return Err(Error::bad("Configuration must be a JSON object"));
@@ -104,6 +124,20 @@ pub(crate) fn validate(config: &Value) -> Result<(), Error> {
         .is_some_and(|n| n.as_u64().is_none())
     {
         return Err(Error::bad("cache_time must be a non-negative integer"));
+    }
+    if let Some(cache) = config.get("VideoCacheConfig") {
+        if !cache.is_object() {
+            return Err(Error::bad("VideoCacheConfig must be an object"));
+        }
+        if cache.get("quality").is_some_and(|value| {
+            !value
+                .as_str()
+                .is_some_and(crate::player_tools::valid_cache_quality_name)
+        }) {
+            return Err(Error::bad(
+                "VideoCacheConfig.quality must be lowest, medium or highest",
+            ));
+        }
     }
     Ok(())
 }

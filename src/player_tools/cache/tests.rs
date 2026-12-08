@@ -11,6 +11,7 @@ fn job(ready: bool, bytes: u64, accessed: u64) -> Job {
         extension: "hls".into(),
         source_revision: "r".into(),
         media_revision: "m".into(),
+        quality: "medium".into(),
         adult: false,
         assets: vec![],
         bytes,
@@ -81,5 +82,42 @@ fn cache_quality_reads_config_and_defaults_to_medium() {
     assert_eq!(
         cache_quality(&json!({"VideoCacheConfig": {"quality": 3}})),
         hls::Quality::Medium
+    );
+}
+
+#[test]
+fn segment_backoff_grows_and_stays_bounded() {
+    assert_eq!(segment_backoff(1), Duration::from_secs(1));
+    assert_eq!(segment_backoff(2), Duration::from_secs(2));
+    assert_eq!(segment_backoff(10), Duration::from_secs(8));
+}
+
+#[test]
+fn quality_is_part_of_the_serialized_cache_identity() {
+    let mut current = job(true, 10, 0);
+    current.quality = "highest".into();
+    let value = serde_json::to_value(&current).expect("serialize cache job");
+    assert_eq!(value["quality"], "highest");
+    assert_eq!(
+        serde_json::from_value::<Job>(value)
+            .expect("deserialize cache job")
+            .quality,
+        "highest"
+    );
+    let legacy = serde_json::to_value(job(true, 10, 0))
+        .expect("serialize legacy job")
+        .as_object()
+        .expect("job object")
+        .clone();
+    let mut legacy = serde_json::Value::Object(legacy);
+    legacy
+        .as_object_mut()
+        .expect("mutable job")
+        .remove("quality");
+    assert_eq!(
+        serde_json::from_value::<Job>(legacy)
+            .expect("deserialize legacy job")
+            .quality,
+        "medium"
     );
 }

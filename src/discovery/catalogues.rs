@@ -710,6 +710,11 @@ pub(super) enum PersonRole {
     Director,
 }
 
+pub(super) struct PersonQuery {
+    pub(super) name: String,
+    pub(super) role: PersonRole,
+}
+
 pub(super) async fn douban_person(
     State(state): State<AppState>,
     Query(params): Query<DoubanPersonQuery>,
@@ -734,8 +739,10 @@ pub(super) async fn douban_person(
         params.route.or(Some(Route::Auto)),
         url,
         page,
-        name,
-        params.role,
+        PersonQuery {
+            name: name.to_owned(),
+            role: params.role,
+        },
     )
     .await?;
     Ok(listing.conditional_response(&headers))

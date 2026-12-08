@@ -179,11 +179,13 @@ async fn cached_vod(
     let Ok(cache) = state.plugins.service::<crate::player_tools::Cache>() else {
         return Ok(None);
     };
-    let Ok(Some((id, manifest, assets))) = cache
+    let cached = cache
         .ready_manifest(&state.db, &current.username, &grant.s, &grant.a)
-        .await
-    else {
-        cache.record_miss().await;
+        .await;
+    let Ok(Some((id, manifest, assets))) = cached else {
+        if matches!(cached, Ok(None)) {
+            cache.record_miss().await;
+        }
         return Ok(None);
     };
     let rendered = rewrite_cache_manifest(&manifest, &assets, &id, &current.username);

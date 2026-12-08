@@ -1,5 +1,9 @@
 //! Only a route ID crosses the user/server boundary. Custom locations come from owner settings.
-use std::{borrow::Cow, sync::LazyLock, time::Duration};
+use std::{
+    borrow::Cow,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use axum::{
     Extension,
@@ -621,13 +625,15 @@ pub(super) async fn douban_person_listing(
     requested: Option<Route>,
     official: Url,
     page: u32,
-    person: &str,
-    role: catalogues::PersonRole,
+    person: catalogues::PersonQuery,
 ) -> Result<ListRepresentation> {
     let routes = plan(state, username, DoubanData, config, requested, official).await?;
+    let person_name = Arc::new(person.name);
+    let person_role = person.role;
     routes
         .load(|resolved, selection| {
             let resolved = resolved.clone();
+            let person_name = Arc::clone(&person_name);
             let response = fetch::json_request(
                 DoubanData,
                 config,
@@ -638,7 +644,7 @@ pub(super) async fn douban_person_listing(
             async move {
                 let response = fetch::send(response?, resolved.0).await?;
                 let data = fetch::json_body(response, fetch::JSON_LIMIT).await?;
-                let listing = catalogues::person_listing(&data, page, person, role)
+                let listing = catalogues::person_listing(&data, page, &person_name, person_role)
                     .map_err(RouteFailure::unavailable)?;
                 let bytes = serde_json::to_vec(&listing)
                     .map_err(|error| RouteFailure::unavailable(Error::internal(error)))?;
