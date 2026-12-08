@@ -9,6 +9,11 @@
   max-width: 52rem;
 }
 
+.person-credits-back {
+  justify-self: start;
+  min-height: 44px;
+}
+
 .person-credits-kicker {
   margin: 0;
   color: var(--accent);

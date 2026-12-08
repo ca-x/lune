@@ -1,4 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
+import type { MouseEvent } from "react";
+import { ArrowLeft } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, query } from "./api";
 import { Empty, Button, Problem } from "./ui";
@@ -54,6 +56,12 @@ export default function PersonCredits() {
     setParams(new URLSearchParams({ q: person, role, page: String(next) }));
   }
 
+  function back(event: MouseEvent<HTMLAnchorElement>) {
+    if (!(window.history.state?.idx > 0) || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    void navigate(-1);
+  }
+
   const items = credits.data?.items ?? [];
   const total = credits.data?.total ?? 0;
   const hasPrevious = page > 1;
@@ -61,6 +69,9 @@ export default function PersonCredits() {
   return (
     <div className="person-credits-page">
       <header className="person-credits-intro">
+        <Link to="/" onClick={back} className="text-action person-credits-back" aria-label={t("返回", "Back")}>
+          <ArrowLeft size={16} aria-hidden />{t("返回", "Back")}
+        </Link>
         <p className="person-credits-kicker">{t("人物作品", "Filmography")}</p>
         <h1>{person ? `「${person}」` : t("按演员或导演查找", "Find an actor or director")}</h1>
         <p>{t(
