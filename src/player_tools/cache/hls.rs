@@ -52,13 +52,42 @@ pub(super) fn media_url(value: &str, base: &Url) -> Result<Url> {
     Ok(url)
 }
 
-/// Return the lowest-bandwidth variant for a master playlist, or parse a media playlist.
+/// Which `#EXT-X-STREAM-INF` variant to cache from a master playlist.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Quality {
+    Lowest,
+    /// Middle variant by bandwidth (lower-middle when the count is even).
+    #[default]
+    Medium,
+    Highest,
+}
+
+impl Quality {
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "lowest" => Some(Self::Lowest),
+            "medium" => Some(Self::Medium),
+            "highest" => Some(Self::Highest),
+            _ => None,
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Lowest => "lowest",
+            Self::Medium => "medium",
+            Self::Highest => "highest",
+        }
+    }
+}
+
+/// Return the preferred variant for a master playlist, or parse a media playlist.
 pub(super) enum Parsed {
     Variant(Url),
     Media(Playlist),
 }
 
-pub(super) fn parse(text: &str, base: &Url) -> Result<Parsed> {
+pub(super) fn parse(text: &str, base: &Url, quality: Quality) -> Result<Parsed> {
     let text = text.trim_start_matches('\u{feff}');
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     if lines.first() != Some(&"#EXTM3U") || lines.len() > 50_000 {
@@ -92,8 +121,17 @@ pub(super) fn parse(text: &str, base: &Url) -> Result<Parsed> {
         variants.push((bandwidth, media_url(next, base)?));
     }
     if !variants.is_empty() {
+        // Stable sort keeps variants without BANDWIDTH (u64::MAX) last, in order.
         variants.sort_by_key(|(bandwidth, _)| *bandwidth);
-        return Ok(Parsed::Variant(variants.swap_remove(0).1));
+        // Rank among variants with a known bandwidth; fall back to all of them.
+        let known = variants.iter().filter(|(b, _)| *b != u64::MAX).count();
+        let pool = if known > 0 { known } else { variants.len() };
+        let index = match quality {
+            Quality::Lowest => 0,
+            Quality::Medium => (pool - 1) / 2,
+            Quality::Highest => pool - 1,
+        };
+        return Ok(Parsed::Variant(variants.swap_remove(index).1));
     }
     if lines
         .iter()
@@ -274,19 +312,39 @@ mod tests {
         Url::parse("https://cdn.example/a/index.m3u8").unwrap()
     }
 
-    #[test]
-    fn master_playlist_selects_the_lowest_bandwidth_variant() {
-        let raw = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nhi.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=200000\nlo.m3u8\n";
-        match parse(raw, &base()).unwrap() {
-            Parsed::Variant(url) => assert_eq!(url.as_str(), "https://cdn.example/a/lo.m3u8"),
+    const MASTER: &str = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nhi.m3u8\n#EXT-X-STREAM-INF:RESOLUTION=1x1\nunknown.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=200000\nlo.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nmid.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=700000\nmidhi.m3u8\n";
+
+    fn pick(raw: &str, quality: Quality) -> String {
+        match parse(raw, &base(), quality).unwrap() {
+            Parsed::Variant(url) => url.as_str().to_owned(),
             _ => panic!("expected variant"),
         }
     }
 
     #[test]
+    fn master_playlist_selects_the_lowest_bandwidth_variant() {
+        assert_eq!(pick(MASTER, Quality::Lowest), "https://cdn.example/a/lo.m3u8");
+    }
+
+    #[test]
+    fn master_playlist_selects_the_lower_middle_variant_for_medium() {
+        // Known: 200k, 500k, 700k, 900k -> lower-middle is 500k.
+        assert_eq!(pick(MASTER, Quality::Medium), "https://cdn.example/a/mid.m3u8");
+        let odd = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3\nc.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2\nb.m3u8\n";
+        assert_eq!(pick(odd, Quality::Medium), "https://cdn.example/a/b.m3u8");
+    }
+
+    #[test]
+    fn master_playlist_selects_the_highest_known_bandwidth_variant() {
+        assert_eq!(pick(MASTER, Quality::Highest), "https://cdn.example/a/hi.m3u8");
+        let unknown = "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1x1\nx.m3u8\n";
+        assert_eq!(pick(unknown, Quality::Highest), "https://cdn.example/a/x.m3u8");
+    }
+
+    #[test]
     fn finished_media_playlist_rewrites_every_url() {
         let raw = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg1.ts\n#EXTINF:4,\nseg2.ts\n#EXT-X-ENDLIST\n";
-        let Parsed::Media(playlist) = parse(raw, &base()).unwrap() else {
+        let Parsed::Media(playlist) = parse(raw, &base(), Quality::default()).unwrap() else {
             panic!("expected media");
         };
         assert_eq!(playlist.assets.len(), 2);
@@ -297,7 +355,7 @@ mod tests {
     #[test]
     fn live_and_encrypted_playlists_are_rejected() {
         assert_eq!(
-            parse("#EXTM3U\n#EXTINF:4,\nseg.ts\n", &base())
+            parse("#EXTM3U\n#EXTINF:4,\nseg.ts\n", &base(), Quality::default())
                 .err()
                 .map(|error| error.1),
             Some("cache_live".into())
@@ -305,7 +363,7 @@ mod tests {
         let encrypted =
             "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k\"\n#EXTINF:4,\nseg.ts\n#EXT-X-ENDLIST\n";
         assert_eq!(
-            parse(encrypted, &base()).err().map(|error| error.1),
+            parse(encrypted, &base(), Quality::default()).err().map(|error| error.1),
             Some("cache_protected".into())
         );
     }

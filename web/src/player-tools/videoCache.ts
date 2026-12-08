@@ -33,6 +33,7 @@ export type CacheList = {
   misses: number;
   retentionDays: number;
   maxParallelPerUser: number;
+  quality: "lowest" | "medium" | "highest";
 };
 
 const base = "/api/video-cache";

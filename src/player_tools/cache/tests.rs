@@ -62,3 +62,24 @@ fn parallel_limit_reads_config_and_clamps_to_active_slots() {
         (DEFAULT_LIMIT, DEFAULT_RETENTION_DAYS, DEFAULT_PER_USER_JOBS)
     );
 }
+
+#[test]
+fn cache_quality_reads_config_and_defaults_to_medium() {
+    assert_eq!(cache_quality(&json!({})), hls::Quality::Medium);
+    assert_eq!(
+        cache_quality(&json!({"VideoCacheConfig": {"quality": "lowest"}})),
+        hls::Quality::Lowest
+    );
+    assert_eq!(
+        cache_quality(&json!({"VideoCacheConfig": {"quality": "Highest"}})),
+        hls::Quality::Highest
+    );
+    assert_eq!(
+        cache_quality(&json!({"VideoCacheConfig": {"quality": "ultra"}})),
+        hls::Quality::Medium
+    );
+    assert_eq!(
+        cache_quality(&json!({"VideoCacheConfig": {"quality": 3}})),
+        hls::Quality::Medium
+    );
+}
