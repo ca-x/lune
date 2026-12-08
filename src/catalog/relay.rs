@@ -183,6 +183,7 @@ async fn cached_vod(
         .ready_manifest(&state.db, &current.username, &grant.s, &grant.a)
         .await
     else {
+        cache.record_miss().await;
         return Ok(None);
     };
     let rendered = rewrite_cache_manifest(&manifest, &assets, &id, &current.username);

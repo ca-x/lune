@@ -19,6 +19,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use futures_util::{StreamExt, stream};
 use std::{
     collections::{HashMap, HashSet},
     env, io,
@@ -120,6 +121,20 @@ fn limits(config: &Value) -> (u64, u64, usize) {
         .filter(|&n| (1..=MAX_ACTIVE).contains(&n))
         .unwrap_or(DEFAULT_PER_USER_JOBS);
     (limit, retention, per_user)
+}
+
+/// One segment gets this long per attempt before it counts as failed.
+const SEGMENT_TIMEOUT: Duration = Duration::from_secs(90);
+const SEGMENT_ATTEMPTS: u32 = 3;
+
+/// Parallel segment downloads follow the site's existing
+/// `VerifiedHlsConcurrency` profile (same mapping as catalog::mirrors).
+fn segment_workers(config: &Value) -> usize {
+    match config["SiteConfig"]["VerifiedHlsConcurrency"].as_str() {
+        Some("low") => 2,
+        Some("high") => 8,
+        _ => 4,
+    }
 }
 
 #[derive(Clone)]
@@ -350,6 +365,27 @@ impl Cache {
         }
     }
     /// Find a ready episode cache for one source and upstream address.
+    /// Playback looked for a cached copy and had to go online instead.
+    pub(crate) async fn record_miss(&self) {
+        self.usage.lock().await.misses += 1;
+    }
+
+    /// Mark an entry as just watched so eviction is truly least-recently-used.
+    async fn touch(&self, db: &sea_orm::DatabaseConnection, user: &str, id: &str) {
+        let Ok(mut job) = get_job(db, user, id).await else {
+            return;
+        };
+        let now = now();
+        // Avoid a DB write on every segment request.
+        if now.saturating_sub(job.accessed) < 60 {
+            return;
+        }
+        job.accessed = now;
+        if let Ok(value) = serde_json::to_value(&job) {
+            let _ = storage::put(db, user, KIND, id, value).await;
+        }
+    }
+
     pub(crate) async fn ready_manifest(
         &self,
         db: &sea_orm::DatabaseConnection,
@@ -373,6 +409,8 @@ impl Cache {
                 continue;
             };
             let assets = job.assets.iter().map(|asset| asset.name.clone()).collect();
+            self.usage.lock().await.hits += 1;
+            self.touch(db, user, &id).await;
             return Ok(Some((id, manifest, assets)));
         }
         Ok(None)
@@ -849,7 +887,12 @@ impl Runner {
         self.permitted(job).await?;
         let path = self.cache.path(&self.id);
         fs::create_dir_all(path.join("media")).await.map_err(disk)?;
-        job.assets.clear();
+        // Keep finished segments from an earlier attempt so a resume skips them.
+        let previous: HashMap<String, Asset> = job
+            .assets
+            .drain(..)
+            .map(|asset| (asset.name.clone(), asset))
+            .collect();
         job.bytes = 0;
         job.ready = false;
         self.checkpoint(job).await?;
@@ -908,17 +951,36 @@ impl Runner {
         job.part = 0;
         job.size = None;
         self.checkpoint(job).await?;
+        let workers = segment_workers(&self.state.config().await?);
         let mut assets = Vec::with_capacity(playlist.assets.len());
         let mut total = 0u64;
         let mut last_checkpoint = tokio::time::Instant::now();
-        for asset in playlist.assets {
+        // `buffered` keeps completion order equal to playlist order, so
+        // progress (part / assets) stays a contiguous prefix.
+        let previous = &previous;
+        let mut downloads = stream::iter(playlist.assets.into_iter().map(|asset| async move {
+            if let Some(done) = previous.get(&asset.name) {
+                let on_disk = fs::metadata(self.cache.media(&self.id).join(&asset.name))
+                    .await
+                    .map(|meta| meta.len())
+                    .ok();
+                if done.bytes > 0 && on_disk == Some(done.bytes) {
+                    let reused = Ok((done.bytes, done.sha256.clone()));
+                    return (asset, reused);
+                }
+            }
+            let result = self.fetch_asset(&asset.url, &asset.name).await;
+            (asset, result)
+        }))
+        .buffered(workers);
+        while let Some((asset, result)) = downloads.next().await {
+            let (bytes, digest) = result?;
             self.permitted(job).await?;
-            let name = asset.name.clone();
             let kind = asset.kind;
-            let (bytes, digest) = self.fetch_asset(&asset.url, &name, job).await?;
             total = total.saturating_add(bytes);
+            job.bytes = total;
             assets.push(Asset {
-                name,
+                name: asset.name,
                 bytes,
                 sha256: digest,
             });
@@ -1034,21 +1096,31 @@ impl Runner {
         Ok(())
     }
 
-    async fn fetch_asset(
-        &self,
-        url: &url::Url,
-        name: &str,
-        job: &mut Job,
-    ) -> Result<(u64, String)> {
+    /// Download one asset with a per-attempt timeout and bounded retries.
+    /// Oversized assets fail immediately; retrying cannot fix them.
+    async fn fetch_asset(&self, url: &url::Url, name: &str) -> Result<(u64, String)> {
+        let mut last = network();
+        for attempt in 0..SEGMENT_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(500 << attempt)).await;
+            }
+            match tokio::time::timeout(SEGMENT_TIMEOUT, self.download_asset(url, name)).await {
+                Ok(Ok(done)) => return Ok(done),
+                Ok(Err(error)) if error.0 == StatusCode::PAYLOAD_TOO_LARGE => return Err(error),
+                Ok(Err(error)) => last = error,
+                Err(_) => last = network(),
+            }
+        }
+        Err(last)
+    }
+
+    async fn download_asset(&self, url: &url::Url, name: &str) -> Result<(u64, String)> {
         let path = self.cache.media(&self.id).join(name);
         let temporary = path.with_extension("part");
         let (_, mut response) = self.fetch(url).await?;
         let mut file = File::create(&temporary).await.map_err(disk)?;
         let mut hasher = Sha256::new();
         let mut bytes = 0u64;
-        let mut reported = 0u64;
-        let base = job.bytes;
-        let mut last_checkpoint = tokio::time::Instant::now();
         while let Some(chunk) = response.chunk().await.map_err(|_| network())? {
             bytes = bytes.saturating_add(chunk.len() as u64);
             if bytes > MAX_ASSET_BYTES {
@@ -1056,17 +1128,7 @@ impl Runner {
             }
             hasher.update(&chunk);
             file.write_all(&chunk).await.map_err(disk)?;
-            if bytes - reported >= 2 * 1024 * 1024 {
-                reported = bytes;
-                job.bytes = base.saturating_add(bytes);
-                self.permitted(job).await?;
-                if last_checkpoint.elapsed() >= Duration::from_secs(3) {
-                    last_checkpoint = tokio::time::Instant::now();
-                    self.checkpoint(job).await?;
-                }
-            }
         }
-        job.bytes = base.saturating_add(bytes);
         file.sync_all().await.map_err(disk)?;
         fs::rename(&temporary, &path).await.map_err(disk)?;
         Ok((bytes, format!("{:x}", hasher.finalize())))
@@ -1374,6 +1436,7 @@ async fn manifest(
     let mut usage = cache.usage.lock().await;
     usage.hits += 1;
     drop(usage);
+    cache.touch(&state.db, &user.username, &id).await;
     let rendered = rewrite_manifest(&manifest, &job.assets, &id, &user.username);
     let bytes = rendered.as_bytes();
     Response::builder()
