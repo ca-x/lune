@@ -122,6 +122,16 @@ fn limits(config: &Value) -> (u64, u64, usize) {
     (limit, retention, per_user)
 }
 
+/// HLS variant preference for cached copies; defaults to medium.
+fn cache_quality(config: &Value) -> hls::Quality {
+    config
+        .get("VideoCacheConfig")
+        .and_then(|c| c.get("quality"))
+        .and_then(Value::as_str)
+        .and_then(hls::Quality::from_name)
+        .unwrap_or_default()
+}
+
 #[derive(Clone)]
 pub(crate) struct Cache {
     root: PathBuf,
@@ -600,7 +610,9 @@ async fn list(
     headers: HeaderMap,
 ) -> Reply {
     let cache = authorize(&state, &user, &scope, &headers).await?;
-    let (limit, retention, per_user) = limits(&state.config().await?);
+    let config = state.config().await?;
+    let (limit, retention, per_user) = limits(&config);
+    let quality = cache_quality(&config).name();
     let mut results = Vec::new();
     let mut bytes = 0u64;
     let mut ready = 0u64;
@@ -655,6 +667,7 @@ async fn list(
         "misses": misses,
         "retentionDays": retention,
         "maxParallelPerUser": per_user,
+        "quality": quality,
     })))
 }
 
@@ -876,7 +889,8 @@ impl Runner {
                     return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "cache_large".into()));
                 }
                 let text = String::from_utf8_lossy(&bytes);
-                match hls::parse(&text, &final_url)? {
+                let quality = cache_quality(&self.state.config().await.unwrap_or_default());
+                match hls::parse(&text, &final_url, quality)? {
                     hls::Parsed::Variant(url) => {
                         target = url;
                         continue;

@@ -211,6 +211,21 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
               "允许同一账号同时缓存多集；总并发仍受全局缓存任务上限约束。",
               "Lets one account cache multiple episodes at once; total concurrency is still bounded by the global job limit.",
             )}</small>
+            <label>
+              {t("缓存画质", "Cache quality")}
+              <select
+                value={["lowest", "medium", "highest"].includes(String(cache?.quality)) ? String(cache?.quality) : "medium"}
+                onChange={(event) => changeCache({ quality: event.target.value })}
+              >
+                <option value="lowest">{t("最低画质", "Lowest")}</option>
+                <option value="medium">{t("中等画质", "Medium")}</option>
+                <option value="highest">{t("最高画质", "Highest")}</option>
+              </select>
+            </label>
+            <small>{t(
+              "多码率 HLS 视频缓存时选择的清晰度。",
+              "Which bitrate variant to cache for multi-bitrate HLS videos.",
+            )}</small>
           </fieldset>
         </TabPanel>
         <TabPanel id="subscriptions" shouldForceMount>
