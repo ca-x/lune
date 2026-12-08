@@ -38,7 +38,7 @@ function fixedTarget(provider: Catalogue, path: string) {
     if (pathname === "/api/douban/categories") {
       const format = p.get("format");
       const category = kind === "movie" ? p.get("label") : format === "综艺" ? "show" : "tv";
-      const type = kind === "movie" ? "全部" : format === "动漫" ? "tv_animation" : category;
+      const type = kind === "movie" ? p.get("region") || "全部" : format === "动漫" ? "tv_animation" : category;
       const url = new URL(
         `https://m.douban.com/rexxar/api/v2/subject/recent_hot/${kind}`,
       );
@@ -52,11 +52,20 @@ function fixedTarget(provider: Catalogue, path: string) {
     }
     if (pathname === "/api/douban/recommends") {
       const url = new URL(`https://m.douban.com/rexxar/api/v2/${kind}/recommend`);
-      const format = p.get("format"), region = p.get("region");
+      const filter = (key: string) => {
+        const value = p.get(key)?.trim();
+        return value && value !== "all" && value !== "全部" ? value : undefined;
+      };
+      const category = filter("category"), format = filter("format"),
+        region = filter("region"), platform = filter("platform");
+      const selected = { 地区: region, 平台: platform, 形式: format, 类型: category };
+      const tags = new Set([category, format, filter("label"), region, filter("year"), platform].filter(Boolean));
+      const sort = p.get("sort");
       url.search = new URLSearchParams({
         refresh: "0", start, count: "20",
-        selected_categories: JSON.stringify({ ...(region && { 地区: region }), ...(format && { 形式: format }) }),
-        uncollect: "false", score_range: "0,10", tags: [format, region].filter(Boolean).join(","), sort: "T",
+        selected_categories: JSON.stringify(selected),
+        uncollect: "false", score_range: "0,10", tags: [...tags].join(","),
+        sort: sort && sort !== "all" && sort !== "none" ? sort : "T",
       }).toString();
       return url;
     }

@@ -164,7 +164,28 @@ pub(super) async fn douban_categories(
 ) -> Result<Response> {
     let config = Provider::Douban.config(&state).await?;
     let page = page(params.page)?;
-    let url = chart_url(&params, page)?;
+    let (url, list) = if matches!(params.kind, Media::Movie)
+        && params.label.as_deref().or(params.category.as_deref()) == Some("冷门佳片")
+        && params.year.is_none()
+        && params.genre.is_none()
+    {
+        let mut url = Url::parse("https://m.douban.com/rexxar/api/v2/subject/recent_hot/movie")
+            .expect("official movie chart URL");
+        let region = params.region.as_deref().or(params.filter.as_deref());
+        let region = match region {
+            None | Some("" | "all") => "全部",
+            Some(value) => input(value, 40)?,
+        };
+        url.query_pairs_mut().extend_pairs([
+            ("category", "冷门佳片"),
+            ("type", region),
+            ("start", &((page - 1) * PAGE_SIZE).to_string()),
+            ("limit", &PAGE_SIZE.to_string()),
+        ]);
+        (url, DoubanList::RecentHot)
+    } else {
+        (chart_url(&params, page)?, DoubanList::Chart)
+    };
     let listing = provider_routes::douban_listing(
         &state,
         &user.username,
@@ -172,7 +193,7 @@ pub(super) async fn douban_categories(
         params.route,
         url,
         page,
-        DoubanList::Chart,
+        list,
     )
     .await?;
     Ok(listing.conditional_response(&headers))
@@ -439,6 +460,7 @@ pub(super) enum DoubanList {
     ChildMovies,
     Recommendations,
     Person,
+    RecentHot,
 }
 
 pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<Listing> {

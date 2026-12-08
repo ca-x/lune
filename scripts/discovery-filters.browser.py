@@ -1,101 +1,123 @@
 #!/usr/bin/env python3
-"""Check Douban tag filters on the discovery page."""
+"""Verify Discover filters in Chromium against live Douban and the custom proxy path."""
 
+import json
 import re
-import sys
-from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 
-sys.dont_write_bytecode = True
-from smoke import CONFIG, arguments, check, setup
-
-spec = __import__('importlib.util', fromlist=['util']).spec_from_file_location(
-    'browser_smoke', Path(__file__).with_name('browser-smoke.py'))
-smoke = __import__('importlib.util', fromlist=['util']).module_from_spec(spec)
-spec.loader.exec_module(smoke)
+from playwright.sync_api import expect, sync_playwright
+from smoke import CONFIG, arguments, setup
 
 
 def run(args, playwright):
     with setup(args.binary) as (app, upstream):
         app.login().close()
+        config = app.client.json(CONFIG)
+        config['SiteConfig']['DoubanProxyType'] = 'direct'
+        app.client.json(CONFIG, method='PUT', data=config)
         browser = playwright.chromium.launch(executable_path=args.chromium)
         try:
-            page = browser.new_page(base_url=app.client.origin, locale='zh-CN', viewport={'width': 1280, 'height': 900})
-            page.set_default_timeout(15_000)
-            page.goto('/login')
-            page.get_by_label('用户名', exact=True).fill(app.owner)
-            page.get_by_label('密码', exact=True).fill(app.secret)
-            page.get_by_role('button', name='登录', exact=True).click()
-            page.get_by_role('heading', name='片库', exact=True).wait_for()
-            page.goto('/discover?provider=douban&kind=movie&view=tags')
-            page.get_by_role('heading', name='电影', exact=True).wait_for()
-            rows = page.locator('.discovery-filter-row')
-            labels = rows.locator(':scope > span').all_inner_texts()
-            print('INFO  filter rows', labels, flush=True)
-            assert '地区' in labels and '年代' in labels and '类型' in labels, labels
-            from urllib.parse import quote
+            context = browser.new_context(base_url=app.client.origin, locale='zh-CN', service_workers='block')
+            context.add_cookies([{'name': c.name, 'value': c.value, 'url': app.client.origin} for c in app.client.cookies])
+            page = context.new_page()
+            page.set_default_timeout(20_000)
+            nav = page.get_by_role('navigation', name='内容服务')
+            results = page.get_by_role('list', name='发现结果')
 
-            def check_url(params, label):
-                url = '/discover?provider=douban&kind=movie&view=tags&' + '&'.join(
-                    f'{key}={quote(value)}' for key, value in params.items())
-                page.goto(url)
-                page.wait_for_timeout(1400)
-                count = page.locator('.discovery-card').count()
-                print(f'INFO  {label} cards={count}', flush=True)
-                check(count > 0, f'{label} returned nothing')
+            def row(name):
+                return page.get_by_role('group', name=name, exact=True)
 
-            for label, params in [
-                ('region=中国大陆', {'region': '中国大陆'}),
-                ('region=日本', {'region': '日本'}),
-                ('year=2024', {'year': '2024'}),
-                ('year=2010年代', {'year': '2010年代'}),
-                ('genre=喜剧', {'tagGenre': '喜剧'}),
-                ('genre=恐怖', {'tagGenre': '恐怖'}),
-                ('中国大陆+2024', {'region': '中国大陆', 'year': '2024'}),
-                ('中国大陆+喜剧', {'region': '中国大陆', 'tagGenre': '喜剧'}),
-                ('2024+喜剧', {'year': '2024', 'tagGenre': '喜剧'}),
-                ('日本+恐怖', {'region': '日本', 'tagGenre': '恐怖'}),
-                ('中国大陆+2024+喜剧', {'region': '中国大陆', 'year': '2024', 'tagGenre': '喜剧'}),
-                ('日本+2010年代+科幻', {'region': '日本', 'year': '2010年代', 'tagGenre': '科幻'}),
-                ('中国大陆+2024+恐怖', {'region': '中国大陆', 'year': '2024', 'tagGenre': '恐怖'}),
-            ]:
-                check_url(params, label)
+            def choose(group, option):
+                button = row(group).get_by_role('button', name=option, exact=True)
+                button.click()
+                expect(button).to_have_attribute('aria-pressed', 'true')
 
-            # One real click to verify the UI writes combined filters to the URL.
-            page.goto('/discover?provider=douban&kind=movie&view=tags')
-            page.locator('.discovery-card').first.wait_for()
-            row = page.locator('.discovery-filter-row').filter(has=page.get_by_text('地区', exact=True)).first
-            row.get_by_role('button', name='中国大陆', exact=True).click()
-            page.wait_for_timeout(800)
-            row = page.locator('.discovery-filter-row').filter(has=page.get_by_text('年代', exact=True)).first
-            row.get_by_role('button', name='2024', exact=True).click()
-            page.wait_for_timeout(800)
-            params = page.evaluate("Object.fromEntries(new URLSearchParams(location.search))")
-            print('INFO  clicked URL', params, flush=True)
-            check(params.get('region') == '中国大陆' and params.get('year') == '2024', 'click did not keep both filters')
+            def go(**params):
+                page.goto('/discover?' + urlencode({'provider': 'douban', **params}))
 
-            # Default click opens the catalogue details; with the site option
-            # enabled the same card opens library search.
-            page.goto('/discover?provider=douban&kind=movie&view=tags')
-            page.locator('.discovery-card').first.wait_for()
-            card = page.locator('.discovery-card').first
-            print('INFO  card href default', card.get_attribute('href') or card.evaluate('el => el.tagName'), flush=True)
-            config = app.client.json(CONFIG)
+            def matching_cards(label, year, region, genre):
+                cards = results.locator('.discovery-subtitle')
+                cards.first.wait_for()
+                entries = [text.split(' / ') for text in cards.all_text_contents()]
+                assert all(item[0][:4].isdigit() and year(int(item[0][:4])) for item in entries), (label, entries)
+                assert any(len(item) >= 3 and region in item[1] and genre in item[2] for item in entries), (label, entries)
+                print(f'PASS live {label}: {len(entries)} cards', flush=True)
+
+            go(kind='movie', view='tags', chart='喜剧')
+            choose('地区', '中国大陆')
+            choose('年代', '2024')
+            matching_cards('电影：中国大陆 + 2024 + 喜剧', lambda year: year == 2024, '中国大陆', '喜剧')
+            assert parse_qs(urlsplit(page.url).query)['tagGenre'] == ['喜剧']
+            page.reload()
+            expect(row('题材').get_by_role('button', name='喜剧', exact=True)).to_have_attribute('aria-pressed', 'true')
+
+            nav.get_by_role('link', name='剧集', exact=True).click()
+            expect(row('题材').get_by_role('button', name='古装', exact=True)).to_be_visible()
+            expect(row('题材').get_by_role('button', name='纪录片', exact=True)).to_have_count(0)
+            go(kind='tv', region='中国大陆', year='2024', tagGenre='古装')
+            matching_cards('剧集：中国大陆 + 2024 + 古装', lambda year: year == 2024, '中国大陆', '古装')
+            choose('内容类型', '综艺')
+            expect(row('题材').get_by_role('button', name='古装', exact=True)).to_have_count(0)
+            assert 'tagGenre' not in parse_qs(urlsplit(page.url).query)
+            choose('题材', '真人秀')
+            matching_cards('综艺：中国大陆 + 2024 + 真人秀', lambda year: year == 2024, '中国大陆', '真人秀')
+            choose('内容类型', '动漫')
+            expect(row('题材')).to_have_count(0)
+            choose('地区', '日本')
+            matching_cards('动漫：日本 + 2024', lambda year: year == 2024, '日本', '动画')
+
+            nav.get_by_role('link', name='纪录片', exact=True).click()
+            expect(row('题材')).to_have_count(0)
+            expect(row('内容类型')).to_have_count(0)
+            choose('地区', '英国')
+            choose('年代', '2010 年代')
+            choose('分类', '豆瓣高分')
+            matching_cards('纪录片：英国 + 2010 年代 + 豆瓣高分', lambda year: 2010 <= year <= 2019, '英国', '纪录片')
+            choose('分类', '全部')
+            page.reload()
+            expect(row('分类').get_by_role('button', name='全部', exact=True)).to_have_attribute('aria-pressed', 'true')
+
+            go(kind='movie', chart='冷门佳片', region='日本', year='2024', tagGenre='科幻')
+            expect(row('年代')).to_have_count(0)
+            expect(row('题材')).to_have_count(0)
+            results.locator('.discovery-card').first.wait_for()
+            print('PASS live 冷门佳片：日本', flush=True)
+
             config['SiteConfig']['DiscoveryDirectSearch'] = True
             app.client.json(CONFIG, method='PUT', data=config)
             page.reload()
-            page.locator('.discovery-card').first.wait_for()
-            href = page.locator('.discovery-card').first.get_attribute('href')
-            print('INFO  card href direct', href, flush=True)
-            check(href and href.startswith('/search?q='), f'direct search link missing: {href}')
+            expect(results.locator('.discovery-card').first).to_have_attribute('href', re.compile(r'^/search\?q='))
             config['SiteConfig']['DiscoveryDirectSearch'] = False
             app.client.json(CONFIG, method='PUT', data=config)
-            print('PASS  Douban tag filter rows and direct search option', flush=True)
+
+            proxy = upstream.origin + '/discovery-proxy?url='
+            page.evaluate('([key, address]) => localStorage.setItem(key, JSON.stringify({doubanData: {mode: "custom", address}}))',
+                          [f'lune.provider-routes.v1.{app.owner}', proxy])
+            captured = []
+
+            def custom(route):
+                target = urlsplit(parse_qs(urlsplit(route.request.url).query)['url'][0])
+                captured.append((target.path, parse_qs(target.query)))
+                route.fulfill(json={'items': [{'id': '123', 'type': 'tv', 'title': '代理纪录片'}]},
+                              headers={'Access-Control-Allow-Origin': '*'})
+
+            page.route('**/discovery-proxy?*', custom)
+            go(kind='tv', genre='documentary', region='英国', year='2010年代', chart='豆瓣高分')
+            expect(results.get_by_text('代理纪录片', exact=True)).to_be_visible()
+            path, params = captured[-1]
+            assert path == '/rexxar/api/v2/tv/recommend', path
+            assert params['tags'] == ['纪录片,英国,2010年代'] and params['sort'] == ['S'], params
+            assert json.loads(params['selected_categories'][0]) == {'类型': '纪录片', '地区': '英国'}, params
+            go(kind='movie', chart='冷门佳片', region='日本')
+            expect(results.get_by_text('代理纪录片', exact=True)).to_be_visible()
+            path, params = captured[-1]
+            assert path == '/rexxar/api/v2/subject/recent_hot/movie', path
+            assert params['category'] == ['冷门佳片'] and params['type'] == ['日本'], params
+            print('PASS custom proxy preserves country, decade, category and sort', flush=True)
         finally:
             browser.close()
 
 
 if __name__ == '__main__':
-    args = arguments(__doc__, browser=True)
-    from playwright.sync_api import sync_playwright
     with sync_playwright() as driver:
-        run(args, driver)
+        run(arguments(__doc__, browser=True), driver)
