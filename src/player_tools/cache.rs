@@ -4,7 +4,7 @@ mod hls;
 use crate::{
     AppState, Error,
     account::{self, User},
-    catalog::{self, EpisodeAddress},
+    catalog::{self, EpisodeAddress, user_agent},
     plugins, storage,
 };
 use axum::{
@@ -1072,7 +1072,7 @@ impl Runner {
                 .http
                 .get(target.clone())
                 .header(header::ACCEPT_ENCODING, "identity")
-                .header(header::USER_AGENT, &self.asset.source.ua)
+                .header(header::USER_AGENT, user_agent(&self.asset.source.ua))
                 .send()
                 .await
                 .map_err(|_| network())?;

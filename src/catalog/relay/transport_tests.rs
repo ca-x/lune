@@ -2,6 +2,42 @@ use super::*;
 use axum::{Router, routing::get};
 
 #[tokio::test]
+async fn subscription_requests_always_carry_a_user_agent() {
+    let default_agent = DEFAULT_USER_AGENT;
+    let custom_agent = "configured-client";
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = Url::parse(&format!("http://{}/", socket.local_addr().unwrap())).unwrap();
+    let upstream = Router::new().route(
+        "/feed",
+        get(move |headers: HeaderMap| {
+            let default_agent = default_agent.to_owned();
+            async move {
+                let agent = headers
+                    .get(header::USER_AGENT)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default();
+                assert!(agent == default_agent || agent == custom_agent);
+                agent.to_owned()
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(socket, upstream).await.unwrap() });
+    let relay = Relay::default();
+    let target = base.join("feed").unwrap();
+    let (_, response) = relay
+        .document(Some(&target), "", target.clone())
+        .await
+        .unwrap();
+    assert_eq!(response.text().await.unwrap(), DEFAULT_USER_AGENT);
+    let (_, response) = relay
+        .document(Some(&target), custom_agent, target.clone())
+        .await
+        .unwrap();
+    assert_eq!(response.text().await.unwrap(), custom_agent);
+    server.abort();
+}
+
+#[tokio::test]
 async fn configured_source_honors_process_proxy_and_local_sources_stay_direct() {
     const CHILD_ORIGIN: &str = "LUNE_TEST_RELAY_CHILD_ORIGIN";
     // Run the client in a child so concurrent tests never share changed proxy variables.

@@ -39,6 +39,18 @@ use url::Url;
 
 type Params = HashMap<String, String>;
 type Result<T> = std::result::Result<T, Failure>;
+
+pub(crate) const DEFAULT_USER_AGENT: &str = concat!("Lune/", env!("CARGO_PKG_VERSION"));
+
+pub(crate) fn user_agent(configured: &str) -> &str {
+    let configured = configured.trim();
+    if configured.is_empty() {
+        DEFAULT_USER_AGENT
+    } else {
+        configured
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Failure(StatusCode, &'static str);
 impl From<Failure> for crate::Error {
@@ -616,7 +628,7 @@ impl Catalog {
     ) -> std::result::Result<reqwest::Response, crate::Error> {
         Ok(self
             .relay
-            .response(Some(configured), "", address, Some(headers))
+            .response(Some(configured), DEFAULT_USER_AGENT, address, Some(headers))
             .await?
             .1)
     }

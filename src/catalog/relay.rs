@@ -1,8 +1,8 @@
 //! Session-bound media grants. Only the server can mint a URL for a stream or manifest child.
-use super::mirrors;
 use super::{
     AppState, Failure, Result, Source, Sources, StatusCode, UPSTREAM, Url, http_failure, url,
 };
+use super::{DEFAULT_USER_AGENT, mirrors, user_agent};
 use crate::account::parental::{MediaType, SearchRules};
 use axum::{
     body::{Body, HttpBody},
@@ -550,9 +550,7 @@ impl Relay {
                 return Err(DENIED);
             }
             let mut request = origins.for_hop(configured, &target)?.get(target.clone());
-            if !ua.is_empty() {
-                request = request.header(header::USER_AGENT, ua);
-            }
+            request = request.header(header::USER_AGENT, user_agent(ua));
             if let Some(headers) = media_headers {
                 request = request.header(header::ACCEPT_ENCODING, "identity");
                 // Rewriting playlist links changes the byte offsets. Ranges only apply to
@@ -596,9 +594,7 @@ impl Relay {
         if let Some(range) = range {
             request = request.header(header::RANGE, range);
         }
-        if !ua.is_empty() {
-            request = request.header(header::USER_AGENT, ua);
-        }
+        request = request.header(header::USER_AGENT, user_agent(ua));
         request.send().await.map_err(http_failure)
     }
     fn manifest(
@@ -905,7 +901,7 @@ pub(super) async fn serve(
 
 async fn poster(relay: &Relay, target: Url) -> Result<Response> {
     const MAX_POSTER: usize = 2 * 1024 * 1024;
-    let (_, mut origin) = relay.document(None, "", target).await?;
+    let (_, mut origin) = relay.document(None, DEFAULT_USER_AGENT, target).await?;
     let kind = media_type(&origin);
     if !origin.status().is_success()
         || !matches!(
