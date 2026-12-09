@@ -110,7 +110,7 @@
   max-height: clamp(13rem, calc(100svh - 14rem), 51rem);
   border-radius: 0.85rem;
   overflow: clip;
-  container-type: inline-size;
+  container: cinema-player / inline-size;
 }
 .cinema-heading + .cinema-playback .art-media {
   border-start-start-radius: 0;
@@ -300,7 +300,8 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
   pointer-events: none;
 }
 .art-media .art-control.art-control-lune { padding: 0; }
-.art-lune-buttons { display: flex; align-items: center; }
+.art-lune-buttons,
+.art-lune-tool-shortcuts { display: flex; align-items: center; }
 .art-media .art-lune-buttons {
   position: relative;
   z-index: 90;
@@ -308,6 +309,7 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
 .art-lune-buttons button {
   display: grid;
   place-items: center;
+  flex: none;
   inline-size: 44px;
   block-size: 44px;
   padding: 0;
@@ -379,18 +381,24 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
 }
 .art-lune-panel-header button svg,
 .art-lune-panel .pt-jump svg { fill: none; }
+.art-lune-buttons .art-lune-compact-settings,
+.art-lune-settings-nav { display: none; }
 .art-lune-settings-nav {
-  display: flex;
   flex-wrap: wrap;
-  gap: 0.25rem;
-  padding: 0 0.7rem 0.6rem;
+  gap: 0.5rem;
+  padding: 0 0.5rem 0.6rem;
 }
 .art-lune-settings-nav button {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
   min-height: 44px;
+  padding: 0;
   border-color: transparent;
   color: var(--muted);
   background: transparent;
 }
+.art-lune-settings-nav button svg { fill: none; }
 .art-lune-settings-nav button[aria-pressed="true"] {
   border-color: var(--line);
   background: var(--bg);
@@ -414,25 +422,24 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
 .art-danmu-settings[open] { padding-block-end: 0.65rem; }
 .art-danmu-settings form { margin-block-start: 0.55rem; }
 .art-danmu-settings textarea { inline-size: 100%; resize: vertical; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 0.55rem; padding: 0.45rem 0.68rem; }
-@container (max-width: 25rem) {
-  .art-media .art-video-player .art-control-time { display: none; }
+@container cinema-player (max-width: 34rem) {
+  .art-lune-tool-shortcuts { display: none; }
+  .art-lune-buttons .art-lune-compact-settings { display: grid; }
+  .art-lune-settings-nav { display: flex; }
+}
+@container cinema-player (max-width: 27rem) {
   .art-media .art-lune-panel {
     inset-inline: calc(0.4rem + var(--cinema-safe-left)) calc(0.4rem + var(--cinema-safe-right));
+    inset-block: calc(0.4rem + var(--cinema-safe-top)) calc(3.5rem + var(--cinema-safe-bottom));
     inline-size: auto;
+    max-block-size: none;
   }
-  .cinema-stage:is([data-web-fullscreen], :fullscreen) .art-video-player .art-controls {
-    flex-wrap: wrap;
-    height: auto;
-  }
-  .cinema-stage:is([data-web-fullscreen], :fullscreen) .art-video-player .art-controls .art-controls-right {
-    margin-inline-start: auto;
-  }
-  .cinema-stage:is([data-web-fullscreen], :fullscreen) .art-video-player .art-control-time {
-    display: flex;
+  .art-media .art-video-player .art-bottom .art-controls .art-controls-left .art-control-time {
     position: absolute;
-    inset-inline-start: 0;
+    inset-inline-start: var(--art-padding);
     inset-block-end: calc(100% + var(--art-bottom-gap) + var(--art-progress-height));
-    min-block-size: 1.5rem;
+    block-size: auto;
+    padding: 0;
     pointer-events: none;
     font-variant-numeric: tabular-nums;
   }

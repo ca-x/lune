@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Clapperboard, Download, Gauge, MessageSquareText, Pin, X } from "lucide-react";
+import { Clapperboard, Download, Gauge, MessageSquareText, Pin, Settings2, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { useText } from "./preferences";
@@ -103,14 +103,16 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
     { id: "playback", label: t("播放与缓冲", "Playback and buffering"), Icon: Gauge },
     { id: "skip", label: t("片头片尾", "Intro & outro"), Icon: Clapperboard },
     ...(capabilities.data?.download ? [{ id: "offline" as const, label: t("视频下载", "Video downloads"), Icon: Download }] : []),
+    ...(danmuEnabled ? [{ id: "danmu" as const, label: t("弹幕", "Danmu"), Icon: MessageSquareText }] : []),
   ];
-  const pageLabel = (page?: SettingsPage) =>
-    page === "danmu" ? t("弹幕", "Danmu") : nav.find((item) => item.id === page)?.label ?? t("播放器设置", "Player settings");
+  const settingsLabel = t("播放器设置", "Player settings");
+  const pinLabel = t("固定播放控件", "Keep controls visible");
   useEffect(() => {
     if (open === "danmu" && !danmuEnabled) setOpen(undefined);
   }, [danmuEnabled, open]);
   return (
     <>
+      <div className="art-lune-tool-shortcuts">
         {nav.map(({ id: page, label, Icon }) => (
           <button key={page} type="button" title={label} aria-label={label}
             aria-expanded={open === page} aria-controls={id}
@@ -118,27 +120,36 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
             <Icon size={18} aria-hidden="true" />
           </button>
         ))}
-        {danmuEnabled && (
-          <button type="button" title={t("弹幕", "Danmu")} aria-label={t("弹幕", "Danmu")}
-            aria-expanded={open === "danmu"} aria-controls={id}
-            onClick={(event) => toggle("danmu", event.currentTarget)}>
-            <MessageSquareText size={18} aria-hidden="true" />
-          </button>
-        )}
         <button type="button" className="pt-pin" aria-pressed={pinned}
-          title={t("固定播放控件", "Keep controls visible")} aria-label={t("固定播放控件", "Keep controls visible")}
-          onClick={togglePin}>
+          title={pinLabel} aria-label={pinLabel} onClick={togglePin}>
           <Pin size={18} aria-hidden="true" />
         </button>
+      </div>
+      <button type="button" className="art-lune-compact-settings" title={settingsLabel} aria-label={settingsLabel}
+        aria-expanded={panelOpen} aria-controls={id}
+        onClick={(event) => panelOpen ? close() : toggle("playback", event.currentTarget)}>
+        <Settings2 size={18} aria-hidden />
+      </button>
       {createPortal(
         <section className="art-lune-panel player-tools" hidden={!panelOpen} id={id} aria-labelledby={`${id}-title`}
           onClick={(event) => event.stopPropagation()}>
           <div className="art-lune-panel-header">
             <h2 id={`${id}-title`} ref={heading} tabIndex={-1}>
-              {pageLabel(open)}
+              {nav.find((item) => item.id === open)?.label ?? settingsLabel}
             </h2>
             <button type="button" aria-label={t("关闭设置", "Close settings")} onClick={close}>
               <X size={17} aria-hidden />
+            </button>
+          </div>
+          <div className="art-lune-settings-nav" role="group" aria-label={settingsLabel}>
+            {nav.map(({ id: page, label, Icon }) => (
+              <button key={page} type="button" title={label} aria-label={label}
+                aria-pressed={open === page} onClick={() => setOpen(page)}>
+                <Icon size={18} aria-hidden />
+              </button>
+            ))}
+            <button type="button" aria-pressed={pinned} title={pinLabel} aria-label={pinLabel} onClick={togglePin}>
+              <Pin size={18} aria-hidden />
             </button>
           </div>
           <PlaybackPanel {...props} account={account} strategy={strategy} systemSaving={systemSaving}

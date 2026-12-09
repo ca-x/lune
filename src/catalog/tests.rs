@@ -30,6 +30,41 @@ fn reads_legacy_aliases_and_preserves_category_id_type() {
 }
 
 #[test]
+fn mixed_source_search_preserves_adult_classification() {
+    let mut config = json!({
+        "api_site": {"mixed": {"api": "https://cms.test/api"}},
+        "SiteConfig": {"ShowAdultContent": false, "DisableYellowFilter": true}
+    });
+    let restricted = Sources::new(&config, "viewer");
+    config["SiteConfig"]["ShowAdultContent"] = json!(true);
+    let allowed = Sources::new(&config, "viewer");
+    let site = restricted.site("mixed").unwrap();
+
+    for (category, class, adult) in [
+        ("喜剧片", "喜剧,爱情,情色", true),
+        ("写真热舞", "", true),
+        ("寫真熱舞", "", true),
+        ("喜剧片", "喜剧,爱情", false),
+    ] {
+        let row = json!({
+            "vod_id": 1,
+            "vod_name": "Fixture",
+            "vod_play_url": "https://media.test/feature.m3u8",
+            "type_name": category,
+            "vod_class": class,
+        });
+        let search_result = cms::video(site, &row, false).unwrap();
+        assert_eq!(restricted.permits_item(site, &row), !adult, "{row}");
+        assert_eq!(
+            restricted.permits_item(site, &search_result),
+            !adult,
+            "{search_result}"
+        );
+        assert!(allowed.permits_item(site, &search_result));
+    }
+}
+
+#[test]
 fn handles_empty_results_and_generates_only_one_search_variant() {
     let s = Source::default();
     assert!(cms::video(&s, &json!({"vod_id":2,"vod_name":"no stream"}), false).is_none());

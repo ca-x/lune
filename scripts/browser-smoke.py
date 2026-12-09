@@ -368,6 +368,7 @@ def desktop(page, app, upstream):
     config.update(upstream.config())
     check(page.request.put(CONFIG, data=config).ok, 'fixture configuration upload failed')
     page.reload()
+    page.get_by_role('tab', name='Search', exact=True).click()
     page.get_by_role('spinbutton', name='Search pages per source').fill('4')
     with page.expect_response(lambda r: urlsplit(r.url).path == CONFIG and r.request.method == 'PUT') as saved:
         page.get_by_role('button', name='Save configuration').click()
@@ -466,7 +467,23 @@ def mobile(page, app, upstream):
     }''')
     play(page, 'Mobile MP4', mobile=True)
     web_fullscreen = page.get_by_role('button', name='网页全屏', exact=True)
-    web_fullscreen.press('Enter')
+    player = page.locator('.art-media')
+    for width in (320, 375, 390):
+        page.set_viewport_size({'width': width, 'height': 844})
+        for label in ('播放器设置', '网页全屏', '全屏'):
+            button = page.get_by_role('button', name=label, exact=True)
+            bounds = button.bounding_box()
+            frame = player.bounding_box()
+            assert bounds and frame, f'{label} missing at {width}px'
+            assert bounds['width'] >= 44 and bounds['height'] >= 44
+            assert frame['x'] <= bounds['x'] <= frame['x'] + frame['width'] - bounds['width'] + 1
+    settings = page.get_by_role('button', name='播放器设置', exact=True)
+    settings.click()
+    panel = page.locator('.art-lune-panel')
+    panel.get_by_role('button', name='片头片尾', exact=True).click()
+    expect(panel.get_by_role('heading', name='片头片尾')).to_be_visible()
+    panel.get_by_role('button', name='关闭设置').click()
+    web_fullscreen.click()
     stage = page.locator('.cinema-stage[data-web-fullscreen]')
     fit = stage.get_by_role('button', name='铺满画面', exact=True)
     expect(stage.locator('.art-control-time')).to_be_visible()
