@@ -83,7 +83,7 @@ fn url(value: &str) -> Result<Url> {
 #[derive(Default, Clone)]
 pub(crate) struct Source {
     mirrors: Option<Arc<mirrors::Policy>>,
-    personal_revision: Option<Arc<str>>,
+    pub(crate) personal_revision: Option<Arc<str>>,
     pub(crate) key: String,
     disabled: bool,
     pub(crate) adult: bool,

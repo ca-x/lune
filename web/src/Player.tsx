@@ -33,7 +33,7 @@ import { useChildContent } from "./childContent";
 import { usePlaybackPoster } from "./catalogPosters";
 import { Button, Empty, Problem, Waiting } from "./ui";
 import { useEnabledSourceKeys, usePluginEnabled, usePlugins } from "./plugins";
-import { cachedMediaUrl, useVideoCache } from "./player-tools/videoCache";
+import { cachedMediaUrl, usePlaybackCache, useVideoCache } from "./player-tools/videoCache";
 import { useText } from "./preferences";
 import Media from "./media";
 import PlayerTools from "./PlayerTools";
@@ -210,6 +210,9 @@ function Watch({
   const cached = cacheEnabled && cache.data?.jobs.find((job) => job.status === "ready" &&
     job.source === film.source && job.videoId === film.id && job.episode === episode);
   const cachedUrl = cached && cached.status === "ready" ? cachedMediaUrl(cached, user) : undefined;
+  // Only the signed relay consults the server cache.
+  usePlaybackCache(user, cacheEnabled && !!canonical, video,
+    { source: film.source, videoId: film.id, episode }, episodes.length);
   const mirrorSupport = useMirrorSupport();
   const strategy = useStreamStrategy(user);
   const systemSaving = mirrorSupport === "low-data";

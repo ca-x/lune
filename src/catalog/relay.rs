@@ -179,16 +179,21 @@ async fn cached_vod(
     let Ok(cache) = state.plugins.service::<crate::player_tools::Cache>() else {
         return Ok(None);
     };
-    let cached = cache
-        .ready_manifest(&state.db, &current.username, &grant.s, &grant.a)
-        .await;
-    let Ok(Some((id, manifest, assets))) = cached else {
-        if matches!(cached, Ok(None)) {
-            cache.record_miss().await;
-        }
+    let Ok(Some(cached)) = cache
+        .playback_manifest(&state.db, &current.username, &grant.s, &grant.a)
+        .await
+    else {
         return Ok(None);
     };
-    let rendered = rewrite_cache_manifest(&manifest, &assets, &id, &current.username);
+    let route = if cached.live { "live" } else { "asset" };
+    let rendered = rewrite_cache_manifest(
+        &cached.manifest,
+        &cached.assets,
+        &cached.id,
+        route,
+        &current.username,
+    );
+    let id = cached.id;
     let body = if *method == axum::http::Method::HEAD {
         Body::empty()
     } else {
@@ -213,8 +218,14 @@ async fn cached_vod(
 /// recursive substring replacement. Names like `1.ts` and `21.ts` are not
 /// unique substrings of each other, so a global `str::replace` corrupts both
 /// segment lines and already-rewritten URLs.
-fn rewrite_cache_manifest(manifest: &str, assets: &[String], id: &str, username: &str) -> String {
-    let base = format!("/api/video-cache/{id}/asset/");
+fn rewrite_cache_manifest(
+    manifest: &str,
+    assets: &[String],
+    id: &str,
+    route: &str,
+    username: &str,
+) -> String {
+    let base = format!("/api/video-cache/{id}/{route}/");
     let user = urlencoding(username);
     let targets: HashMap<&str, String> = assets
         .iter()
@@ -1016,6 +1027,7 @@ mod tests {
             manifest,
             &assets,
             "9dcd124fb16c1095cd4d15313327cbb7",
+            "asset",
             "admin",
         );
         assert_eq!(
@@ -1031,6 +1043,7 @@ mod tests {
             manifest,
             &assets,
             "id12345678901234567890123456789012",
+            "asset",
             "admin",
         );
         assert!(rendered.contains("#EXT-X-KEY:METHOD=AES-128,URI=\"/api/video-cache/id12345678901234567890123456789012/asset/1.key?expectedUser=admin\""));
@@ -1041,6 +1054,8 @@ mod tests {
             "\n/api/video-cache/id12345678901234567890123456789012/asset/21.ts?expectedUser=admin\n"
         ));
         assert!(!rendered.contains("asset/1.ts?expectedUser=admin/asset"));
+        let partial = rewrite_cache_manifest(manifest, &assets, "id", "live", "admin");
+        assert!(partial.contains("\n/api/video-cache/id/live/21.ts?expectedUser=admin\n"));
     }
     #[tokio::test]
     async fn relay_rewrites_nested_hls_and_keys_preserves_ranges_and_honors_revocation() {

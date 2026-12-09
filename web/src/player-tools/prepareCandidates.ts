@@ -1,11 +1,13 @@
 // Start one request immediately and admit another only while earlier work is still pending.
-// An early result leaves a brief window for samples already in flight to affect the rank.
+// An early result leaves a settle window for samples already in flight to affect the rank,
+// so the choice compares several sources instead of taking whichever answered first.
 export function prepareCandidates<T>(
   candidates: T[],
   concurrency: number,
   signal: AbortSignal,
   sample: (candidate: T, signal: AbortSignal) => Promise<boolean>,
   admissionMs = 100,
+  settleMs = 100,
 ) {
   return new Promise<void>((resolve) => {
     const work = new AbortController();
@@ -37,7 +39,7 @@ export function prepareCandidates<T>(
           active--;
           if (success && !found) {
             found = true;
-            settle = window.setTimeout(finish, 100);
+            settle = window.setTimeout(finish, settleMs);
           }
           schedule();
         });

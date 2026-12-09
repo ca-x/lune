@@ -37,6 +37,7 @@ import { useSourceSearch } from "./useSourceSearch";
 import { matchingEpisode, type PlaybackPosition } from "./sourceEpisodes";
 import { Button, Problem } from "./ui";
 import LoadingMascot from "./LoadingMascot";
+import { markSourceFailed, markSourceHealthy } from "./player-tools/sourceHealth";
 
 const MAX_ATTEMPTS = 8;
 type SourceRef = Pick<Film, "source" | "id">;
@@ -245,7 +246,7 @@ export default function AggregatePlayer({
         if (recovering) recoverFirst();
         else setRankError(true);
       },
-      recovering ? 1500 : parallel ? 6500 : 14500,
+      recovering ? 1500 : parallel ? 9000 : 14500,
     );
     async function choose() {
       const options = pending.current;
@@ -306,6 +307,7 @@ export default function AggregatePlayer({
     // The catalogue's first choice can use the CMS HTML lookup and its API fallback.
     const deadline = window.setTimeout(() => {
       controller.abort();
+      markSourceFailed(user, candidate.source);
       dispatch({ type: "failed", candidate });
     }, original ? 22_000 : 6500);
     const identifier = { source: candidate.source, id: candidate.id };
@@ -344,7 +346,9 @@ export default function AggregatePlayer({
         });
       })
       .catch(() => {
-        if (!controller.signal.aborted) dispatch({ type: "failed", candidate });
+        if (controller.signal.aborted) return;
+        markSourceFailed(user, candidate.source);
+        dispatch({ type: "failed", candidate });
       })
       .finally(() => window.clearTimeout(deadline));
     return () => {
@@ -355,12 +359,12 @@ export default function AggregatePlayer({
   useEffect(() => {
     if (!current || !film || ready) return;
     // Give the catalogue origin time to load through the signed relay after a direct attempt.
-    const timer = window.setTimeout(
-      () => dispatch({ type: "failed", candidate: current }),
-      original ? 30_000 : 12_000,
-    );
+    const timer = window.setTimeout(() => {
+      markSourceFailed(user, current.source);
+      dispatch({ type: "failed", candidate: current });
+    }, original ? 30_000 : 12_000);
     return () => window.clearTimeout(timer);
-  }, [current, film, ready, original]);
+  }, [current, film, ready, original, user]);
 
   useEffect(() => {
     if (
@@ -451,8 +455,14 @@ export default function AggregatePlayer({
       onInterruption: ready && smart ? onInterruption : undefined,
       startup: ready ? undefined : {
         autoplay: !!recovery || loc.state?.autoplay !== false,
-        onFailure: () => dispatch({ type: "failed", candidate: current }),
-        onReady: (episode) => dispatch({ type: "ready", candidate: current, episode }),
+        onFailure: () => {
+          markSourceFailed(user, current.source);
+          dispatch({ type: "failed", candidate: current });
+        },
+        onReady: (episode) => {
+          markSourceHealthy(user, current.source);
+          dispatch({ type: "ready", candidate: current, episode });
+        },
       },
     };
   } else if (stopped) {

@@ -1,5 +1,6 @@
 //! Whole-episode media cache. SQL owns job state; the file tree owns bytes.
 mod hls;
+mod live;
 
 use crate::{
     AppState, Error,
@@ -15,7 +16,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use futures_util::{StreamExt, stream};
+use futures_util::StreamExt;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -128,6 +129,13 @@ const SEGMENT_TIMEOUT: Duration = Duration::from_secs(90);
 const SEGMENT_ATTEMPTS: u32 = 3;
 const SEGMENT_BACKOFF: Duration = Duration::from_millis(500);
 const TOUCH_INTERVAL: u64 = 60;
+/// How long the first manifest request waits for a just-started cache to list its assets.
+const PLAN_WAIT: Duration = Duration::from_secs(3);
+/// A playback start that never produced a plan stops being awaited after this.
+const STARTING_TTL: Duration = Duration::from_secs(20);
+/// A viewer waits this long for a worker's download before reading the source directly.
+/// Below the hls.js 10 s time-to-first-byte limit for fragments.
+const LIVE_WAIT: Duration = Duration::from_secs(6);
 
 /// Parallel segment downloads follow the site's existing
 /// `VerifiedHlsConcurrency` profile (same mapping as catalog::mirrors).
@@ -153,6 +161,20 @@ fn cache_quality(config: &Value) -> hls::Quality {
         .unwrap_or_default()
 }
 
+/// Byte-range playlists address parts of one file; the live route serves whole assets.
+fn progressive(plan: &live::Plan) -> bool {
+    !plan.manifest.contains("#EXT-X-BYTERANGE")
+}
+
+/// Playing an episode starts caching it unless the operator turned this off.
+fn playback_cache(config: &Value) -> bool {
+    config
+        .get("VideoCacheConfig")
+        .and_then(|c| c.get("playbackCache"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
 pub(crate) fn valid_cache_quality_name(name: &str) -> bool {
     hls::Quality::from_name(name).is_some()
 }
@@ -167,6 +189,58 @@ pub(crate) struct Cache {
     /// Wakes the queue worker when a slot frees up.
     wake: Arc<Notify>,
     usage: Arc<Mutex<Usage>>,
+    /// Episodes being cached right now, readable while they download.
+    boards: live::Boards,
+    /// Playback asked for a cache of (user, source) and its plan is not ready yet.
+    /// The episode revision is filled in once the start request resolves it.
+    starting: StartingMarks,
+}
+
+struct Starting {
+    cache: Option<Arc<Cache>>,
+    user: String,
+    source: String,
+}
+
+impl Starting {
+    fn new(cache: &Arc<Cache>, user: &str, source: &str, active: bool) -> Self {
+        if active {
+            cache.mark_starting(user, source, None, true);
+        }
+        Self {
+            cache: active.then(|| cache.clone()),
+            user: user.to_owned(),
+            source: source.to_owned(),
+        }
+    }
+    fn resolve(&self, revision: &str) {
+        if let Some(cache) = &self.cache {
+            cache.mark_starting(&self.user, &self.source, Some(revision), true);
+        }
+    }
+    fn keep(&mut self) {
+        self.cache = None;
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Some(cache) = &self.cache {
+            cache.mark_starting(&self.user, &self.source, None, false);
+        }
+    }
+}
+
+/// (user, source) -> (marked at, episode revision once resolved).
+type StartingMarks =
+    Arc<std::sync::Mutex<HashMap<(String, String), (std::time::Instant, Option<String>)>>>;
+
+pub(crate) struct CachedPlayback {
+    pub(crate) id: String,
+    pub(crate) manifest: String,
+    pub(crate) assets: Vec<String>,
+    /// Served through the live route because the episode is not complete.
+    pub(crate) live: bool,
 }
 
 /// A job that was accepted while the account already had an episode running.
@@ -174,6 +248,8 @@ struct Pending {
     id: String,
     user: String,
     digest: Option<String>,
+    /// Started by playback: runs ahead of batch work and may use one extra slot.
+    priority: bool,
 }
 
 #[derive(Default)]
@@ -196,6 +272,8 @@ impl Default for Cache {
             queue: Default::default(),
             wake: Default::default(),
             usage: Default::default(),
+            boards: Default::default(),
+            starting: Default::default(),
         }
     }
 }
@@ -261,7 +339,7 @@ impl Cache {
             if job.ready || job.error.is_some() || !valid_id(&row.key) {
                 continue;
             }
-            let Some(stop) = self.claim(&row.username, &row.key, per_user).await? else {
+            let Some(stop) = self.claim(&row.username, &row.key, per_user, false).await? else {
                 break;
             };
             let asset = match catalog::episode_address(
@@ -295,14 +373,16 @@ impl Cache {
         user: &str,
         id: &str,
         per_user: usize,
+        priority: bool,
     ) -> Result<Option<CancellationToken>> {
         let _gate = self.changes.lock().await;
         let mut active = self.active.lock().await;
         if active.contains_key(id) {
             return Ok(None);
         }
-        if active.len() >= MAX_ACTIVE
-            || active.values().filter(|(owner, _)| *owner == user).count() >= per_user
+        let extra = usize::from(priority);
+        if active.len() >= MAX_ACTIVE + extra
+            || active.values().filter(|(owner, _)| *owner == user).count() >= per_user + extra
         {
             return Ok(None);
         }
@@ -323,21 +403,33 @@ impl Cache {
                 if queue.is_empty() {
                     None
                 } else {
-                    Some(queue.remove(0))
+                    // Playback work runs before batch work; each group keeps its order.
+                    let index = queue.iter().position(|item| item.priority).unwrap_or(0);
+                    Some(queue.remove(index))
                 }
             };
             let Some(pending) = next else { return };
-            let Pending { id, user, digest } = pending;
+            let Pending {
+                id,
+                user,
+                digest,
+                priority,
+            } = pending;
             let Ok(job) = get_job(&state.db, &user, &id).await else {
                 continue;
             };
-            let Ok(Some(stop)) = self.claim(&user, &id, per_user).await else {
+            let Ok(Some(stop)) = self.claim(&user, &id, per_user, priority).await else {
                 // The slot was taken by a concurrent dispatch; keep the job
                 // queued so the next kick can run it.
-                self.queue
-                    .lock()
-                    .await
-                    .insert(0, Pending { id, user, digest });
+                self.queue.lock().await.insert(
+                    0,
+                    Pending {
+                        id,
+                        user,
+                        digest,
+                        priority,
+                    },
+                );
                 return;
             };
             let asset = match catalog::episode_address(
@@ -384,6 +476,26 @@ impl Cache {
             token.cancel();
         }
     }
+    fn adopt(&self, id: &str, board: &Arc<live::Live>) {
+        self.mark_starting(&board.owner, &board.source, None, false);
+        self.boards
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(id.to_owned(), board.clone());
+    }
+    fn release(&self, id: &str) {
+        self.boards
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(id);
+    }
+    fn board(&self, id: &str) -> Option<Arc<live::Live>> {
+        self.boards
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(id)
+            .cloned()
+    }
     /// Find a ready episode cache for one source and upstream address.
     /// Playback looked for a cached copy and had to go online instead.
     pub(crate) async fn record_miss(&self) {
@@ -414,38 +526,124 @@ impl Cache {
         Ok(())
     }
 
-    pub(crate) async fn ready_manifest(
+    /// Find the cache that can serve one source and upstream address. A finished
+    /// episode serves from disk; one still downloading (or paused with a plan)
+    /// serves through the live route, which reads finished assets and fetches
+    /// the rest on demand. A cache that playback just started gets a short wait.
+    pub(crate) async fn playback_manifest(
         &self,
         db: &sea_orm::DatabaseConnection,
         user: &str,
         source: &str,
         address: &str,
-    ) -> Result<Option<(String, String, Vec<String>)>> {
+    ) -> Result<Option<CachedPlayback>> {
         let quality = cache_quality(&storage::config(db).await?.unwrap_or_default()).name();
+        let revision = catalog::media_revision(&address.parse().map_err(|_| missing())?);
+        let mut partial = None;
         for (id, row) in storage::items(db, user, KIND).await? {
             let Ok(job) = decode(row) else {
                 continue;
             };
             if !valid_id(&id)
-                || !job.ready
                 || job.quality != quality
                 || job.selection.source != source
-                || job.media_revision
-                    != catalog::media_revision(&address.parse().map_err(|_| missing())?)
+                || job.media_revision != revision
             {
                 continue;
             }
-            let Ok(manifest) = fs::read_to_string(self.manifest(&id)).await else {
-                continue;
-            };
-            let assets = job.assets.iter().map(|asset| asset.name.clone()).collect();
-            self.usage.lock().await.hits += 1;
-            if let Err(error) = self.touch(db, user, &id).await {
-                tracing::warn!(id = %id, error = %error.1, "cache access time update failed");
+            if job.ready {
+                let Ok(manifest) = fs::read_to_string(self.manifest(&id)).await else {
+                    continue;
+                };
+                let assets = job.assets.iter().map(|asset| asset.name.clone()).collect();
+                self.usage.lock().await.hits += 1;
+                if let Err(error) = self.touch(db, user, &id).await {
+                    tracing::warn!(id = %id, error = %error.1, "cache access time update failed");
+                }
+                return Ok(Some(CachedPlayback {
+                    id,
+                    manifest,
+                    assets,
+                    live: false,
+                }));
             }
-            return Ok(Some((id, manifest, assets)));
+            if let Some(plan) = job.plan.filter(progressive) {
+                partial = Some((id, plan));
+            }
         }
-        Ok(None)
+        if partial.is_none() {
+            let deadline = tokio::time::Instant::now() + PLAN_WAIT;
+            let mut waited = false;
+            while partial.is_none()
+                && self.starting(user, source, &revision)
+                && tokio::time::Instant::now() < deadline
+            {
+                waited = true;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                partial = self.live_plan(user, source, &revision);
+            }
+            partial = partial.or_else(|| self.live_plan(user, source, &revision));
+            if waited && partial.is_none() {
+                // Playback falls back to the source; its later requests must not wait.
+                self.mark_starting(user, source, None, false);
+            }
+        }
+        let Some((id, plan)) = partial else {
+            self.record_miss().await;
+            return Ok(None);
+        };
+        self.usage.lock().await.hits += 1;
+        Ok(Some(CachedPlayback {
+            id,
+            manifest: plan.manifest.clone(),
+            assets: plan.names(),
+            live: true,
+        }))
+    }
+    fn live_plan(&self, user: &str, source: &str, revision: &str) -> Option<(String, live::Plan)> {
+        let boards = self
+            .boards
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        boards
+            .iter()
+            .find(|(_, board)| {
+                board.owner == user
+                    && board.source == source
+                    && board.plan.media_revision == revision
+                    && progressive(&board.plan)
+            })
+            .map(|(id, board)| (id.clone(), (*board.plan).clone()))
+    }
+    /// Playback of this source is creating a cache whose plan is not known yet.
+    /// The player's start request and its first manifest request race, so the
+    /// mark is set before the episode lookup and keyed by source.
+    /// Only the episode's own address waits; once the revision is known, other
+    /// addresses of the source (variants, segments) pass straight through.
+    fn starting(&self, user: &str, source: &str, revision: &str) -> bool {
+        let mut starting = self
+            .starting
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        starting.retain(|_, (at, _)| at.elapsed() < STARTING_TTL);
+        starting
+            .get(&(user.to_owned(), source.to_owned()))
+            .is_some_and(|(_, known)| known.as_deref().is_none_or(|known| known == revision))
+    }
+    fn mark_starting(&self, user: &str, source: &str, revision: Option<&str>, active: bool) {
+        let mut starting = self
+            .starting
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let key = (user.to_owned(), source.to_owned());
+        if active {
+            starting.insert(
+                key,
+                (std::time::Instant::now(), revision.map(str::to_owned)),
+            );
+        } else {
+            starting.remove(&key);
+        }
     }
     async fn job_ids(&self, db: &sea_orm::DatabaseConnection) -> Result<HashSet<String>> {
         let mut ids: HashSet<String> = storage::entities::entry::Entity::find()
@@ -544,6 +742,10 @@ struct Job {
     attempts: u32,
     #[serde(default)]
     etag: Option<String>,
+    /// Asset plan of an HLS episode still being cached. It lets playback read
+    /// finished segments and relay the rest before the episode is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan: Option<live::Plan>,
 }
 
 fn default_quality() -> String {
@@ -562,6 +764,12 @@ struct Asset {
 #[serde(rename_all = "camelCase")]
 struct Scope {
     expected_user: String,
+    /// The player asked for this cache while opening the episode.
+    #[serde(default)]
+    playback: bool,
+    /// The player queued the next episode ahead of time.
+    #[serde(default)]
+    prefetch: bool,
 }
 
 #[derive(Deserialize)]
@@ -745,10 +953,16 @@ async fn start(
     Json(selection): Json<Selection>,
 ) -> Reply {
     let cache = authorize(&state, &user, &scope, &headers).await?;
-    let quality = cache_quality(&state.config().await?).name().to_owned();
+    let config = state.config().await?;
+    if (scope.playback || scope.prefetch) && !playback_cache(&config) {
+        return Err(Error::forbidden());
+    }
+    let quality = cache_quality(&config).name().to_owned();
     if selection.source.len() > 512 || selection.video_id.len() > 128 {
         return Err(Error::bad("Invalid video source or ID"));
     }
+    // Cleared on every early return; a queued job clears it once its plan exists.
+    let mut starting = Starting::new(&cache, &user.username, &selection.source, scope.playback);
     let asset = catalog::episode_address(
         &state,
         &user.username,
@@ -757,6 +971,11 @@ async fn start(
         selection.episode,
     )
     .await?;
+    starting.resolve(&asset.media_revision());
+    // The relay never serves personal sources from the cache.
+    if scope.playback && asset.source.personal_revision.is_some() {
+        return Err(Error::forbidden());
+    }
     let _gate = cache.changes.lock().await;
     authorize(&state, &user, &scope, &headers).await?;
     let digest = account::session_digest(&headers)?;
@@ -777,6 +996,10 @@ async fn start(
         ) && same_asset
             && accessible(&state, &user.username, job).await?
         {
+            return Ok(Json(current));
+        }
+        // Playing an episode the user paused does not resume its download.
+        if scope.playback && current["status"] == "paused" && job.error.is_none() && same_asset {
             return Ok(Json(current));
         }
         if current["status"] == "running" {
@@ -824,6 +1047,7 @@ async fn start(
         pinned: preserve.as_ref().is_some_and(|job| job.pinned),
         attempts: 0,
         etag: preserve.as_ref().and_then(|job| job.etag.clone()),
+        plan: preserve.as_ref().and_then(|job| job.plan.clone()),
     };
     {
         let queue = cache.queue.lock().await;
@@ -856,8 +1080,10 @@ async fn start(
             id: id.clone(),
             user: user.username.clone(),
             digest: Some(digest),
+            priority: scope.playback,
         });
     }
+    starting.keep();
     let current = view(&cache, &id, &job).await;
     cache.kick(&state);
     Ok(Json(current))
@@ -917,12 +1143,31 @@ impl Runner {
         if let Err(error) = result {
             job.error = Some(error_code(&error));
         }
+        // Keep every asset that landed, including ones a viewer fetched, for a resume.
+        if !job.ready
+            && let Some(board) = self.cache.board(&self.id)
+        {
+            job.assets = board
+                .finished()
+                .into_iter()
+                .map(|(name, bytes, sha256)| Asset {
+                    name,
+                    bytes,
+                    sha256,
+                })
+                .collect();
+            job.part = job.assets.len() as u64;
+            job.bytes = job.assets.iter().map(|asset| asset.bytes).sum();
+        }
         if let Err(error) = self.checkpoint(&job).await
             && error.0 == StatusCode::NOT_FOUND
         {
             let _ = remove_dir(&self.cache.path(&self.id)).await;
         }
         tracing::info!(id = %self.id, bytes = job.bytes, ready = job.ready, error = ?job.error, "cache job finished");
+        self.cache.release(&self.id);
+        self.cache
+            .mark_starting(&self.user, &job.selection.source, None, false);
         self.cache.active.lock().await.remove(&self.id);
         self.cache.refresh_usage(&self.state.db).await.ok();
         self.cache.kick(&self.state);
@@ -988,74 +1233,65 @@ impl Runner {
                 .map(|(_, ext)| ext)
                 .filter(|ext| matches!(*ext, "mp4" | "m4v" | "webm" | "mkv" | "mov"))
                 .unwrap_or("mp4");
+            // A single file has no segment plan to play from while it downloads.
+            self.cache
+                .mark_starting(&self.user, &job.selection.source, None, false);
             return self.copy_file(&final_url, ext, response, job).await;
         }
         let playlist =
             playlist.ok_or_else(|| Error(StatusCode::BAD_GATEWAY, "cache_network".into()))?;
         let manifest = playlist.manifest;
-        let parts = playlist.assets.len() as u64;
-        job.parts = parts;
+        let plan = live::Plan {
+            media_revision: job.media_revision.clone(),
+            manifest: manifest.clone(),
+            ua: self.asset.source.ua.clone(),
+            assets: playlist
+                .assets
+                .iter()
+                .map(|asset| live::PlanAsset {
+                    name: asset.name.clone(),
+                    url: asset.url.to_string(),
+                    segment: asset.kind == hls::AssetKind::Segment,
+                })
+                .collect(),
+        };
+        job.parts = plan.assets.len() as u64;
         job.part = 0;
         job.size = None;
-        self.checkpoint(job).await?;
-        let workers = segment_workers(&config);
-        let mut assets = Vec::with_capacity(playlist.assets.len());
-        let mut total = 0u64;
-        let mut last_checkpoint = tokio::time::Instant::now();
-        // `buffered` keeps completion order equal to playlist order, so
-        // progress (part / assets) stays a contiguous prefix.
-        let previous = &previous;
-        let mut downloads = stream::iter(playlist.assets.into_iter().map(|asset| async move {
-            if let Some(done) = previous.get(&asset.name) {
-                let path = self.cache.media(&self.id).join(&asset.name);
-                if done.bytes > 0
-                    && fs::metadata(&path)
-                        .await
-                        .is_ok_and(|meta| meta.len() == done.bytes)
-                    && fs::read(&path)
-                        .await
-                        .is_ok_and(|bytes| format!("{:x}", Sha256::digest(&bytes)) == done.sha256)
-                {
-                    return (asset, Ok((done.bytes, done.sha256.clone())));
-                }
-            }
-            let result = self.fetch_asset(&asset.url, &asset.name).await;
-            (asset, result)
-        }))
-        .buffered(workers);
-        while let Some((asset, result)) = downloads.next().await {
-            let (bytes, digest) = result?;
-            self.permitted(job).await?;
-            let kind = asset.kind;
-            total = total.saturating_add(bytes);
-            job.bytes = total;
-            assets.push(Asset {
-                name: asset.name,
-                bytes,
-                sha256: digest,
-            });
-            job.assets = assets.clone();
-            job.part += 1;
-            if last_checkpoint.elapsed() >= Duration::from_secs(2) {
-                last_checkpoint = tokio::time::Instant::now();
-                self.checkpoint(job).await?;
-            }
-            if kind == hls::AssetKind::Segment && total > MAX_EPISODE_BYTES {
-                return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "cache_large".into()));
+        job.plan = Some(plan.clone());
+        let board = Arc::new(live::Live::new(&self.user, &job.selection.source, plan));
+        // Keep segments an earlier attempt or a viewer already stored.
+        for (index, asset) in board.plan.assets.iter().enumerate() {
+            if let Some(done) = previous.get(&asset.name)
+                && verified(&self.cache.media(&self.id).join(&asset.name), done).await
+            {
+                board.finish(index, done.bytes, done.sha256.clone());
             }
         }
+        self.checkpoint(job).await?;
+        self.cache.adopt(&self.id, &board);
+        let total = self.download(job, &board, segment_workers(&config)).await?;
+        job.assets = board
+            .finished()
+            .into_iter()
+            .map(|(name, bytes, sha256)| Asset {
+                name,
+                bytes,
+                sha256,
+            })
+            .collect();
         let manifest_path = self.cache.manifest(&self.id);
         let temporary = manifest_path.with_extension("tmp");
         fs::write(&temporary, manifest.as_bytes())
             .await
             .map_err(disk)?;
         fs::rename(&temporary, &manifest_path).await.map_err(disk)?;
-        job.assets = assets;
         job.size = Some(total);
         job.bytes = total;
         job.extension = "hls".into();
         job.ready = true;
         job.error = None;
+        job.plan = None;
         self.permitted(job).await?;
         self.checkpoint(job).await?;
         if let Err(error) = self.evict().await {
@@ -1065,33 +1301,7 @@ impl Runner {
     }
 
     async fn fetch(&self, target: &url::Url) -> Result<(url::Url, reqwest::Response)> {
-        let mut target = target.clone();
-        for _ in 0..=4 {
-            let response = self
-                .state
-                .http
-                .get(target.clone())
-                .header(header::ACCEPT_ENCODING, "identity")
-                .header(header::USER_AGENT, user_agent(&self.asset.source.ua))
-                .send()
-                .await
-                .map_err(|_| network())?;
-            if response.status().is_redirection() {
-                let location = response
-                    .headers()
-                    .get(header::LOCATION)
-                    .and_then(|value| value.to_str().ok())
-                    .ok_or_else(network)?;
-                target = target.join(location).map_err(|_| network())?;
-                continue;
-            }
-            if !response.status().is_success() {
-                return Err(network());
-            }
-            let final_url = response.url().clone();
-            return Ok((final_url, response));
-        }
-        Err(network())
+        fetch_url(&self.state.http, &self.asset.source.ua, target).await
     }
 
     async fn copy_file(
@@ -1146,56 +1356,172 @@ impl Runner {
         Ok(())
     }
 
-    /// Download one asset with a per-attempt timeout and bounded retries.
-    /// Oversized assets fail immediately; retrying cannot fix them.
-    async fn fetch_asset(&self, url: &url::Url, name: &str) -> Result<(u64, String)> {
-        let mut last = network();
-        for attempt in 0..SEGMENT_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(segment_backoff(attempt)).await;
+    /// Fetch missing assets with `workers` parallel downloads. The board decides
+    /// the order, so the episode fills from the viewer's position forward.
+    async fn download(&self, job: &mut Job, board: &live::Live, workers: usize) -> Result<u64> {
+        let mut running = futures_util::stream::FuturesUnordered::new();
+        let mut last_checkpoint = tokio::time::Instant::now();
+        loop {
+            while running.len() < workers.max(1)
+                && let Some(index) = board.next()
+            {
+                let asset = &board.plan.assets[index];
+                let path = self.cache.media(&self.id).join(&asset.name);
+                let http = &self.state.http;
+                let ua = board.plan.ua.as_str();
+                running.push(async move {
+                    let url = url::Url::parse(&asset.url).map_err(|_| invalid_type())?;
+                    let result = fetch_asset(http, ua, &url, &path, SEGMENT_ATTEMPTS).await;
+                    Ok::<_, Error>((index, result))
+                });
             }
-            match tokio::time::timeout(SEGMENT_TIMEOUT, self.download_asset(url, name)).await {
-                Ok(Ok(done)) => return Ok(done),
-                Ok(Err(error)) if error.0 == StatusCode::PAYLOAD_TOO_LARGE => return Err(error),
-                Ok(Err(error)) => last = error,
-                Err(_) => last = network(),
+            if running.is_empty() {
+                if board.complete() {
+                    break;
+                }
+                // A viewer holds the remaining assets; wait for it to finish them.
+                board.changed(Duration::from_secs(1)).await;
+                continue;
             }
-            let temporary = self.cache.media(&self.id).join(format!("{name}.part"));
-            let _ = fs::remove_file(&temporary).await;
-        }
-        Err(last)
-    }
-
-    async fn download_asset(&self, url: &url::Url, name: &str) -> Result<(u64, String)> {
-        let path = self.cache.media(&self.id).join(name);
-        let temporary = path.with_extension("part");
-        let (_, mut response) = self.fetch(url).await?;
-        let mut file = File::create(&temporary).await.map_err(disk)?;
-        let mut hasher = Sha256::new();
-        let mut bytes = 0u64;
-        while let Some(chunk) = response.chunk().await.map_err(|_| network())? {
-            bytes = bytes.saturating_add(chunk.len() as u64);
-            if bytes > MAX_ASSET_BYTES {
+            let next = tokio::select! {
+                next = running.next() => next,
+                // A seek moves the read position; refill the free slots right away.
+                () = board.changed(Duration::from_secs(1)) => continue,
+            };
+            let Some(done) = next else { continue };
+            let (index, result) = done?;
+            match result {
+                Ok((bytes, digest)) => board.finish(index, bytes, digest),
+                Err(error) => {
+                    board.release(index);
+                    return Err(error);
+                }
+            }
+            let finished = board.finished();
+            job.part = finished.len() as u64;
+            job.bytes = finished.iter().map(|(_, bytes, _)| bytes).sum();
+            if job.bytes > MAX_EPISODE_BYTES {
                 return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "cache_large".into()));
             }
-            hasher.update(&chunk);
-            file.write_all(&chunk).await.map_err(disk)?;
+            if last_checkpoint.elapsed() >= Duration::from_secs(2) {
+                last_checkpoint = tokio::time::Instant::now();
+                self.permitted(job).await?;
+                job.assets = finished
+                    .into_iter()
+                    .map(|(name, bytes, sha256)| Asset {
+                        name,
+                        bytes,
+                        sha256,
+                    })
+                    .collect();
+                self.checkpoint(job).await?;
+            }
         }
-        if response
-            .content_length()
-            .is_some_and(|expected| expected != bytes)
-        {
-            return Err(network());
-        }
-        let digest = format!("{:x}", hasher.finalize());
-        file.sync_all().await.map_err(disk)?;
-        fs::rename(&temporary, &path).await.map_err(disk)?;
-        Ok((bytes, digest))
+        Ok(board.finished().iter().map(|(_, bytes, _)| bytes).sum())
     }
 
     async fn evict(&self) -> Result<()> {
         self.cache.evict(&self.state).await
     }
+}
+
+/// An asset left by an earlier attempt still matches its recorded size and digest.
+async fn verified(path: &FsPath, asset: &Asset) -> bool {
+    asset.bytes > 0
+        && fs::metadata(path)
+            .await
+            .is_ok_and(|meta| meta.len() == asset.bytes)
+        && fs::read(path)
+            .await
+            .is_ok_and(|bytes| format!("{:x}", Sha256::digest(&bytes)) == asset.sha256)
+}
+
+async fn fetch_url(
+    http: &reqwest::Client,
+    ua: &str,
+    target: &url::Url,
+) -> Result<(url::Url, reqwest::Response)> {
+    let mut target = target.clone();
+    for _ in 0..=4 {
+        let response = http
+            .get(target.clone())
+            .header(header::ACCEPT_ENCODING, "identity")
+            .header(header::USER_AGENT, user_agent(ua))
+            .send()
+            .await
+            .map_err(|_| network())?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(network)?;
+            target = target.join(location).map_err(|_| network())?;
+            continue;
+        }
+        if !response.status().is_success() {
+            return Err(network());
+        }
+        let final_url = response.url().clone();
+        return Ok((final_url, response));
+    }
+    Err(network())
+}
+
+/// Download one asset with a per-attempt timeout and bounded retries.
+/// Oversized assets fail immediately; retrying cannot fix them.
+async fn fetch_asset(
+    http: &reqwest::Client,
+    ua: &str,
+    url: &url::Url,
+    path: &FsPath,
+    attempts: u32,
+) -> Result<(u64, String)> {
+    let mut last = network();
+    for attempt in 0..attempts {
+        if attempt > 0 {
+            tokio::time::sleep(segment_backoff(attempt)).await;
+        }
+        match tokio::time::timeout(SEGMENT_TIMEOUT, download_asset(http, ua, url, path)).await {
+            Ok(Ok(done)) => return Ok(done),
+            Ok(Err(error)) if error.0 == StatusCode::PAYLOAD_TOO_LARGE => return Err(error),
+            Ok(Err(error)) => last = error,
+            Err(_) => last = network(),
+        }
+        let _ = fs::remove_file(path.with_extension("part")).await;
+    }
+    Err(last)
+}
+
+async fn download_asset(
+    http: &reqwest::Client,
+    ua: &str,
+    url: &url::Url,
+    path: &FsPath,
+) -> Result<(u64, String)> {
+    let temporary = path.with_extension("part");
+    let (_, mut response) = fetch_url(http, ua, url).await?;
+    let mut file = File::create(&temporary).await.map_err(disk)?;
+    let mut hasher = Sha256::new();
+    let mut bytes = 0u64;
+    while let Some(chunk) = response.chunk().await.map_err(|_| network())? {
+        bytes = bytes.saturating_add(chunk.len() as u64);
+        if bytes > MAX_ASSET_BYTES {
+            return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "cache_large".into()));
+        }
+        hasher.update(&chunk);
+        file.write_all(&chunk).await.map_err(disk)?;
+    }
+    if response
+        .content_length()
+        .is_some_and(|expected| expected != bytes)
+    {
+        return Err(network());
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    file.sync_all().await.map_err(disk)?;
+    fs::rename(&temporary, path).await.map_err(disk)?;
+    Ok((bytes, digest))
 }
 
 impl Cache {
@@ -1290,6 +1616,8 @@ async fn patch(
         &user,
         &Scope {
             expected_user: input.expected_user,
+            playback: false,
+            prefetch: false,
         },
         &headers,
     )
@@ -1375,6 +1703,8 @@ async fn collect(
 ) -> Reply {
     let scope = Scope {
         expected_user: query.expected_user,
+        playback: false,
+        prefetch: false,
     };
     authorize(&state, &user, &scope, &headers).await?;
     let selection = Selection {
@@ -1414,7 +1744,7 @@ async fn asset(
         return Err(missing());
     };
     let path = cache.media(&id).join(&asset.name);
-    let mut file = File::open(&path).await.map_err(disk)?;
+    let file = File::open(&path).await.map_err(disk)?;
     let size = file.metadata().await.map_err(disk)?.len();
     if size != asset.bytes || size == 0 {
         return Err(missing());
@@ -1424,7 +1754,157 @@ async fn asset(
     let mut usage = cache.usage.lock().await;
     usage.hits += 1;
     drop(usage);
-    let mime = match path.extension().and_then(|ext| ext.to_str()) {
+    serve_file(file, &path, size, &headers, &method).await
+}
+
+/// Serve one asset of an episode that is still being cached. A finished asset
+/// comes from disk; one a worker is fetching is awaited; a missing one is fetched
+/// now, stored for the cache, and served. Each request also moves the workers'
+/// reading position to the viewer.
+async fn live_asset(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(scope): Query<Scope>,
+    Path((id, name)): Path<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let cache = authorize(&state, &user, &scope, &headers).await?;
+    let job = get_job(&state.db, &user.username, &id).await?;
+    if !accessible(&state, &user.username, &job).await? {
+        return Err(missing());
+    }
+    // A completed job serves exactly like the asset route.
+    if job.ready {
+        return asset(
+            State(state),
+            Extension(user),
+            Query(scope),
+            Path((id, name)),
+            method,
+            headers,
+        )
+        .await;
+    }
+    let board = cache.board(&id);
+    let plan = board
+        .as_ref()
+        .map(|board| (*board.plan).clone())
+        .or(job.plan.clone())
+        .ok_or_else(missing)?;
+    let index = plan.index(&name).ok_or_else(missing)?;
+    let path = cache.media(&id).join(&name);
+    if let Some(board) = &board {
+        board.focus(index);
+    }
+    let deadline = tokio::time::Instant::now() + LIVE_WAIT;
+    loop {
+        let claim = match &board {
+            Some(board) => board.claim(index),
+            // Paused job: the record says which assets landed.
+            None => match job.assets.iter().find(|asset| asset.name == name) {
+                Some(done) => live::Claim::Done(done.bytes),
+                // Without a running job nothing coordinates writers; just relay.
+                None => return relay_once(&state, &plan, index, &method, None).await,
+            },
+        };
+        match claim {
+            live::Claim::Done(bytes) => {
+                let file = File::open(&path).await.map_err(disk)?;
+                let size = file.metadata().await.map_err(disk)?.len();
+                if size != bytes || size == 0 {
+                    return Err(missing());
+                }
+                cache.usage.lock().await.hits += 1;
+                return serve_file(file, &path, size, &headers, &method).await;
+            }
+            live::Claim::Busy if tokio::time::Instant::now() < deadline => {
+                board
+                    .as_ref()
+                    .ok_or_else(missing)?
+                    .changed(Duration::from_millis(500))
+                    .await;
+            }
+            live::Claim::Busy => {
+                // A slow worker must not stall playback; read the source directly.
+                return relay_once(&state, &plan, index, &method, None).await;
+            }
+            live::Claim::Mine => break,
+        }
+    }
+    let hold = live::Hold::new(board.ok_or_else(missing)?, index);
+    relay_once(&state, &plan, index, &method, Some((hold, path))).await
+}
+
+/// Stream one asset from its source to the viewer. With a hold, the bytes are
+/// also written to the cache and the asset is marked finished once complete;
+/// an aborted request leaves no partial asset behind.
+async fn relay_once(
+    state: &AppState,
+    plan: &live::Plan,
+    index: usize,
+    method: &Method,
+    store: Option<(live::Hold, PathBuf)>,
+) -> Result<Response> {
+    let asset = &plan.assets[index];
+    let url = url::Url::parse(&asset.url).map_err(|_| missing())?;
+    let (_, mut response) = fetch_url(&state.http, &plan.ua, &url).await?;
+    let expected = response.content_length();
+    let mut reply = Response::builder()
+        .header(header::CONTENT_TYPE, media_mime(FsPath::new(&asset.name)))
+        .header(header::CONTENT_ENCODING, "identity")
+        .header(header::CACHE_CONTROL, "private, no-store");
+    if let Some(length) = expected {
+        reply = reply.header(header::CONTENT_LENGTH, length);
+    }
+    if *method == Method::HEAD {
+        return reply.body(Body::empty()).map_err(Error::internal);
+    }
+    let Some((hold, path)) = store else {
+        return reply
+            .body(Body::from_stream(response.bytes_stream()))
+            .map_err(Error::internal);
+    };
+    let temporary = path.with_extension("part");
+    let mut file = File::create(&temporary).await.map_err(disk)?;
+    let body = async_stream::stream! {
+        let mut hasher = Sha256::new();
+        let mut bytes = 0u64;
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    bytes = bytes.saturating_add(chunk.len() as u64);
+                    if bytes > MAX_ASSET_BYTES {
+                        yield Err(io::Error::other("asset too large"));
+                        return;
+                    }
+                    hasher.update(&chunk);
+                    if let Err(error) = file.write_all(&chunk).await {
+                        yield Err(error);
+                        return;
+                    }
+                    yield Ok(chunk);
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    yield Err(io::Error::other(error));
+                    return;
+                }
+            }
+        }
+        if expected.is_some_and(|expected| expected != bytes)
+            || file.sync_all().await.is_err()
+            || fs::rename(&temporary, &path).await.is_err()
+        {
+            return;
+        }
+        hold.finish(bytes, format!("{:x}", hasher.finalize()));
+    };
+    reply.body(Body::from_stream(body)).map_err(Error::internal)
+}
+
+fn media_mime(path: &FsPath) -> &'static str {
+    match path.extension().and_then(|ext| ext.to_str()) {
         Some("ts") => "video/mp2t",
         Some("m4s") => "video/iso.segment",
         Some("mp4" | "m4v") => "video/mp4",
@@ -1432,7 +1912,17 @@ async fn asset(
         Some("vtt") => "text/vtt",
         Some("key") => "application/octet-stream",
         _ => "application/octet-stream",
-    };
+    }
+}
+
+async fn serve_file(
+    mut file: File,
+    path: &FsPath,
+    size: u64,
+    headers: &HeaderMap,
+    method: &Method,
+) -> Result<Response> {
+    let mime = media_mime(path);
     let interval = if headers.contains_key(header::IF_RANGE) {
         None
     } else {
@@ -1465,7 +1955,7 @@ async fn asset(
     file.seek(io::SeekFrom::Start(start)).await.map_err(disk)?;
     reply
         .header(header::CONTENT_LENGTH, length)
-        .body(if method == Method::HEAD {
+        .body(if *method == Method::HEAD {
             Body::empty()
         } else {
             Body::from_stream(ReaderStream::new(file.take(length)))
@@ -1592,6 +2082,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/video-cache/{id}/pause", post(pause))
         .route("/api/video-cache/{id}/index.m3u8", get(manifest))
         .route("/api/video-cache/{id}/asset/{name}", get(asset))
+        .route("/api/video-cache/{id}/live/{name}", get(live_asset))
 }
 
 #[cfg(test)]

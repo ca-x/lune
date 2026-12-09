@@ -213,6 +213,18 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
               "允许同一账号同时缓存多集；总并发仍受全局缓存任务上限约束。",
               "Lets one account cache multiple episodes at once; total concurrency is still bounded by the global job limit.",
             )}</small>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={cache?.playbackCache !== false}
+                onChange={(event) => changeCache({ playbackCache: event.target.checked })}
+              />
+              {t("播放时自动缓存", "Cache while playing")}
+            </label>
+            <small>{t(
+              "播放剧集时自动缓存本集并预约下一集，边下边播，缓存好的片段直接从服务器读取。",
+              "Playing an episode caches it and queues the next one. Cached segments play from the server while the rest download.",
+            )}</small>
             <label htmlFor={cacheBitrateId}>
               {t("缓存码率", "Cache bitrate")}
               <select

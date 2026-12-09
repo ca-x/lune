@@ -70,6 +70,8 @@ mod tests {
         }
         assert!(validate(&json!({"VideoCacheConfig": []})).is_err());
         assert!(validate(&json!({"VideoCacheConfig": {}})).is_ok());
+        assert!(validate(&json!({"VideoCacheConfig": {"playbackCache": false}})).is_ok());
+        assert!(validate(&json!({"VideoCacheConfig": {"playbackCache": "yes"}})).is_err());
     }
 }
 
@@ -136,6 +138,14 @@ pub(crate) fn validate(config: &Value) -> Result<(), Error> {
         }) {
             return Err(Error::bad(
                 "VideoCacheConfig.quality must be lowest, medium or highest",
+            ));
+        }
+        if cache
+            .get("playbackCache")
+            .is_some_and(|value| !value.is_boolean())
+        {
+            return Err(Error::bad(
+                "VideoCacheConfig.playbackCache must be a boolean",
             ));
         }
     }

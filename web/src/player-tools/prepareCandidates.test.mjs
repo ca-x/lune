@@ -39,3 +39,13 @@ test('disabling or leaving selection cancels every in-flight request and stops a
   assert.deepEqual(seen, [1, 2]);
   assert.deepEqual(cancelled, seen);
 });
+
+test('the settle window lets in-flight samples finish before ranking', async () => {
+  const finished = [];
+  await prepareCandidates([1, 2], 2, new AbortController().signal, async item => {
+    await delay(item === 1 ? 10 : 300);
+    finished.push(item);
+    return true;
+  }, 0, 800);
+  assert.deepEqual(finished, [1, 2]);
+});

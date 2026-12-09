@@ -25,6 +25,7 @@ fn job(ready: bool, bytes: u64, accessed: u64) -> Job {
         pinned: false,
         attempts: 0,
         etag: None,
+        plan: None,
     }
 }
 
@@ -120,4 +121,45 @@ fn quality_is_part_of_the_serialized_cache_identity() {
             .quality,
         "medium"
     );
+}
+
+#[test]
+fn playback_start_waits_only_for_its_own_episode_address() {
+    let cache = Cache::default();
+    cache.mark_starting("ann", "s", None, true);
+    assert!(
+        cache.starting("ann", "s", "any"),
+        "unknown episode: every address waits"
+    );
+    assert!(!cache.starting("bob", "s", "any"));
+    cache.mark_starting("ann", "s", Some("episode"), true);
+    assert!(cache.starting("ann", "s", "episode"));
+    assert!(
+        !cache.starting("ann", "s", "segment"),
+        "segments pass straight through"
+    );
+    cache.mark_starting("ann", "s", None, false);
+    assert!(!cache.starting("ann", "s", "episode"));
+}
+
+#[test]
+fn byte_range_playlists_are_not_served_progressively() {
+    let plan = |manifest: &str| live::Plan {
+        media_revision: "m".into(),
+        manifest: manifest.into(),
+        ua: String::new(),
+        assets: vec![],
+    };
+    assert!(progressive(&plan("#EXTM3U\n#EXTINF:4,\n1.ts\n")));
+    assert!(!progressive(&plan(
+        "#EXTM3U\n#EXT-X-BYTERANGE:100@0\n1.ts\n"
+    )));
+}
+
+#[test]
+fn playback_caching_defaults_on_and_follows_the_switch() {
+    assert!(playback_cache(&json!({})));
+    assert!(!playback_cache(
+        &json!({"VideoCacheConfig": {"playbackCache": false}})
+    ));
 }

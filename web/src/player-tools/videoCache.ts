@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, query } from "../api";
 import { downloadApi, useDownloadAction } from "../DownloadAction";
@@ -96,6 +97,48 @@ export async function startEpisodeCache(user: string, episode: CacheEpisode) {
     method: "POST",
     body: JSON.stringify(episode),
   });
+}
+
+// Playback asks the server to cache the episode being opened. The server plays
+// it back progressively while it downloads, so this never delays the start.
+export function startPlaybackCache(user: string, episode: CacheEpisode, reason: "playback" | "prefetch") {
+  return downloadApi<CacheJob>(user, query(base, { expectedUser: user, [reason]: "true" }), {
+    method: "POST",
+    body: JSON.stringify(episode),
+  }).catch(() => undefined);
+}
+
+const nextEpisodeLead = 90;
+
+// Cache the open episode, then queue the next one when about 90 seconds remain.
+export function usePlaybackCache(
+  user: string,
+  enabled: boolean,
+  video: HTMLVideoElement | null,
+  episode: CacheEpisode,
+  episodes: number,
+) {
+  const { source, videoId, episode: index } = episode;
+  const queued = useRef(new Set<string>());
+  useEffect(() => {
+    if (!enabled) return;
+    const key = JSON.stringify([user, source, videoId, index]);
+    if (queued.current.has(key)) return;
+    queued.current.add(key);
+    void startPlaybackCache(user, { source, videoId, episode: index }, "playback");
+  }, [enabled, user, source, videoId, index]);
+  useEffect(() => {
+    if (!enabled || !video || index >= episodes) return;
+    const key = JSON.stringify([user, source, videoId, index + 1]);
+    const check = () => {
+      if (queued.current.has(key) || !Number.isFinite(video.duration) ||
+          video.duration - video.currentTime > nextEpisodeLead) return;
+      queued.current.add(key);
+      void startPlaybackCache(user, { source, videoId, episode: index + 1 }, "prefetch");
+    };
+    video.addEventListener("timeupdate", check);
+    return () => video.removeEventListener("timeupdate", check);
+  }, [enabled, video, user, source, videoId, index, episodes]);
 }
 
 export async function pauseCache(user: string, id: string) {

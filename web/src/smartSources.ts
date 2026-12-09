@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { prepareCandidates } from "./player-tools/prepareCandidates";
 import { playbackRate, probeConcurrency, type StreamStrategy } from "./player-tools/streamPolicy";
 import { streamObservation } from "./player-tools/streamHistory";
+import { demoteFailed, recentlyFailed } from "./player-tools/sourceHealth";
 import { api, type Film } from "./api";
 import {
   candidateHints,
@@ -24,7 +25,15 @@ export type Measurement = {
 };
 export type Probe = { film?: Film; episode?: number; sample: Measurement };
 const root = "/api/plugins/smart-source/";
-const mediaBytes = 64 * 1024;
+// Large enough for a throughput reading past TCP slow start; 64 KiB usually ended
+// before a rate could be computed, leaving the score to quality and ping alone.
+const mediaBytes = 256 * 1024;
+// One probe resolves the detail, master and media playlists before the sample.
+const desktopProbeMs = 2500;
+const mobileProbeMs = 850;
+// After the first usable sample, let probes already in flight finish so the rank
+// compares sources instead of taking whichever answered first.
+const settleMs = 800;
 export function signedRelayUrl(path?: string | null) {
   if (!path) return;
   try {
@@ -319,8 +328,9 @@ export async function selectSmart(
       },
       signal,
     );
-    return res.order.flatMap((row) => byKey.get(toKey(row)) || []);
+    return demoteFailed(res.order.flatMap((row) => byKey.get(toKey(row)) || []), failed);
   }
+  const failed = recentlyFailed(options.account);
   const initial = await rank();
   const mobile = mode === "mobile";
   const sources = new Set<string>();
@@ -330,16 +340,16 @@ export async function selectSmart(
       sources.add(c.source);
       return true;
     })
-    .slice(0, mobile ? Math.min(2, budget.remaining) : budget.remaining);
-  if (mode === "weight" || options.rankOnly || (!options.report && !options.parallel) ||
-      !group.length || (!options.report && initial.length < 2)) return initial;
+    .slice(0, Math.min(budget.remaining, mobile || !options.parallel ? 2 : budget.remaining));
+  if (mode === "weight" || options.rankOnly || !group.length ||
+      (!options.report && initial.length < 2)) return initial;
   const concurrency = Math.min(group.length, probeConcurrency(options.strategy, options.parallel));
   async function probe(c: SourceCandidate, batchSignal: AbortSignal) {
     budget.remaining--;
     const controller = new AbortController();
     const abort = () => controller.abort();
     batchSignal.addEventListener("abort", abort, { once: true });
-    const timer = window.setTimeout(abort, mobile ? 850 : 1600);
+    const timer = window.setTimeout(abort, mobile ? mobileProbeMs : desktopProbeMs);
     let film: Film | undefined;
     let index: number | undefined;
     let first: Measurement | undefined;
@@ -372,8 +382,8 @@ export async function selectSmart(
       batchSignal.removeEventListener("abort", abort);
     }
   }
-  if (mobile) {
-    // Two serial HEAD results can break a weight tie without reading either stream.
+  if (mobile || (!options.parallel && !options.report)) {
+    // Two serial samples can break a weight tie: HEAD only on mobile, a short read on desktop.
     for (const item of group) {
       signal.throwIfAborted();
       await probe(item, signal);
@@ -385,7 +395,7 @@ export async function selectSmart(
       await Promise.all(group.slice(i, i + concurrency).map((item) => probe(item, signal)));
     }
   } else {
-    await prepareCandidates(group, concurrency, signal, probe, options.strategy === "auto" ? 300 : 100);
+    await prepareCandidates(group, concurrency, signal, probe, options.strategy === "auto" ? 300 : 100, settleMs);
   }
   signal.throwIfAborted();
   return rank();
