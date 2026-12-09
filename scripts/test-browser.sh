@@ -9,7 +9,10 @@ if [[ -n ${3:-} ]]; then
     chromium=(--chromium "$3")
 fi
 
-for scenario in browser source-switch adult-browse pwa profile provider-proxy home-douban live-experience parental-control; do
+for scenario in browser source-switch adult-browse pwa profile provider-proxy home-douban live-experience; do
     python3 "scripts/$scenario-smoke.py" "$server" "${chromium[@]}"
 done
+if [[ -n ${LUNE_QA_PARENTAL_LICENSE:-} ]]; then
+    python3 scripts/parental-control-smoke.py "$server" "${chromium[@]}"
+fi
 python3 web/src/downloads.browser.py "$server" --adapter "$adapter" "${chromium[@]}"

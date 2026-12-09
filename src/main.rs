@@ -12,6 +12,7 @@ mod metrics;
 mod nas;
 mod openlist;
 mod player_tools;
+mod plugin_market;
 mod plugins;
 mod qbittorrent;
 mod request_origin;
@@ -58,6 +59,9 @@ impl Error {
     }
     fn forbidden() -> Self {
         Self(StatusCode::FORBIDDEN, "Forbidden".into())
+    }
+    fn upstream(msg: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_GATEWAY, msg.into())
     }
     fn internal(err: impl std::fmt::Display) -> Self {
         tracing::error!(error = %err, "request failed");
@@ -119,6 +123,7 @@ fn app(state: AppState) -> Router {
         .merge(rooms::routes())
         .merge(player_tools::routes())
         .merge(plugins::routes())
+        .merge(plugin_market::routes())
         .merge(nas::routes())
         .merge(magnet::routes())
         .merge(downloads::routes())

@@ -2915,6 +2915,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libloading"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
+dependencies = [
+ "cfg-if",
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3289,7 +3299,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lune"
-version = "0.3.37"
+version = "0.3.38"
 dependencies = [
  "aes 0.8.4",
  "aimux-core",
@@ -3306,6 +3316,7 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "dotenvy",
+ "ed25519-dalek 2.2.0",
  "email_address",
  "fast2s",
  "flate2",
@@ -3314,6 +3325,7 @@ dependencies = [
  "html-escape",
  "http-body",
  "image",
+ "libloading",
  "librqbit",
  "md-5 0.10.6",
  "mime_guess",
@@ -3331,6 +3343,7 @@ dependencies = [
  "rutis",
  "scrypt",
  "sea-orm",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",

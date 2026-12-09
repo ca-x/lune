@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from "react";
-import { Button, Dialog, DialogTrigger, Popover, Switch } from "react-aria-components";
-import { Link } from "react-router-dom";
-import { Clapperboard, Database, Image, Info, Settings, SlidersHorizontal } from "lucide-react";
+import { Button, Dialog, DialogTrigger, Popover, Switch, TabPanel } from "react-aria-components";
+import { Link, useSearchParams } from "react-router-dom";
+import { Clapperboard, Database, Image, Info, PackageSearch, Settings, SlidersHorizontal } from "lucide-react";
 import { client, message, type Session } from "./api";
 import { cloudDriveNames } from "./cloudDriveChannels";
 import {
@@ -19,6 +19,8 @@ import {
 } from "./player-tools/parallel";
 import { parentalLogin } from "./sessionScope";
 import { ListSkeleton } from "./ListSkeleton";
+import PluginMarket from "./PluginMarket";
+import SettingsTabs from "./SettingsTabs";
 import { Empty, Problem } from "./ui";
 import "./plugins.css";
 
@@ -49,6 +51,7 @@ const fixed: Record<string, readonly [string, string]> = {
   "nas-library": ["局域网媒体库", "NAS library"],
   "magnet-player": ["磁力播放", "Magnet player"],
   "watch-together": ["一起看", "Watch together"],
+  "hls-ad-filter": ["HLS 去广告", "HLS ad filter"],
   "parental-control": ["家长控制", "Parental controls"],
   "ai-recommend": ["AI 观影推荐", "AI recommendations"],
   "resource-search": ["资源搜索", "Resource search"],
@@ -264,6 +267,7 @@ function hint(kind: PluginKind, t: ReturnType<typeof useText>) {
 export default function PluginsPage() {
   const t = useText(),
     { list, user } = usePlugins();
+  const [params, setParams] = useSearchParams();
   const owner = client.getQueryData<Session>(["/api/session"])?.role === "owner";
   const entries = list.data?.plugins.filter((plugin) => !playbackSourceType(plugin.id) && (plugin.id !== "parental-control" || owner)) ?? [];
   return (
@@ -279,6 +283,18 @@ export default function PluginsPage() {
           </p>
         </div>
       </header>
+      <SettingsTabs compact label={t("插件", "Plugins")} items={[
+        { id: "settings", label: t("插件设置", "Plugin settings"), icon: SlidersHorizontal },
+        { id: "market", label: t("插件市场", "Plugin market"), icon: PackageSearch },
+      ]} selectedKey={params.get("tab") === "market" ? "market" : "settings"} onSelectionChange={(tab) => {
+        setParams((previous) => {
+          const next = new URLSearchParams(previous);
+          if (tab === "market") next.set("tab", "market");
+          else next.delete("tab");
+          return next;
+        });
+      }}>
+      <TabPanel id="settings">
       {list.isPending ? (
         <ListSkeleton count={4} label={t("正在读取插件…", "Loading plugins…")} />
       ) : list.isError ? (
@@ -313,6 +329,9 @@ export default function PluginsPage() {
           );
         })
       )}
+      </TabPanel>
+      <TabPanel id="market"><PluginMarket user={user} owner={owner} /></TabPanel>
+      </SettingsTabs>
     </div>
   );
 }

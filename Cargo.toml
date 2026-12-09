@@ -1,6 +1,6 @@
 [package]
 name = "lune"
-version = "0.3.37"
+version = "0.3.38"
 edition = "2024"
 rust-version = "1.95"
 description = "Self-hosted video library with an embedded React client"
@@ -16,8 +16,11 @@ anyhow = "1"
 base64 = "0.22"
 cbc = { version = "0.1", features = ["alloc"] }
 chacha20poly1305 = "0.10"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 flate2 = "1"
 hmac = "0.12"
+libloading = "0.9"
+semver = "1"
 md-5 = "0.10"
 scrypt = "0.11"
 subtle = "2"

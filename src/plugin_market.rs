@@ -1,0 +1,541 @@
+//! GitHub is a distribution channel. A pinned LUNE author key authenticates the catalog.
+mod runtime;
+#[cfg(test)]
+mod tests;
+
+use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
+
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, Query, State},
+    http::HeaderMap,
+    routing::{delete, get},
+};
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+use futures_util::{StreamExt, stream};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AppState, Error,
+    account::{User, licensing::verify_detached},
+    plugins::ViewerCheck,
+};
+pub(crate) use runtime::{Module, Runtime};
+
+const REPOSITORY: &str = "ca-x/lune-plugins-releases";
+const CATALOG: &str = "plugins.json";
+const SIGNATURE: &str = "plugins.json.sig";
+const CERTIFICATE: &str = "plugin-key.json";
+const CERT_SIGNATURE: &str = "plugin-key.json.sig";
+const MANIFEST_LIMIT: usize = 256 * 1024;
+const BINARY_LIMIT: usize = 16 * 1024 * 1024;
+const MAX_PLUGINS: usize = 64;
+const CERT_CONTEXT: &[u8] = b"LUNE plugin repository signing key v1\0";
+const CATALOG_CONTEXT: &[u8] = b"LUNE plugin release catalog v1\0";
+pub(crate) const HLS: &str = "hls-ad-filter";
+const PARENTAL: &str = "parental-control";
+
+static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let url = attempt.url();
+            if attempt.previous().len() < 5
+                && url.scheme() == "https"
+                && matches!(
+                    url.host_str(),
+                    Some(
+                        "github.com"
+                            | "api.github.com"
+                            | "release-assets.githubusercontent.com"
+                            | "objects.githubusercontent.com"
+                    )
+                )
+            {
+                attempt.follow()
+            } else {
+                attempt.error("unexpected GitHub release redirect")
+            }
+        }))
+        .user_agent("LUNE Plugin Market")
+        .build()
+        .expect("plugin HTTP client")
+});
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Plugin {
+    id: String,
+    name: String,
+    description: String,
+    version: Option<String>,
+    license: Requirement,
+    binaries: BTreeMap<String, Binary>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Requirement {
+    Free,
+    Professional,
+}
+
+impl Requirement {
+    fn available(self, professional: bool) -> bool {
+        matches!(self, Self::Free) || professional
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Binary {
+    name: String,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+struct Catalog {
+    api: u32,
+    repository: String,
+    tag: String,
+    plugins: Vec<Plugin>,
+}
+
+#[derive(Deserialize)]
+struct Certificate {
+    repository: String,
+    key: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Proof {
+    catalog: Vec<u8>,
+    signature: Vec<u8>,
+    certificate: Vec<u8>,
+    certificate_signature: Vec<u8>,
+}
+
+#[derive(Clone, Serialize)]
+struct Listing {
+    id: String,
+    name: String,
+    description: String,
+    repository: String,
+    release: String,
+    version: String,
+    supported: bool,
+    license: Requirement,
+    update_available: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Capability {
+    Hls,
+    Parental,
+}
+
+impl Capability {
+    fn supported(id: &str) -> Option<Self> {
+        match id {
+            HLS => Some(Self::Hls),
+            PARENTAL => Some(Self::Parental),
+            _ => None,
+        }
+    }
+}
+
+fn invalid() -> Error {
+    Error::upstream("Plugin signature or release metadata is invalid")
+}
+
+fn valid_repository(value: &str) -> bool {
+    value.split_once('/').is_some_and(|(owner, name)| {
+        [owner, name].into_iter().all(|part| {
+            !part.is_empty()
+                && part.len() <= 100
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        })
+    })
+}
+
+fn valid_filename(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 140
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+fn version(tag: &str) -> Option<semver::Version> {
+    let version = semver::Version::parse(tag.strip_prefix('v')?).ok()?;
+    (version.build.is_empty() && version.pre.is_empty()).then_some(version)
+}
+
+fn platform() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+impl Proof {
+    fn verify(&self) -> Result<Catalog, Error> {
+        if !verify_detached(
+            &[CERT_CONTEXT, &self.certificate].concat(),
+            &self.certificate_signature,
+        ) {
+            return Err(invalid());
+        }
+        let certificate: Certificate =
+            serde_json::from_slice(&self.certificate).map_err(|_| invalid())?;
+        let encoding = STANDARD_NO_PAD
+            .decode(certificate.key)
+            .map_err(|_| invalid())?;
+        let key =
+            ed25519_dalek::VerifyingKey::from_bytes(&encoding.try_into().map_err(|_| invalid())?)
+                .map_err(|_| invalid())?;
+        let signature =
+            ed25519_dalek::Signature::from_slice(&self.signature).map_err(|_| invalid())?;
+        key.verify_strict(&[CATALOG_CONTEXT, &self.catalog].concat(), &signature)
+            .map_err(|_| invalid())?;
+        let catalog: Catalog = serde_json::from_slice(&self.catalog).map_err(|_| invalid())?;
+        if catalog.api != 2
+            || catalog.repository != certificate.repository
+            || !valid_repository(&catalog.repository)
+            || version(&catalog.tag).is_none()
+            || catalog.plugins.is_empty()
+            || catalog.plugins.len() > MAX_PLUGINS
+        {
+            return Err(invalid());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for entry in &catalog.plugins {
+            if !valid_id(&entry.id)
+                || !ids.insert(&entry.id)
+                || entry.name.is_empty()
+                || entry.name.len() > 160
+                || entry.description.len() > 1000
+                || entry
+                    .version
+                    .as_deref()
+                    .is_some_and(|tag| version(tag).is_none())
+                || entry.binaries.is_empty()
+                || entry.binaries.values().any(|binary| {
+                    !valid_filename(&binary.name)
+                        || binary.sha256.len() != 64
+                        || !binary.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(catalog)
+    }
+}
+
+impl Catalog {
+    fn listing(&self, plugin: &Plugin) -> Listing {
+        Listing {
+            id: plugin.id.clone(),
+            name: plugin.name.clone(),
+            description: plugin.description.clone(),
+            repository: self.repository.clone(),
+            release: self.tag.clone(),
+            version: plugin.version.clone().unwrap_or_else(|| self.tag.clone()),
+            supported: Capability::supported(&plugin.id).is_some()
+                && plugin.binaries.contains_key(&platform()),
+            license: plugin.license,
+            update_available: false,
+        }
+    }
+}
+
+async fn fetch(url: &str, limit: usize) -> Result<Vec<u8>, Error> {
+    fn unavailable(error: reqwest::Error) -> Error {
+        tracing::debug!(error = %error.without_url(), "Plugin repository request failed");
+        Error::upstream("Plugin repository is unavailable")
+    }
+    let request = HTTP.get(url);
+    let mut response = request
+        .try_clone()
+        .expect("bodyless plugin request")
+        .send()
+        .await;
+    if response
+        .as_ref()
+        .is_err_and(|error| error.is_connect() || error.is_timeout())
+    {
+        response = request.send().await;
+    }
+    let mut body = response
+        .map_err(unavailable)?
+        .error_for_status()
+        .map_err(unavailable)?;
+    if body
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(invalid());
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = body.chunk().await.map_err(unavailable)? {
+        if chunk.len() > limit - data.len() {
+            return Err(invalid());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
+async fn latest(repository: &str) -> Result<(Catalog, Proof), Error> {
+    #[derive(Deserialize)]
+    struct Release {
+        tag_name: String,
+    }
+    if !valid_repository(repository) {
+        return Err(Error::bad("Invalid GitHub repository"));
+    }
+    let release: Release = serde_json::from_slice(
+        &fetch(
+            &format!("https://api.github.com/repos/{repository}/releases/latest"),
+            MANIFEST_LIMIT,
+        )
+        .await?,
+    )
+    .map_err(|_| invalid())?;
+    let tag = &release.tag_name;
+    if version(tag).is_none() {
+        return Err(invalid());
+    }
+    let base = format!("https://github.com/{repository}/releases/download/{tag}");
+    let urls =
+        [CATALOG, SIGNATURE, CERTIFICATE, CERT_SIGNATURE].map(|asset| format!("{base}/{asset}"));
+    let (catalog, signature, certificate, certificate_signature) = tokio::try_join!(
+        fetch(&urls[0], MANIFEST_LIMIT),
+        fetch(&urls[1], 64),
+        fetch(&urls[2], 4096),
+        fetch(&urls[3], 64),
+    )?;
+    let proof = Proof {
+        catalog,
+        signature,
+        certificate,
+        certificate_signature,
+    };
+    let catalog = proof.verify()?;
+    if !catalog.repository.eq_ignore_ascii_case(repository) || &catalog.tag != tag {
+        return Err(invalid());
+    }
+    Ok((catalog, proof))
+}
+
+async fn discover() -> Result<Vec<String>, Error> {
+    #[derive(Deserialize)]
+    struct Repositories {
+        items: Vec<Repository>,
+    }
+    #[derive(Deserialize)]
+    struct Repository {
+        full_name: String,
+    }
+    let data = fetch(
+        "https://api.github.com/search/repositories?q=topic%3Alune-plugins+is%3Apublic&per_page=20",
+        1024 * 1024,
+    )
+    .await?;
+    let found: Repositories = serde_json::from_slice(&data).map_err(|_| invalid())?;
+    Ok(found
+        .items
+        .into_iter()
+        .map(|item| item.full_name)
+        .filter(|name| !name.eq_ignore_ascii_case(REPOSITORY))
+        .collect())
+}
+
+fn manage(user: &User, check: &ViewerCheck) -> Result<(), Error> {
+    check.verify(user)?;
+    if user.role != "owner" {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+struct Index {
+    plugins: Vec<Listing>,
+    unavailable: bool,
+    topic_unavailable: bool,
+}
+
+static INDEX: LazyLock<moka::future::Cache<(), Index>> = LazyLock::new(|| {
+    moka::future::Cache::builder()
+        .max_capacity(1)
+        .time_to_live(Duration::from_secs(45))
+        .build()
+});
+
+async fn discover_index() -> Index {
+    let (official, topic) = tokio::join!(latest(REPOSITORY), discover());
+    let mut listings = Vec::new();
+    let unavailable = official.is_err();
+    let topic_unavailable = topic.is_err();
+    if let Ok((catalog, _)) = official {
+        listings.extend(catalog.plugins.iter().map(|plugin| catalog.listing(plugin)));
+    }
+    let others = stream::iter(topic.unwrap_or_default())
+        .map(|repo| async move { latest(&repo).await })
+        .buffer_unordered(4)
+        .filter_map(|result| async move { result.ok() })
+        .collect::<Vec<_>>()
+        .await;
+    for (catalog, _) in others {
+        listings.extend(catalog.plugins.iter().map(|plugin| catalog.listing(plugin)));
+    }
+    listings.sort_by(|a, b| (&a.id, &a.repository).cmp(&(&b.id, &b.repository)));
+    Index {
+        plugins: listings,
+        unavailable,
+        topic_unavailable,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Market {
+    plugins: Vec<Listing>,
+    installed: Vec<Listing>,
+    licensed: bool,
+    unavailable: bool,
+    topic_unavailable: bool,
+}
+
+async fn list(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(check): Query<ViewerCheck>,
+) -> Result<Json<Market>, Error> {
+    check.verify(&user)?;
+    let mut index = INDEX.get_with((), discover_index()).await;
+    let installed = state.plugins.market().list();
+    for listing in &mut index.plugins {
+        listing.update_available = installed.iter().any(|entry| {
+            entry.id == listing.id
+                && entry.repository == listing.repository
+                && version(&entry.version) < version(&listing.version)
+        });
+    }
+    Ok(Json(Market {
+        plugins: index.plugins,
+        installed,
+        licensed: state.licenses.professional_plugins(),
+        unavailable: index.unavailable,
+        topic_unavailable: index.topic_unavailable,
+    }))
+}
+
+#[derive(Deserialize)]
+struct Install {
+    repository: String,
+    id: String,
+    release: String,
+}
+
+async fn install(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(check): Query<ViewerCheck>,
+    Json(input): Json<Install>,
+) -> Result<Json<Listing>, Error> {
+    manage(&user, &check)?;
+    let capability = Capability::supported(&input.id)
+        .ok_or_else(|| Error::bad("Plugin is unsupported by this LUNE version"))?;
+    let (catalog, proof) = latest(&input.repository).await?;
+    if input.release != catalog.tag {
+        INDEX.invalidate(&()).await;
+        return Err(Error::bad("Plugin release changed. Refresh the catalog."));
+    }
+    let plugin = catalog
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == input.id)
+        .ok_or_else(invalid)?;
+    if !plugin
+        .license
+        .available(state.licenses.professional_plugins())
+    {
+        return Err(Error::forbidden());
+    }
+    let binary = plugin
+        .binaries
+        .get(&platform())
+        .ok_or_else(|| Error::bad("Plugin does not support this platform"))?;
+    let bytes = fetch(
+        &format!(
+            "https://github.com/{}/releases/download/{}/{}",
+            catalog.repository, catalog.tag, binary.name
+        ),
+        BINARY_LIMIT,
+    )
+    .await?;
+    let market = state.plugins.market();
+    let _change = market.change().await;
+    if !plugin
+        .license
+        .available(state.licenses.professional_plugins())
+    {
+        return Err(Error::forbidden());
+    }
+    let runtime = market.clone();
+    let row =
+        tokio::task::spawn_blocking(move || runtime.install(&input.id, capability, proof, &bytes))
+            .await
+            .map_err(Error::internal)??;
+    Ok(Json(row))
+}
+
+async fn remove(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(check): Query<ViewerCheck>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<axum::http::StatusCode, Error> {
+    manage(&user, &check)?;
+    let market = state.plugins.market();
+    let _change = market.change().await;
+    if id == PARENTAL && market.installed(&id) {
+        // Disable child access and revoke sessions before removing the binary.
+        crate::plugins::preferences::set_enabled(&state.db, &state.owner, &id, false, &headers)
+            .await?;
+    }
+    let runtime = market.clone();
+    tokio::task::spawn_blocking(move || runtime.remove(&id))
+        .await
+        .map_err(Error::internal)??;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+pub(crate) fn module(state: &AppState, id: &str) -> Option<std::sync::Arc<Module>> {
+    state
+        .plugins
+        .market()
+        .module(id, state.licenses.professional_plugins())
+}
+
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/plugins/market", get(list).post(install))
+        .route("/api/plugins/market/{id}", delete(remove))
+}

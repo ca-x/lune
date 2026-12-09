@@ -173,7 +173,7 @@ impl Archive {
                 blocked_keywords: child.blocked_keywords,
                 viewing: child.viewing,
             }
-            .validate()?;
+            .validate(None)?;
             let viewing = rules.viewing.take();
             let mut row = profile::ActiveModel {
                 username: Set(child.username.clone()),

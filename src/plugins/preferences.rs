@@ -27,6 +27,7 @@ pub(super) fn default_enabled(id: &str) -> bool {
             | "bing-wallpaper"
             | crate::resource_search::PLUGIN_ID
             | crate::account::parental::PLUGIN_ID
+            | crate::plugin_market::HLS
             | crate::openlist::ID
             | crate::openlist::XIAOYA
             | crate::cloud_drives::DROPBOX
@@ -119,7 +120,7 @@ pub(crate) async fn enabled(
     Ok(default_on != has_exception)
 }
 
-pub(super) async fn set_enabled(
+pub(crate) async fn set_enabled(
     db: &DatabaseConnection,
     user: &str,
     id: &str,

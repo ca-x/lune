@@ -103,6 +103,7 @@ async fn contract(url: &str) {
         licenses: crate::account::licensing::Licenses::test_ultimate(),
         plugins: crate::plugins::Runtime::start().await.unwrap(),
     };
+    state.plugins.market().parental_fixture(normalized);
     let hits = Arc::new(AtomicUsize::new(0));
     let douban_hits = Arc::new(AtomicUsize::new(0));
     let pending = Arc::new(Notify::new());

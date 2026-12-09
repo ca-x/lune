@@ -61,6 +61,30 @@ static AUTHOR: LazyLock<Verifier> = LazyLock::new(|| {
     )
 });
 
+/// Verifies a detached raw Ed25519 signature made with the Lune author key,
+/// the same key that signs licenses. It authenticates plugin repository certificates.
+pub(crate) fn verify_detached(message: &[u8], signature: &[u8]) -> bool {
+    use base64::Engine;
+    let Ok(key) = STANDARD_NO_PAD.decode(
+        include_str!("licensing/lune.pub")
+            .trim()
+            .split_once(':')
+            .map_or("", |(_, key)| key),
+    ) else {
+        return false;
+    };
+    let Ok(key) = <[u8; 32]>::try_from(key) else {
+        return false;
+    };
+    ed25519_dalek::VerifyingKey::from_bytes(&key)
+        .ok()
+        .zip(<[u8; 64]>::try_from(signature).ok())
+        .is_some_and(|(key, signature)| {
+            key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(&signature))
+                .is_ok()
+        })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Edition {
@@ -257,6 +281,13 @@ impl Licenses {
 
     pub(crate) fn progressive_video_cache(&self) -> bool {
         self.current().effective(unix_time()) != Edition::Selfhost
+    }
+
+    pub(crate) fn professional_plugins(&self) -> bool {
+        matches!(
+            self.current().effective(unix_time()),
+            Edition::Professional | Edition::Ultimate
+        )
     }
 
     pub(crate) fn video_cache_task_limit(&self) -> Option<usize> {

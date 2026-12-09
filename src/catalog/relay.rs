@@ -826,17 +826,32 @@ pub(super) async fn serve(
             data.extend_from_slice(&chunk);
         }
         cfg.recheck_child(&state).await?;
+        let raw = std::str::from_utf8(&data).map_err(|_| UPSTREAM)?;
+        let filtered = if matches!(grant.f, Feed::Vod)
+            && let Some(plugin) = crate::plugin_market::module(&state, crate::plugin_market::HLS)
+            && crate::plugins::enabled(&state, &cfg.username, crate::plugin_market::HLS)
+                .await
+                .map_err(|_| UPSTREAM)?
+        {
+            plugin.clean(raw, target.as_str())
+        } else {
+            None
+        };
         let manifest = relay.manifest(
-            std::str::from_utf8(&data).map_err(|_| UPSTREAM)?,
+            filtered.as_deref().unwrap_or(raw),
             &target,
             &grant,
             source.mirrors.as_deref(),
         )?;
-        Response::builder()
+        let mut response = Response::builder()
             .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
-            .header(header::CONTENT_LENGTH, manifest.len())
-            .body(Body::from(manifest))
-            .map_err(|_| UPSTREAM)?
+            .header(header::CONTENT_LENGTH, manifest.len());
+        if filtered.is_some() {
+            response = response
+                .header("x-lune-hls-ad-skipped", "1")
+                .header("server-timing", "lune-ad-skipped");
+        }
+        response.body(Body::from(manifest)).map_err(|_| UPSTREAM)?
     } else {
         cfg.recheck_child(&state).await?;
         let allowed = if content_type.starts_with("video/")

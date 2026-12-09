@@ -25,11 +25,13 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(test)]
 use unicode_normalization::UnicodeNormalization;
 
 use super::{User, hash_secret, kdf_error, validate_name, validate_secret};
 use crate::{
     AppState, Error,
+    plugin_market::Module,
     plugins::{ViewerCheck, preferences},
     storage::{
         self,
@@ -45,6 +47,10 @@ pub(super) const CHILD_VIEWER: &str = "lune:managed-child";
 pub(crate) const SEARCH_DENIED: &str = "这个关键词暂时不能搜索";
 pub(crate) const QUOTA_EXHAUSTED: &str = "今天的观看时间用完了";
 pub(crate) const VIEWING_BLACKOUT: &str = "现在是休息时间，暂时不能播放";
+
+pub(super) fn module(state: &AppState) -> Option<std::sync::Arc<Module>> {
+    crate::plugin_market::module(state, PLUGIN_ID)
+}
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -101,7 +107,7 @@ pub(super) async fn enabled(db: &impl ConnectionTrait, owner: &str) -> Result<bo
 
 async fn login_options(State(state): State<AppState>) -> Result<Json<Value>, Error> {
     let tx = super::read_snapshot(&state.db).await?;
-    let enabled = enabled(&tx, &state.owner).await?;
+    let enabled = module(&state).is_some() && enabled(&tx, &state.owner).await?;
     let names = if enabled {
         profile::Entity::find()
             .select_only()
@@ -159,6 +165,9 @@ async fn owner_write(
     user: &User,
     headers: &HeaderMap,
 ) -> Result<DatabaseTransaction, Error> {
+    if module(state).is_none() {
+        return Err(Error::forbidden());
+    }
     let tx = state.db.begin().await?;
     // Rule and policy writes serialize with assignment, heartbeat and plugin disable.
     if tx.get_database_backend() == DbBackend::Postgres {
@@ -184,6 +193,7 @@ async fn login(
     Json(input): Json<ChildLogin>,
 ) -> Result<Response, Error> {
     if !super::valid_login_fields(&input.profile_id, &input.secret)
+        || module(&state).is_none()
         || !enabled(&state.db, &state.owner).await?
     {
         return Err(Error::unauthorized());
@@ -201,7 +211,7 @@ async fn login(
     }
     let tx = state.db.begin().await?;
     lock_site(&tx, &state.owner).await?;
-    if !enabled(&tx, &state.owner).await? {
+    if module(&state).is_none() || !enabled(&tx, &state.owner).await? {
         return Err(Error::unauthorized());
     }
     let name = &profile.username;
@@ -231,13 +241,16 @@ struct Rules {
 }
 
 impl Rules {
-    fn validate(mut self) -> Result<Self, Error> {
+    fn validate(mut self, normalization: Option<&Module>) -> Result<Self, Error> {
         self.display_name = display_name(self.display_name)?;
         if let Some(minutes) = self.daily_minutes {
             schedule::validate_minutes(minutes)?;
         }
-        self.blocked_keywords = keywords(self.blocked_keywords)?;
-        self.viewing = self.viewing.map(ViewingRules::validate).transpose()?;
+        self.blocked_keywords = keywords(self.blocked_keywords, normalization)?;
+        self.viewing = self
+            .viewing
+            .map(|rules| rules.validate(normalization))
+            .transpose()?;
         Ok(self)
     }
 
@@ -261,21 +274,28 @@ fn display_name(mut name: String) -> Result<String, Error> {
     Ok(name)
 }
 
-fn keywords(words: Vec<String>) -> Result<Vec<String>, Error> {
+fn keywords(words: Vec<String>, normalization: Option<&Module>) -> Result<Vec<String>, Error> {
     if words.len() > 80 || words.iter().any(|word| word.chars().count() > 80) {
         return Err(Error::bad("每组最多设置 80 个关键词，每个不超过 80 个字符"));
     }
     let mut seen = HashSet::new();
-    Ok(words
-        .into_iter()
-        .filter_map(|word| {
-            let word = word.trim();
-            let key = normalized(word);
-            (!key.is_empty() && seen.insert(key)).then(|| word.to_owned())
-        })
-        .collect())
+    let mut accepted = Vec::new();
+    for word in &words {
+        let word = word.trim();
+        let key = match normalization {
+            Some(module) => module
+                .normalize(word)
+                .ok_or_else(|| Error::bad("关键词包含不支持的字符"))?,
+            None => word.to_owned(),
+        };
+        if !key.is_empty() && seen.insert(key) {
+            accepted.push(word.to_owned());
+        }
+    }
+    Ok(accepted)
 }
 
+#[cfg(test)]
 fn normalized(input: &str) -> String {
     let input: String = input.nfkc().flat_map(char::to_lowercase).filter(|c| {
         !c.is_whitespace() && !c.is_control() && !matches!(c,
@@ -313,9 +333,9 @@ impl Default for ViewingRules {
 }
 
 impl ViewingRules {
-    fn validate(mut self) -> Result<Self, Error> {
+    fn validate(mut self, normalization: Option<&Module>) -> Result<Self, Error> {
         deduplicate_types(&mut self.allowed_types);
-        self.suggested_keywords = keywords(self.suggested_keywords)?;
+        self.suggested_keywords = keywords(self.suggested_keywords, normalization)?;
         Ok(self)
     }
 
@@ -370,6 +390,7 @@ pub(crate) struct SearchRules {
     blocked: Vec<String>,
     viewing: ViewingRules,
     revision: String,
+    normalization: std::sync::Arc<crate::plugin_market::Module>,
 }
 
 impl SearchRules {
@@ -381,14 +402,18 @@ impl SearchRules {
             .ok_or_else(Error::unauthorized)?;
         let keywords: Vec<String> =
             serde_json::from_value(profile.blocked_keywords).map_err(Error::internal)?;
+        let normalization = module(state).ok_or_else(Error::unauthorized)?;
         Ok(Self {
             blocked: keywords
                 .into_iter()
-                .map(|word| normalized(&word))
+                .map(|word| normalization.normalize(&word).ok_or_else(Error::forbidden))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
                 .filter(|word| !word.is_empty())
                 .collect(),
             viewing: ViewingRules::load(settings.as_ref())?,
             revision: settings.map_or_else(String::new, |row| row.content_revision),
+            normalization,
         })
     }
 
@@ -396,8 +421,9 @@ impl SearchRules {
         if self.blocked.is_empty() {
             return false;
         }
-        let term = normalized(input);
-        self.blocked.iter().any(|word| term.contains(word))
+        self.normalization
+            .normalize(input)
+            .is_none_or(|term| self.blocked.iter().any(|word| term.contains(word)))
     }
 
     pub(crate) fn permits(&self, kind: MediaType) -> bool {
@@ -414,6 +440,9 @@ impl SearchRules {
         username: &str,
         session: &str,
     ) -> Result<(), Error> {
+        if module(state).is_none() {
+            return Err(Error::unauthorized());
+        }
         let tx = super::read_snapshot(&state.db).await?;
         self.verify_in(&tx, &state.owner, username, session).await?;
         tx.commit().await?;
@@ -629,7 +658,8 @@ async fn create(
     let name = input.username.trim();
     validate_name(name)?;
     validate_secret(&input.secret)?;
-    let mut rules = input.rules.validate()?;
+    let normalization = module(&state).ok_or_else(Error::forbidden)?;
+    let mut rules = input.rules.validate(Some(&normalization))?;
     let viewing = rules.viewing.take().unwrap_or_default();
     let hash = hash_secret(input.secret).await.map_err(kdf_error)?;
     let tx = owner_write(&state, &user, &headers).await?;
@@ -669,7 +699,8 @@ async fn edit(
     Json(input): Json<EditChild>,
 ) -> Result<StatusCode, Error> {
     owner(&user, &check)?;
-    let rules = input.rules.validate()?;
+    let normalization = module(&state).ok_or_else(Error::forbidden)?;
+    let rules = input.rules.validate(Some(&normalization))?;
     let changes = Changes {
         display_name: Some(rules.display_name),
         secret: input.secret,
@@ -707,12 +738,13 @@ async fn edit_section(
             mut allowed_types,
             suggested_keywords,
         } => {
+            let normalization = module(&state).ok_or_else(Error::forbidden)?;
             deduplicate_types(&mut allowed_types);
             Changes {
-                blocked_keywords: Some(keywords(blocked_keywords)?),
+                blocked_keywords: Some(keywords(blocked_keywords, Some(&normalization))?),
                 viewing: Some(ViewingChange::Content {
                     allowed_types,
-                    suggested_keywords: keywords(suggested_keywords)?,
+                    suggested_keywords: keywords(suggested_keywords, Some(&normalization))?,
                 }),
                 ..Default::default()
             }

@@ -38,6 +38,7 @@ impl<T: Clone + Send + Sync + 'static> Plugin for Builtin<T> {
 pub(crate) struct Runtime {
     ctx: Ctx,
     fixed: Arc<[Entry]>,
+    market: crate::plugin_market::Runtime,
 }
 
 impl Runtime {
@@ -116,11 +117,6 @@ impl Runtime {
             ));
             fixed.push(Entry::new(crate::rooms::PLUGIN_ID.into(), Kind::Tool, None));
             fixed.push(Entry::new(
-                crate::account::parental::PLUGIN_ID.into(),
-                Kind::Tool,
-                None,
-            ));
-            fixed.push(Entry::new(
                 crate::openlist::XIAOYA.into(),
                 Kind::Playback,
                 None,
@@ -139,7 +135,18 @@ impl Runtime {
         Ok(Self {
             ctx,
             fixed: fixed.into(),
+            market: tokio::task::spawn_blocking(crate::plugin_market::Runtime::load).await?,
         })
+    }
+
+    pub(crate) fn market(&self) -> &crate::plugin_market::Runtime {
+        &self.market
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_market(mut self, path: std::path::PathBuf) -> Self {
+        self.market = crate::plugin_market::Runtime::load_dir(path);
+        self
     }
 
     pub(crate) fn service<T: Send + Sync + 'static>(&self) -> Result<Arc<T>, Error> {
@@ -172,7 +179,6 @@ impl Runtime {
                 .iter()
                 .filter(|e| e.id != "douban-catalog" || douban.configured(config))
                 .filter(|e| e.id != "remote-backup" || user.role == "owner")
-                .filter(|e| e.id != crate::account::parental::PLUGIN_ID || user.role == "owner")
                 .cloned(),
         );
         let mut seen = HashSet::new();
@@ -283,6 +289,20 @@ async fn list(
     })?;
     let personal = catalog::personal::plugin_sources(&state, &config, &user).await?;
     let mut entries = state.plugins.entries(&config, &user)?;
+    if user.role == "owner" && managed_plugin(&state, crate::account::parental::PLUGIN_ID) {
+        entries.push(Entry::new(
+            crate::account::parental::PLUGIN_ID.into(),
+            Kind::Tool,
+            None,
+        ));
+    }
+    if managed_plugin(&state, crate::plugin_market::HLS) {
+        entries.push(Entry::new(
+            crate::plugin_market::HLS.into(),
+            Kind::Playback,
+            None,
+        ));
+    }
     entries.extend(
         personal
             .iter()
@@ -303,6 +323,10 @@ struct Choice {
     enabled: bool,
 }
 
+fn managed_plugin(state: &AppState, id: &str) -> bool {
+    crate::plugin_market::module(state, id).is_some()
+}
+
 async fn update(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -316,7 +340,10 @@ async fn update(
         .plugins
         .entries(&config, &user)?
         .iter()
-        .any(|e| e.id == choice.id);
+        .any(|e| e.id == choice.id)
+        || ((choice.id == crate::plugin_market::HLS
+            || (choice.id == crate::account::parental::PLUGIN_ID && user.role == "owner"))
+            && managed_plugin(&state, &choice.id));
     let private_source = if let Some(key) = choice.id.strip_prefix("cms:personal-cms-") {
         catalog::personal::plugin_sources(&state, &config, &user)
             .await?

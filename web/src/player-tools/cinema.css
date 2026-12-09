@@ -144,6 +144,69 @@
   padding-inline: 1rem;
 }
 .cinema-stage .notice button { color: inherit; }
+.cinema-ad-status {
+  box-sizing: border-box;
+  min-block-size: 2.4rem;
+  display: grid;
+  align-items: center;
+  padding: 0.25rem clamp(0.65rem, 2vw, 1rem);
+  font-size: 0.8125rem;
+  pointer-events: none;
+}
+.cinema-ad-message {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.22rem 0.68rem 0.22rem 0.31rem;
+  border: 1px solid #294742;
+  border-radius: 999px;
+  background: linear-gradient(105deg, #14312c, #111d21 70%);
+  color: #d5e9e5;
+  opacity: 0;
+  translate: 0 3px;
+  transition: opacity 180ms var(--ease-out), translate 180ms var(--ease-out);
+}
+.cinema-ad-message[data-visible] { opacity: 1; translate: 0; }
+.cinema-ad-check {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 1.15rem;
+  block-size: 1.15rem;
+  border: 1px solid #4a8072;
+  border-radius: 50%;
+  color: #a5f2db;
+}
+.cinema-ad-check svg {
+  clip-path: inset(0 100% 0 0);
+  transition: clip-path 180ms var(--ease-out) 75ms;
+}
+.cinema-ad-message[data-visible] .cinema-ad-check svg { clip-path: inset(0); }
+@media (prefers-reduced-motion: no-preference) {
+  .cinema-ad-message[data-visible]::after {
+    content: "";
+    position: absolute;
+    inset-block: -40%;
+    inset-inline-start: 0;
+    inline-size: 55%;
+    background: linear-gradient(105deg, transparent, #a5f2db26, transparent);
+    animation: cinema-ad-sweep 400ms var(--ease-out) 65ms both;
+  }
+  @keyframes cinema-ad-sweep {
+    from { transform: translateX(-120%); opacity: 0; }
+    30% { opacity: 1; }
+    to { transform: translateX(210%); opacity: 0; }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cinema-ad-message { translate: none; transition-property: opacity; }
+  .cinema-ad-check svg { clip-path: none; transition: none; }
+}
+.cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-ad-status { display: none; }
 .cinema-stage:is([data-web-fullscreen], :fullscreen) {
   --cinema-safe-top: env(safe-area-inset-top, 0px);
   --cinema-safe-right: env(safe-area-inset-right, 0px);

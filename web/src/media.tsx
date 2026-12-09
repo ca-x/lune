@@ -1,9 +1,11 @@
 import { useProviderPoster } from "./useProviderPoster";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type Hls from "hls.js";
+import { Check } from "lucide-react";
 import { safeMedia } from "./api";
 import { useText } from "./preferences";
 import { Problem } from "./ui";
+import { usePluginEnabled } from "./plugins";
 import { bindHlsAudio } from "./player-tools/audio";
 import ArtMedia, { type AdjacentEpisode, type LocalPlaybackInfo, type RenderPlayerTools } from "./player-tools/ArtMedia";
 import { ChildPlaybackStatus, useChildPlayback } from "./player-tools/childPlayback";
@@ -98,6 +100,14 @@ export default function Media({
     [attempt, retry] = useState(0),
     [forceRelay, useRelay] = useState("");
   const [paused, setPaused] = useState(false);
+  const adFilter = usePluginEnabled("hls-ad-filter");
+  const reportedAdSkip = useRef(false);
+  const [adNoticeVisible, setAdNoticeVisible] = useState(false);
+  useEffect(() => {
+    if (!adNoticeVisible) return;
+    const timer = window.setTimeout(() => setAdNoticeVisible(false), 4800);
+    return () => window.clearTimeout(timer);
+  }, [adNoticeVisible]);
   const strategyRef = useRef(strategy), reportBuffer = useRef(onBufferStatus);
   const identity = useRef({ streamId, episodeLabel });
   const applyBuffer = useRef<() => void>(undefined);
@@ -174,6 +184,24 @@ export default function Media({
     }
     let active = true,
       engine: Hls | undefined;
+    const relaySource = new URL(src, location.origin);
+    const trackAds = !live && (relaySource.origin === location.origin && relaySource.pathname.startsWith("/api/media/relay/"));
+    const loadStarted = performance.now();
+    let filtered = false;
+    function adSkipped() {
+      if (reportedAdSkip.current) return;
+      reportedAdSkip.current = true;
+      setAdNoticeVisible(true);
+    }
+    function confirmFilter(details: XMLHttpRequest | Response | null) {
+      if (!trackAds || !active || stopping || !details) return;
+      const marker = details instanceof Response
+        ? details.headers.get("x-lune-hls-ad-skipped")
+        : details.getResponseHeader("x-lune-hls-ad-skipped");
+      if (marker !== "1") return;
+      filtered = true;
+      if (el && !el.paused && el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) adSkipped();
+    }
     let transport:
       | ReturnType<(typeof import("mpegts.js"))["default"]["createPlayer"]>
       | undefined;
@@ -293,6 +321,10 @@ export default function Media({
     };
     const started = () => {
       if (stopping) return;
+      if (trackAds && (filtered || (!engine && performance.getEntriesByName(src, "resource").some((entry) =>
+        entry instanceof PerformanceResourceTiming && entry.startTime >= loadStarted &&
+        entry.serverTiming?.some((timing) => timing.name === "lune-ad-skipped"),
+      )))) adSkipped();
       clearStall();
       if (!hasPlayed.current) {
         hasPlayed.current = true;
@@ -390,6 +422,8 @@ export default function Media({
             backBufferLength: 30,
             lowLatencyMode: false,
           });
+          engine.on(Hls.Events.MANIFEST_LOADED, (_, data) => confirmFilter(data.networkDetails));
+          engine.on(Hls.Events.LEVEL_LOADED, (_, data) => confirmFilter(data.networkDetails));
           applyBuffer.current = updateBuffer;
           compact.addEventListener("change", updateBuffer);
           updateBuffer();
@@ -578,6 +612,9 @@ export default function Media({
   // browser keeps downloading what it will need on resume.
   const preload = live ? "none" : startup || paused ? "auto" : "metadata";
   const childStatus = childUsername ? <ChildPlaybackStatus {...childTime} /> : undefined;
+  const adMessage = t("已使用插件跳过视频内置广告", "Plugin skipped ads in this video");
+  const showAdStatus = !live && !childUsername && !usingLocal &&
+    (reportedAdSkip.current || !!adFilter && /\.m3u8(?:$|[?#/])/i.test(relay ?? url));
   return (
     <div className="media-block" data-local-video={usingLocal || undefined} data-child-playback={!!childUsername || undefined}>
       <ArtMedia onVideo={setElement} togglePlayback={togglePlayback} title={title} cover={cover}
@@ -588,6 +625,15 @@ export default function Media({
           usingLocal,
           useNetwork: () => useRelay(localFile?.url || url),
         }} />
+      {showAdStatus && (
+        <div className="cinema-ad-status" role="status" aria-atomic="true">
+          <span className="sr-only">{adNoticeVisible && adMessage}</span>
+          <span className="cinema-ad-message" aria-hidden="true" data-visible={adNoticeVisible || undefined}>
+            <span className="cinema-ad-check"><Check size={12} strokeWidth={2.5} aria-hidden /></span>
+            {adMessage}
+          </span>
+        </div>
+      )}
       {failed && (
         <Problem retry={() => retry((n) => n + 1)}>
           {t(

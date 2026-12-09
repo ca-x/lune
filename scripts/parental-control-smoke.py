@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Run the parent and child workflows against an embedded LUNE build in Chromium."""
+"""Run the parent and child workflows in Chromium with LUNE_QA_PARENTAL_LICENSE."""
 
 import json
 import os
 import re
-import secrets
 import sqlite3
 import sys
 from importlib import import_module
@@ -42,22 +41,7 @@ def capture(page, name):
         page.screenshot(path=path / (name + '.png'))
 
 
-def seed_existing_child(app, policy_id):
-    # A site upgraded from older LUNE can already have more children than Selfhost can add.
-    with sqlite3.connect(app.cwd.parent / 'lune.sqlite3') as db:
-        db.execute('PRAGMA foreign_keys = ON')
-        db.execute('INSERT INTO viewers(username, hash, admin, banned, created) '
-                   'SELECT ?, hash, admin, banned, created FROM viewers WHERE username=?',
-                   ('star_reader', USERNAME))
-        db.execute('INSERT INTO child_profiles(username, hash, selection_id, display_name, daily_minutes, blocked_keywords) '
-                   'SELECT ?, hash, ?, ?, daily_minutes, ? FROM child_profiles WHERE username=?',
-                   ('star_reader', secrets.token_hex(16), 'Star Reader', '[]', USERNAME))
-        db.execute('INSERT INTO child_viewing_settings(username, time_policy_id, allowed_types, suggested_keywords, content_revision) '
-                   'VALUES (?, ?, ?, ?, ?)',
-                   ('star_reader', policy_id, '["series"]', '["Star map"]', secrets.token_hex(16)))
-
-
-def run(browser, app, upstream):
+def run(browser, app, upstream, license_bytes):
     from playwright.sync_api import expect
 
     origin = app.client.origin
@@ -96,6 +80,16 @@ def run(browser, app, upstream):
     parent.get_by_label('Password', exact=True).fill(app.secret)
     parent.get_by_role('button', name='Sign in', exact=True).click()
     expect(parent.get_by_role('heading', name='Library', exact=True)).to_be_visible()
+    license_response = adult.request.put(origin + '/api/license', data=license_bytes,
+                                         headers={'Content-Type': 'application/octet-stream'})
+    assert license_response.ok, f'QA license installation returned {license_response.status}'
+    market = origin + '/api/plugins/market'
+    catalog = adult.request.get(market, timeout=60_000).json()
+    plugin = next(row for row in catalog['plugins'] if row['id'] == 'parental-control'
+                  and row['repository'] == 'ca-x/lune-plugins-releases')
+    install = adult.request.post(market, data={key: plugin[key] for key in ('id', 'repository', 'release')},
+                                 timeout=60_000)
+    assert install.ok, f'Parental controls installation returned {install.status}'
     config = upstream.config()
     config['api_site'] = {key: config['api_site'][key] for key in ('fast', 'slow')}
     config['api_site']['slow']['is_adult'] = True
@@ -140,11 +134,10 @@ def run(browser, app, upstream):
     family = adult.request.get(origin + CHILDREN).json()
     second = next(p for p in family['timePolicies'] if p['name'] == 'Second plan')
     school = next(p for p in family['timePolicies'] if p['name'] == 'School plan')
-    exceeded = adult.request.post(origin + CHILDREN, data={'username': 'star_reader', 'displayName': 'Star Reader',
+    added = adult.request.post(origin + CHILDREN, data={'username': 'star_reader', 'displayName': 'Star Reader',
                                   'password': PASSCODE, 'blockedKeywords': [], 'viewing': {'timePolicyId': second['id'],
                                   'allowedTypes': ['series'], 'suggestedKeywords': ['Star map']}})
-    assert exceeded.status == 409 and exceeded.json()['error'] == 'LICENSE_CHILD_LIMIT'
-    seed_existing_child(app, second['id'])
+    assert added.status == 204, added.status
     parent.reload()
     expect(parent.get_by_role('heading', name='Star Reader')).to_be_visible()
     capture(parent, 'parental-settings-desktop')
@@ -380,13 +373,17 @@ def main():
     from playwright.sync_api import sync_playwright
 
     args = arguments(__doc__, browser=True)
+    license_path = os.environ.get('LUNE_QA_PARENTAL_LICENSE')
+    if not license_path:
+        raise SystemExit('Set LUNE_QA_PARENTAL_LICENSE to a signed license that enables plugins on the local QA site.')
+    license_bytes = Path(license_path).read_bytes()
     generate_media = import_module('browser-smoke').generate_media
     with setup(args.binary) as (app, upstream), sync_playwright() as playwright:
         generate_media(upstream.media_dir)
         browser = playwright.chromium.launch(executable_path=str(args.chromium) if args.chromium else None,
                                              args=['--no-sandbox'])
         try:
-            run(browser, app, upstream)
+            run(browser, app, upstream, license_bytes)
         finally:
             browser.close()
 

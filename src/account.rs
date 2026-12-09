@@ -324,7 +324,11 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User, Err
     Ok(user)
 }
 pub(crate) async fn session_user(state: &AppState, digest: &str) -> Result<User, Error> {
-    session_viewer(&state.db, &state.owner, digest).await
+    let viewer = session_viewer(&state.db, &state.owner, digest).await?;
+    if viewer.role == "child" && parental::module(state).is_none() {
+        return Err(Error::unauthorized());
+    }
+    Ok(viewer)
 }
 
 async fn session_viewer(
@@ -365,6 +369,11 @@ pub(crate) async fn require_user(
     next: Next,
 ) -> Result<Response, Error> {
     let user = authenticate(&state, request.headers()).await?;
+    if request.uri().path().starts_with("/api/parental-control/")
+        && parental::module(&state).is_none()
+    {
+        return Err(Error::forbidden());
+    }
     if user.role == "child" && !parental::allows(request.uri().path()) {
         return Err(Error::forbidden());
     }
