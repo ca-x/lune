@@ -14,6 +14,8 @@ export type CacheJob =
       title: string;
       extension: string;
       filterAds?: boolean;
+      filterFingerprint?: boolean;
+      currentFilter?: boolean;
       status: "running" | "paused" | "ready" | "queued";
       bytes: number;
       part: number;
@@ -51,8 +53,14 @@ export function cachedMediaUrl(job: Extract<CacheJob, { bytes: number }>, user: 
   return query(`${base}/${encodeURIComponent(job.id)}/${resource}`, { expectedUser: user });
 }
 
-export function matchesCacheAdFilter(job: Extract<CacheJob, { bytes: number }>, enabled: boolean) {
-  return job.extension !== "hls" || !!job.filterAds === enabled;
+export function useCacheAdFilter() {
+  const enabled = usePluginEnabled("hls-ad-filter") === true;
+  const learning = usePluginEnabled("hls-ad-fingerprint") === true;
+  return { enabled, fingerprint: enabled && learning };
+}
+
+export function matchesCacheAdFilter(job: Extract<CacheJob, { bytes: number }>, enabled: boolean, fingerprint: boolean) {
+  return job.extension !== "hls" || (job.currentFilter !== false && !!job.filterAds === enabled && !!job.filterFingerprint === fingerprint);
 }
 
 /// Whole-episode size is only known once every segment lands, so an in-flight
@@ -129,18 +137,18 @@ export function usePlaybackCache(
   episodes: number,
 ) {
   const { source, videoId, episode: index } = episode;
-  const filterAds = usePluginEnabled("hls-ad-filter") === true;
+  const { enabled: filterAds, fingerprint } = useCacheAdFilter();
   const queued = useRef(new Set<string>());
   useEffect(() => {
     if (!enabled) return;
-    const key = JSON.stringify([user, source, videoId, index, filterAds]);
+    const key = JSON.stringify([user, source, videoId, index, filterAds, fingerprint]);
     if (queued.current.has(key)) return;
     queued.current.add(key);
     void startPlaybackCache(user, { source, videoId, episode: index }, "playback");
-  }, [enabled, user, source, videoId, index, filterAds]);
+  }, [enabled, user, source, videoId, index, filterAds, fingerprint]);
   useEffect(() => {
     if (!enabled || !video || index >= episodes) return;
-    const key = JSON.stringify([user, source, videoId, index + 1, filterAds]);
+    const key = JSON.stringify([user, source, videoId, index + 1, filterAds, fingerprint]);
     const check = () => {
       if (queued.current.has(key) || !Number.isFinite(video.duration) ||
           video.duration - video.currentTime > nextEpisodeLead) return;
@@ -149,7 +157,7 @@ export function usePlaybackCache(
     };
     video.addEventListener("timeupdate", check);
     return () => video.removeEventListener("timeupdate", check);
-  }, [enabled, video, user, source, videoId, index, episodes, filterAds]);
+  }, [enabled, video, user, source, videoId, index, episodes, filterAds, fingerprint]);
 }
 
 export async function pauseCache(user: string, id: string) {

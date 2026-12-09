@@ -28,6 +28,7 @@ pub(super) fn default_enabled(id: &str) -> bool {
             | crate::resource_search::PLUGIN_ID
             | crate::account::parental::PLUGIN_ID
             | crate::plugin_market::HLS
+            | crate::plugin_market::hls::OPTION
             | crate::openlist::ID
             | crate::openlist::XIAOYA
             | crate::cloud_drives::DROPBOX

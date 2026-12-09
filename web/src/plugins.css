@@ -320,3 +320,16 @@
   .plugin-market-actions { grid-column: 2; justify-content: start; }
   .plugin-market-actions:empty { display: none; }
 }
+
+.plugin-group .plugin-suboptions {
+  list-style: none;
+  margin: 0 1rem 0.45rem;
+  padding: 0;
+  border: 0;
+  border-block-start: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.plugin-suboptions .plugin-toggle { padding-inline: 0.5rem 0; }
+.plugin-suboptions .plugin-label { display: grid; gap: 0.125rem; }

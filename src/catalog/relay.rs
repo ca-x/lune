@@ -52,6 +52,8 @@ struct Grant {
     child: Option<ChildGrant>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     personal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    episode: Option<crate::plugin_market::hls::Episode>,
     u: String,
     s: String,
     v: String,
@@ -419,6 +421,7 @@ impl Relay {
             mirror: None,
             child: None,
             personal: source.personal_revision.is_some(),
+            episode: None,
             u: cfg.username.clone(),
             s: source.key.clone(),
             v: fingerprint(source),
@@ -432,6 +435,17 @@ impl Relay {
             .unwrap_or_default()
     }
     pub(super) fn vod(&self, cfg: &Sources, site: &Source, mut video: Value) -> Value {
+        let work = video["id"].as_str().map(str::to_owned);
+        let vod_grant = |index, address: &str| {
+            let mut grant = self.grant(cfg, site, Feed::Vod, address);
+            grant.episode = work
+                .as_ref()
+                .map(|work| crate::plugin_market::hls::Episode {
+                    work: work.clone(),
+                    number: index + 1,
+                });
+            grant
+        };
         if let Some(child) = &cfg.child {
             let scope = ChildGrant {
                 session: child.session.clone(),
@@ -447,9 +461,9 @@ impl Relay {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|episode| {
-                    let mut grant =
-                        self.grant(cfg, site, Feed::Vod, episode.as_str().unwrap_or_default());
+                .enumerate()
+                .map(|(index, episode)| {
+                    let mut grant = vod_grant(index, episode.as_str().unwrap_or_default());
                     grant.child = Some(scope.clone());
                     self.sign(&grant).unwrap_or_default()
                 })
@@ -469,9 +483,7 @@ impl Relay {
                 .flatten()
                 .enumerate()
                 .filter_map(|(index, address)| {
-                    let signed = self
-                        .sign(&self.grant(cfg, site, Feed::Vod, address.as_str()?))
-                        .ok()?;
+                    let signed = self.sign(&vod_grant(index, address.as_str()?)).ok()?;
                     let title = video["episodes_titles"][index]
                         .as_str()
                         .map(str::to_owned)
@@ -490,12 +502,13 @@ impl Relay {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|episode| {
+                .enumerate()
+                .map(|(index, episode)| {
                     let address = episode.as_str()?;
                     if !policy.offers_mirror(address) {
                         return None;
                     }
-                    let mut grant = self.grant(cfg, site, Feed::Vod, address);
+                    let mut grant = vod_grant(index, address);
                     grant.mirror = Some(mirrors::Scope::Playlist(address.to_owned()));
                     self.sign(&grant).ok()
                 })
@@ -509,7 +522,10 @@ impl Relay {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|v| self.mint(cfg, site, Feed::Vod, v.as_str().unwrap_or_default()))
+                .enumerate()
+                .map(|(index, v)| self
+                    .sign(&vod_grant(index, v.as_str().unwrap_or_default()))
+                    .unwrap_or_default())
                 .collect::<Vec<_>>()
         );
         video
@@ -639,6 +655,7 @@ impl Relay {
                     }
                 }),
                 a: resolved.into(),
+                episode: playlist.then(|| grant.episode.clone()).flatten(),
                 ..grant.clone()
             })
         };
@@ -828,10 +845,23 @@ pub(super) async fn serve(
         cfg.recheck_child(&state).await?;
         let raw = std::str::from_utf8(&data).map_err(|_| UPSTREAM)?;
         let filtered = if matches!(grant.f, Feed::Vod) {
-            crate::plugin_market::hls_filter(&state, &cfg.username)
+            let filter = crate::plugin_market::hls::Filter::load(&state, &cfg.username)
                 .await
-                .map_err(|_| UPSTREAM)?
-                .and_then(|plugin| plugin.clean(raw, target.as_str()))
+                .map_err(|_| UPSTREAM)?;
+            filter
+                .clean(
+                    &state,
+                    crate::plugin_market::hls::Media {
+                        user: &cfg.username,
+                        source,
+                        source_revision: &grant.v,
+                        episode: grant.episode.as_ref(),
+                    },
+                    raw,
+                    &target,
+                )
+                .await
+                .0
         } else {
             None
         };
@@ -1123,6 +1153,7 @@ mod tests {
             mirror: None,
             child: None,
             personal: false,
+            episode: None,
             u: "viewer".into(),
             s: "a".into(),
             v: fingerprint(source),

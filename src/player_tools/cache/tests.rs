@@ -13,6 +13,7 @@ fn job(ready: bool, bytes: u64, accessed: u64) -> Job {
         media_revision: "m".into(),
         quality: "medium".into(),
         filter_ads: false,
+        ad_rules: Default::default(),
         ad_skipped: false,
         adult: false,
         assets: vec![],
@@ -41,18 +42,21 @@ fn only_finished_matching_sizes_count_as_ready() {
     assert_eq!(status(false, &partial), "paused");
 }
 
-#[test]
-fn legacy_hls_cache_only_matches_without_filtering() {
+#[tokio::test]
+async fn legacy_hls_cache_only_matches_without_filtering() {
     let mut record = serde_json::to_value(job(true, 10, 0)).unwrap();
     let fields = record.as_object_mut().unwrap();
     fields.remove("filterAds");
     fields.remove("adSkipped");
     let mut old = decode(record).unwrap();
-    assert!(old.matches_filter(false));
-    assert!(!old.matches_filter(true));
+    let db = storage::connect("sqlite::memory:").await.unwrap();
+    let off = ad_filter::Filter::default();
+    assert!(old.matches_filter(&off, &db, "test").await);
     assert!(!old.ad_skipped);
+    old.filter_ads = true;
+    assert!(!old.matches_filter(&off, &db, "test").await);
     old.extension = "mp4".into();
-    assert!(old.matches_filter(true));
+    assert!(old.matches_filter(&off, &db, "test").await);
 }
 
 #[test]
@@ -216,6 +220,8 @@ fn playback_start_waits_only_for_its_own_episode_address() {
 fn byte_range_playlists_are_not_served_progressively() {
     let plan = |manifest: &str| live::Plan {
         filter_ads: false,
+        ad_rules: Default::default(),
+        source_revision: String::new(),
         ad_skipped: false,
         media_revision: "m".into(),
         manifest: manifest.into(),

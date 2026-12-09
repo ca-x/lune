@@ -1,0 +1,571 @@
+{
+  "site": "site-B",
+  "host_family": "cdn-B",
+  "work": "58588",
+  "work_source": "cms",
+  "episode": 1,
+  "duration": 833.904,
+  "rule_version": 2,
+  "budget": {
+    "requests": 20,
+    "bytes": 1310720
+  },
+  "candidate_groups": [
+    {
+      "start": 89,
+      "end": 96,
+      "shape": 921
+    },
+    {
+      "start": 96,
+      "end": 105,
+      "shape": 1170
+    }
+  ],
+  "segments": [
+    {
+      "index": 87,
+      "duration": 3.6,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 658000,
+      "sha256": "7c9a41848246810eb978f0ff59779d579e047311b32cc3ebd4822a1ede8ac243",
+      "pts90k": 25400090,
+      "dts90k": null,
+      "sps": "674d402895a01e0089f9701100000303e80000c350e00000112a800005b8d8bbca23e38554",
+      "streams": [
+        {
+          "profile": "Main",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 88,
+      "duration": 3.6,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 726620,
+      "sha256": "c13c56fb03b9f4a7cc5e94f82238f5f1b43bbfa761f1ec5d63e9939af1be292a",
+      "pts90k": 25724090,
+      "dts90k": null,
+      "sps": "674d402895a01e0089f9701100000303e80000c350e00000112a800005b8d8bbca23e38554",
+      "streams": [
+        {
+          "profile": "Main",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "profile": "LC",
+          "codec_type": "audio",
+          "sample_rate": "44100",
+          "channels": 2
+        }
+      ]
+    },
+    {
+      "index": 89,
+      "duration": 3.6,
+      "discontinuity": true,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 841488,
+      "sha256": "c97e9d354fe33d209944f6a74967bac38d1f523f7f56bad5c76a9213a9a7b4b2",
+      "pts90k": 26048090,
+      "dts90k": null,
+      "sps": "674d402895a01e0089f9701100000303e80000c350e00000112a800005b8d8bbca23e38554",
+      "streams": [
+        {
+          "profile": "Main",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "profile": "LC",
+          "codec_type": "audio",
+          "sample_rate": "44100",
+          "channels": 2
+        }
+      ]
+    },
+    {
+      "index": 90,
+      "duration": 3.6,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 668716,
+      "sha256": "2c6cd125118fd81d87dde087a12abc065494f1620a5d9fe7dcccab1e161e0d7a",
+      "pts90k": 26372090,
+      "dts90k": null,
+      "sps": "674d402895a01e0089f9701100000303e80000c350e00000112a800005b8d8bbca23e38554",
+      "streams": [
+        {
+          "profile": "Main",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "profile": "LC",
+          "codec_type": "audio",
+          "sample_rate": "44100",
+          "channels": 2
+        }
+      ]
+    },
+    {
+      "index": 91,
+      "duration": 3.6,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 686012,
+      "sha256": "551354852407190cd6136a38c00e208a5fc76b199bfadb672fb75e282975bb51",
+      "pts90k": 26696090,
+      "dts90k": null,
+      "sps": "674d402895a01e0089f9701100000303e80000c350e00000112a800005b8d8bbca23e38554",
+      "streams": [
+        {
+          "profile": "Main",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 92,
+      "duration": 3.6,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 688080,
+      "sha256": "5f1370b2a28ce27c0eec40715b6c48eb7d42cce9cdae3dbde363f0bf7604f2cf",
+      "pts90k": 27020090,
+      "dts90k": null,
+      "sps": "674d402895a01e0089f9701100000303e80000c350e00000112a800005b8d8bbca23e38554",
+      "streams": [
+        {
+          "profile": "Main",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 93,
+      "duration": 3.6,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 784148,
+      "sha256": "c53c81f80c850dc17910a4f6411dc0a1f5c02bfa163fb66ae917e9429c17648f",
+      "pts90k": 27344090,
+      "dts90k": null,
+      "sps": "674d402895a01e0089f9701100000303e80000c350e00000112a800005b8d8bbca23e38554",
+      "streams": [
+        {
+          "profile": "Main",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 94,
+      "duration": 3.6,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 771928,
+      "sha256": "0bb7b64673b124680734c338baefb28c46995a93b8b2f27c0726574aedb81a78",
+      "pts90k": 27668090,
+      "dts90k": null,
+      "sps": "674d402895a01e0089f9701100000303e80000c350e00000112a800005b8d8bbca23e38554",
+      "streams": [
+        {
+          "profile": "Main",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 95,
+      "duration": 3.6,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 759896,
+      "sha256": "109860a1e3736fbad1ef6637aca4a1ff81eec28f3e553b23424a65146faac2a5",
+      "pts90k": 27992090,
+      "dts90k": null,
+      "sps": "674d402895a01e0089f9701100000303e80000c350e00000112a800005b8d8bbca23e38554",
+      "streams": [
+        {
+          "profile": "Main",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 96,
+      "duration": 3.333,
+      "discontinuity": true,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 933232,
+      "sha256": "b154abc0083b8c577056895aa33a62f78b038d872ec36b86d37f4462faf3910e",
+      "pts90k": 132000,
+      "dts90k": 126000,
+      "sps": "67640028acd940780227e5c05a808080a0000003002000000781e30632c0",
+      "streams": [
+        {
+          "profile": "High",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 97,
+      "duration": 1.667,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 535612,
+      "sha256": "e18e5c93699a549ef783b5b21320335c20cb55a0ce4785052e259e6dabd6ce35",
+      "pts90k": 432000,
+      "dts90k": 426000,
+      "sps": "67640028acd940780227e5c05a808080a0000003002000000781e30632c0",
+      "streams": [
+        {
+          "profile": "High",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 98,
+      "duration": 1.667,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 550464,
+      "sha256": "7b67a43a2f6d302c022c4ccc149294801582f46b1b4c944fe38902727db72d5f",
+      "pts90k": 582000,
+      "dts90k": 576000,
+      "sps": "67640028acd940780227e5c05a808080a0000003002000000781e30632c0",
+      "streams": [
+        {
+          "profile": "High",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 99,
+      "duration": 2.933,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 1263548,
+      "sha256": "480d56388103b7f0ae33b8a46f51175fa533a761facb4ef0328cc3ddd733a844",
+      "pts90k": 732000,
+      "dts90k": 726000,
+      "sps": "67640028acd940780227e5c05a808080a0000003002000000781e30632c0",
+      "streams": [
+        {
+          "profile": "High",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 100,
+      "duration": 1.667,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 932480,
+      "sha256": "52c386662a4de4190bf6ab3587308160b5e71600c2aa762ba4c14bf23a73e5ba",
+      "pts90k": 996000,
+      "dts90k": 990000,
+      "sps": "67640028acd940780227e5c05a808080a0000003002000000781e30632c0",
+      "streams": [
+        {
+          "profile": "High",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 101,
+      "duration": 1.667,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 933232,
+      "sha256": "524b0a8048a7c61d1ffd7c23c813dd19c2bd773047e8dc3c780513251ad9abac",
+      "pts90k": 1146000,
+      "dts90k": 1140000,
+      "sps": "67640028acd940780227e5c05a808080a0000003002000000781e30632c0",
+      "streams": [
+        {
+          "profile": "High",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 102,
+      "duration": 1.667,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 707632,
+      "sha256": "6f9c7033a712688507d29853303de507d8b9e221f56ab5bd7f4fdf456e5dbffb",
+      "pts90k": 1296000,
+      "dts90k": 1290000,
+      "sps": "67640028acd940780227e5c05a808080a0000003002000000781e30632c0",
+      "streams": [
+        {
+          "profile": "High",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 103,
+      "duration": 1.667,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 884164,
+      "sha256": "dc2c9927c152b1ad6aee3b9e9607e2180405c437fa69adee622931a2cdda6395",
+      "pts90k": 1446000,
+      "dts90k": 1440000,
+      "sps": "67640028acd940780227e5c05a808080a0000003002000000781e30632c0",
+      "streams": [
+        {
+          "profile": "High",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 104,
+      "duration": 1.3,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 657812,
+      "sha256": "35a3436a46ac2318f8b557652d550b00dec6111b06b90ab737916786fd0ab1cd",
+      "pts90k": 1596000,
+      "dts90k": 1590000,
+      "sps": "67640028acd940780227e5c05a808080a0000003002000000781e30632c0",
+      "streams": [
+        {
+          "profile": "High",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 105,
+      "duration": 3.6,
+      "discontinuity": true,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 805768,
+      "sha256": "be0faebc960711a79b45500d3433de94eee28370a062dba8d527959591b43b11",
+      "pts90k": 28316090,
+      "dts90k": null,
+      "sps": "674d402895a01e0089f9701100000303e80000c350e00000112a800005b8d8bbca23e38554",
+      "streams": [
+        {
+          "profile": "Main",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    },
+    {
+      "index": 106,
+      "duration": 3.6,
+      "discontinuity": false,
+      "encrypted": false,
+      "bytes_read": 65536,
+      "total_size": 1283852,
+      "sha256": "6e6589c57810a9bc2537681006b0d623c6c0ac94f0320f05b5efc08d0f3d969d",
+      "pts90k": 28640090,
+      "dts90k": null,
+      "sps": "674d402895a01e0089f9701100000303e80000c350e00000112a800005b8d8bbca23e38554",
+      "streams": [
+        {
+          "profile": "Main",
+          "level": 40,
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080
+        },
+        {
+          "codec_type": "audio",
+          "sample_rate": "0",
+          "channels": 0
+        }
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "start": 96,
+      "end": 105,
+      "shape": 1170,
+      "fingerprint": "31d612f31030d02ac56bf300b5881ac23ce4cc413e12ff77b17cd76406e0d842",
+      "passed": true,
+      "pts_error": 0.0,
+      "main_fps": 25.0,
+      "insert_fps": 30.0
+    }
+  ],
+  "expected": {
+    "empty": [],
+    "confirmed": [
+      [
+        96,
+        105
+      ]
+    ]
+  }
+}

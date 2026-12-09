@@ -6,7 +6,8 @@ use crate::{
     AppState, Error,
     account::{self, User},
     catalog::{self, EpisodeAddress, user_agent},
-    plugin_market, plugins, storage,
+    plugin_market::{self, hls as ad_filter},
+    plugins, storage,
 };
 use axum::{
     Extension, Json, Router,
@@ -561,7 +562,7 @@ impl Cache {
             return Ok(None);
         }
         let quality = cache_quality(&config).name();
-        let filter_ads = plugin_market::hls_filter(state, user).await?.is_some();
+        let filter = ad_filter::Filter::load(state, user).await?;
         let revision = catalog::media_revision(&address.parse().map_err(|_| missing())?);
         let mut partial = None;
         for (id, row) in storage::items(db, user, KIND).await? {
@@ -572,7 +573,7 @@ impl Cache {
                 || job.quality != quality
                 || job.selection.source != source
                 || job.media_revision != revision
-                || !job.matches_filter(filter_ads)
+                || !job.matches_filter(&filter, db, user).await
             {
                 continue;
             }
@@ -610,9 +611,11 @@ impl Cache {
             {
                 waited = true;
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                partial = self.live_plan(user, source, &revision, filter_ads);
+                partial = self.live_plan(db, user, source, &revision, &filter).await;
             }
-            partial = partial.or_else(|| self.live_plan(user, source, &revision, filter_ads));
+            if partial.is_none() {
+                partial = self.live_plan(db, user, source, &revision, &filter).await;
+            }
             if waited && partial.is_none() {
                 // Playback falls back to the source; its later requests must not wait.
                 self.mark_starting(user, source, None, false);
@@ -631,27 +634,43 @@ impl Cache {
             ad_skipped: plan.ad_skipped,
         }))
     }
-    fn live_plan(
+    async fn live_plan(
         &self,
+        db: &sea_orm::DatabaseConnection,
         user: &str,
         source: &str,
         revision: &str,
-        filter_ads: bool,
+        filter: &ad_filter::Filter,
     ) -> Option<(String, live::Plan)> {
-        let boards = self
+        let candidates: Vec<_> = self
             .boards
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        boards
+            .unwrap_or_else(|poison| poison.into_inner())
             .iter()
-            .find(|(_, board)| {
+            .filter(|(_, board)| {
                 board.owner == user
                     && board.source == source
                     && board.plan.media_revision == revision
-                    && board.plan.filter_ads == filter_ads
                     && progressive(&board.plan)
             })
-            .map(|(id, board)| (id.clone(), (*board.plan).clone()))
+            .map(|(id, board)| (id.clone(), Arc::clone(&board.plan)))
+            .collect();
+        for (id, plan) in candidates {
+            if filter
+                .matches(
+                    &plan.ad_rules,
+                    plan.filter_ads,
+                    db,
+                    user,
+                    source,
+                    &plan.source_revision,
+                )
+                .await
+            {
+                return Some((id, (*plan).clone()));
+            }
+        }
+        None
     }
     /// Playback of this source is creating a cache whose plan is not known yet.
     /// The player's start request and its first manifest request race, so the
@@ -761,6 +780,8 @@ struct Job {
     #[serde(default)]
     filter_ads: bool,
     #[serde(default)]
+    ad_rules: ad_filter::Stamp,
+    #[serde(default)]
     ad_skipped: bool,
     adult: bool,
     #[serde(default)]
@@ -794,8 +815,23 @@ struct Job {
 }
 
 impl Job {
-    fn matches_filter(&self, filter_ads: bool) -> bool {
-        self.extension != "hls" || self.filter_ads == filter_ads
+    async fn matches_filter(
+        &self,
+        filter: &ad_filter::Filter,
+        db: &sea_orm::DatabaseConnection,
+        user: &str,
+    ) -> bool {
+        self.extension != "hls"
+            || filter
+                .matches(
+                    &self.ad_rules,
+                    self.filter_ads,
+                    db,
+                    user,
+                    &self.selection.source,
+                    &self.source_revision,
+                )
+                .await
     }
 }
 
@@ -917,6 +953,7 @@ async fn view(cache: &Cache, id: &str, job: &Job) -> Value {
         "title": job.title,
         "extension": job.extension,
         "filterAds": job.filter_ads,
+        "filterFingerprint": job.ad_rules.learning(),
         "status": state,
         "bytes": job.bytes,
         "part": job.part,
@@ -940,6 +977,7 @@ async fn list(
     let (limit, retention, per_user) = limits(&config, state.licenses.video_cache_task_limit());
     let quality = cache_quality(&config).name();
     let mut results = Vec::new();
+    let filter = ad_filter::Filter::load(&state, &user.username).await?;
     let mut bytes = 0u64;
     let mut ready = 0u64;
     let mut partial = 0u64;
@@ -960,7 +998,10 @@ async fn list(
             }
         }
         if accessible(&state, &user.username, &job).await? {
-            results.push(view(&cache, &id, &job).await);
+            let mut row = view(&cache, &id, &job).await;
+            row["currentFilter"] =
+                json!(job.matches_filter(&filter, &state.db, &user.username).await);
+            results.push(row);
         } else {
             let running = cache.active.lock().await.contains_key(&id);
             results
@@ -1031,14 +1072,15 @@ async fn start(
     }
     let _gate = cache.changes.lock().await;
     authorize(&state, &user, &scope, &headers).await?;
-    let filter_ads = plugin_market::hls_filter(&state, &user.username)
-        .await?
-        .is_some();
+    let filter = ad_filter::Filter::load(&state, &user.username).await?;
     let digest = account::session_digest(&headers)?;
     let mut existing = None;
     for (id, row) in storage::items(&state.db, &user.username, KIND).await? {
         let job = decode(row)?;
-        if valid_id(&id) && job.selection == selection && job.matches_filter(filter_ads) {
+        if valid_id(&id)
+            && job.selection == selection
+            && job.matches_filter(&filter, &state.db, &user.username).await
+        {
             existing = Some((id, job));
             break;
         }
@@ -1103,7 +1145,8 @@ async fn start(
         source_revision: asset.source_revision.clone(),
         media_revision: asset.media_revision(),
         quality,
-        filter_ads,
+        filter_ads: filter.enabled(),
+        ad_rules: filter.pending(),
         ad_skipped: false,
         assets: preserve
             .as_ref()
@@ -1245,10 +1288,16 @@ impl Runner {
 
     async fn copy(&self, job: &mut Job) -> Result<()> {
         self.permitted(job).await?;
-        let filter = if job.filter_ads {
-            plugin_market::module(&self.state, plugin_market::HLS)
-        } else {
-            None
+        let filter = ad_filter::Filter::load(&self.state, &self.user).await?;
+        if filter.enabled() != job.filter_ads || !job.ad_rules.matches_mode(&filter) {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "cache_filter_unavailable".into(),
+            ));
+        }
+        let episode = ad_filter::Episode {
+            work: job.selection.video_id.clone(),
+            number: job.selection.episode,
         };
         let config = self.state.config().await?;
         let quality = cache_quality(&config);
@@ -1292,16 +1341,19 @@ impl Runner {
                     return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "cache_large".into()));
                 }
                 let text = String::from_utf8_lossy(&bytes);
-                let filtered = if job.filter_ads {
-                    filter
-                        .as_ref()
-                        .ok_or_else(|| {
-                            Error(StatusCode::CONFLICT, "cache_filter_unavailable".into())
-                        })?
-                        .clean(&text, final_url.as_str())
-                } else {
-                    None
-                };
+                let (filtered, ad_rules) = filter
+                    .clean(
+                        &self.state,
+                        ad_filter::Media {
+                            user: &self.user,
+                            source: &self.asset.source,
+                            source_revision: &job.source_revision,
+                            episode: Some(&episode),
+                        },
+                        &text,
+                        &final_url,
+                    )
+                    .await;
                 match hls::parse(filtered.as_deref().unwrap_or(&text), &final_url, quality)? {
                     hls::Parsed::Variant(url) => {
                         target = url;
@@ -1309,6 +1361,7 @@ impl Runner {
                     }
                     hls::Parsed::Media(found) => {
                         job.ad_skipped = filtered.is_some();
+                        job.ad_rules = ad_rules;
                         playlist = Some(found);
                         break;
                     }
@@ -1336,6 +1389,8 @@ impl Runner {
         let plan = live::Plan {
             media_revision: job.media_revision.clone(),
             filter_ads: job.filter_ads,
+            ad_rules: job.ad_rules.clone(),
+            source_revision: job.source_revision.clone(),
             ad_skipped: job.ad_skipped,
             manifest: manifest.clone(),
             ua: self.asset.source.ua.clone(),
@@ -1825,9 +1880,7 @@ async fn collect(
         prefetch: false,
     };
     authorize(&state, &user, &scope, &headers).await?;
-    let filter_ads = plugin_market::hls_filter(&state, &user.username)
-        .await?
-        .is_some();
+    let filter = ad_filter::Filter::load(&state, &user.username).await?;
     let selection = Selection {
         source: query.source,
         video_id: query.video_id,
@@ -1835,7 +1888,10 @@ async fn collect(
     };
     for (id, row) in storage::items(&state.db, &user.username, KIND).await? {
         let job = decode(row)?;
-        if job.selection == selection && valid_id(&id) && job.matches_filter(filter_ads) {
+        if job.selection == selection
+            && valid_id(&id)
+            && job.matches_filter(&filter, &state.db, &user.username).await
+        {
             return Ok(Json(json!({"id":id})));
         }
     }
@@ -2103,10 +2159,8 @@ async fn manifest(
     if !job.ready || !accessible(&state, &user.username, &job).await? {
         return Err(missing());
     }
-    let filter_ads = plugin_market::hls_filter(&state, &user.username)
-        .await?
-        .is_some();
-    if !job.matches_filter(filter_ads) {
+    let filter = ad_filter::Filter::load(&state, &user.username).await?;
+    if !job.matches_filter(&filter, &state.db, &user.username).await {
         return Err(missing());
     }
     let manifest = fs::read_to_string(cache.manifest(&id))

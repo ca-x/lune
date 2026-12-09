@@ -25,6 +25,10 @@ pub(super) struct Plan {
     #[serde(default)]
     pub(super) filter_ads: bool,
     #[serde(default)]
+    pub(super) ad_rules: crate::plugin_market::hls::Stamp,
+    #[serde(default)]
+    pub(super) source_revision: String,
+    #[serde(default)]
     pub(super) ad_skipped: bool,
     pub(super) manifest: String,
     pub(super) ua: String,
@@ -210,6 +214,8 @@ mod tests {
         Plan {
             media_revision: "m".into(),
             filter_ads: false,
+            ad_rules: Default::default(),
+            source_revision: String::new(),
             ad_skipped: false,
             manifest: String::new(),
             ua: String::new(),

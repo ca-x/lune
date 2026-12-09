@@ -623,6 +623,24 @@ impl Default for Catalog {
     }
 }
 impl Catalog {
+    pub(crate) async fn hls_probe_response(
+        &self,
+        source: &Source,
+        address: Url,
+        headers: axum::http::HeaderMap,
+    ) -> std::result::Result<(Url, reqwest::Response), crate::Error> {
+        let configured = url(&source.address)?;
+        Ok(self
+            .relay
+            .response(
+                source.personal_revision.is_none().then_some(&configured),
+                &source.ua,
+                address,
+                Some(&headers),
+            )
+            .await?)
+    }
+
     pub(crate) async fn library_response(
         &self,
         configured: &Url,

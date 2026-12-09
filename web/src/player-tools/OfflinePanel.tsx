@@ -6,7 +6,7 @@ import {
   cachePercent,
   cacheProgressLabel,
   cacheProblem,
-  matchesCacheAdFilter,
+  matchesCacheAdFilter, useCacheAdFilter,
   startEpisodeCache,
   useVideoCache,
   type CacheJob,
@@ -138,8 +138,8 @@ export function OfflinePanel({
   useEffect(() => {
     if (!open) setStatus("");
   }, [open]);
-  const filterAds = usePluginEnabled("hls-ad-filter") === true;
-  const jobs = query.data?.jobs.filter((job) => "episode" in job && matchesCacheAdFilter(job, filterAds)) ?? [];
+  const { enabled: filterAds, fingerprint } = useCacheAdFilter();
+  const jobs = query.data?.jobs.filter((job) => "episode" in job && matchesCacheAdFilter(job, filterAds, fingerprint)) ?? [];
   const jobFor = (n: number) =>
     jobs.find(
       (item) =>

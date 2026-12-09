@@ -34,7 +34,7 @@ import { useChildContent } from "./childContent";
 import { usePlaybackPoster } from "./catalogPosters";
 import { Button, Empty, Problem, Waiting } from "./ui";
 import { useEnabledSourceKeys, usePluginEnabled, usePlugins } from "./plugins";
-import { cachedMediaUrl, matchesCacheAdFilter, usePlaybackCache, useVideoCache } from "./player-tools/videoCache";
+import { cachedMediaUrl, matchesCacheAdFilter, useCacheAdFilter, usePlaybackCache, useVideoCache } from "./player-tools/videoCache";
 import { markSourceFailed, markSourceHealthy } from "./player-tools/sourceHealth";
 import { useText } from "./preferences";
 import Media from "./media";
@@ -210,9 +210,9 @@ function Watch({
   const cacheEnabled = usePluginEnabled("server-video-download") === true && !child;
   const automaticCache = useApi<Site>("/api/server-config").data?.videoCache?.autoCache === true;
   const cache = useVideoCache(user, cacheEnabled);
-  const filterAds = usePluginEnabled("hls-ad-filter") === true;
+  const { enabled: filterAds, fingerprint } = useCacheAdFilter();
   const cached = cacheEnabled && cache.data?.jobs.find((job) => job.status === "ready" &&
-    job.source === film.source && job.videoId === film.id && job.episode === episode && matchesCacheAdFilter(job, filterAds));
+    job.source === film.source && job.videoId === film.id && job.episode === episode && matchesCacheAdFilter(job, filterAds, fingerprint));
   const cachedUrl = cached && cached.status === "ready" ? cachedMediaUrl(cached, user) : undefined;
   // Only the signed relay consults the server cache.
   usePlaybackCache(user, cacheEnabled && automaticCache && !!canonical, video,

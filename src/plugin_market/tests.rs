@@ -80,7 +80,7 @@ async fn request(
         .unwrap();
     let status = response.status();
     let headers = response.headers().clone();
-    let body = to_bytes(response.into_body(), MANIFEST_LIMIT)
+    let body = to_bytes(response.into_body(), 12 * 1024 * 1024)
         .await
         .unwrap();
     let body = String::from_utf8(body.to_vec()).unwrap();
@@ -702,5 +702,156 @@ async fn public_release_install_relay_and_remove() {
         check_real_subscription(&state, &app, &cookie).await;
     }
     upstream.abort();
+    state.plugins.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "replays the live FFzy subscription and a Linux learning plugin"]
+async fn hls_learns_from_three_real_cms_works_and_filters_progressive_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState {
+        owner: "root".into(),
+        db: crate::storage::connect("sqlite::memory:").await.unwrap(),
+        http: Default::default(),
+        catalog: Default::default(),
+        rooms: Default::default(),
+        licenses: Licenses::test_ultimate(),
+        plugins: crate::plugins::Runtime::start_with_cache(
+            crate::player_tools::Cache::with_data_dir(dir.path()),
+        )
+        .await
+        .unwrap()
+        .with_test_market(dir.path().join("plugins")),
+    };
+    if let Some(bundle) = std::env::var_os("LUNE_TEST_PLUGIN_RELEASE_DIR") {
+        install_from_bundle(&state, Path::new(&bundle), HLS);
+    } else {
+        let binary = std::env::var_os("LUNE_TEST_HLS_LEARNING_LIBRARY")
+            .expect("local .so for learning test");
+        state
+            .plugins
+            .market()
+            .local_hls_fixture(&std::fs::read(binary).unwrap());
+    }
+    let cookie = fixture_session(&state, "root", 1, true).await;
+    let input = std::env::var_os("LUNE_TEST_HLS_SUBSCRIPTION").expect("test subscription");
+    let config = crate::config::decode_subscription(&std::fs::read(input).unwrap()).unwrap();
+    crate::storage::save_config(&state.db, &config)
+        .await
+        .unwrap();
+    let app = crate::app(state.clone());
+    let toggle = |id, enabled| {
+        request(
+            &app,
+            Method::PUT,
+            "/api/plugins",
+            &cookie,
+            json!({"id":id,"enabled":enabled}),
+            StatusCode::OK,
+        )
+    };
+    let (rows, _) = request(
+        &app,
+        Method::GET,
+        "/api/plugins",
+        &cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let rows: Value = serde_json::from_str(&rows).unwrap();
+    assert!(
+        rows["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == hls::OPTION && row["enabled"] == false)
+    );
+    toggle(HLS, true).await;
+    toggle(hls::OPTION, true).await;
+    assert!(
+        crate::storage::items(&state.db, "root", hls::KIND)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    async fn hls(app: &Router, cookie: &str, url: &str) -> (String, HeaderMap) {
+        let (body, headers) =
+            request(app, Method::GET, url, cookie, Value::Null, StatusCode::OK).await;
+        if body.contains("#EXT-X-STREAM-INF") {
+            let variant = body.lines().find(|line| line.starts_with('/')).unwrap();
+            request(
+                app,
+                Method::GET,
+                variant,
+                cookie,
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await
+        } else {
+            (body, headers)
+        }
+    }
+    let mut original = String::new();
+    for (id, expected, skip) in [
+        (97846, 800, false),
+        (7474, 690, false),
+        (99805, 646, true),
+        (7466, 685, true),
+    ] {
+        let (details, _) = request(
+            &app,
+            Method::GET,
+            &format!("/api/detail?source=ffzyapi.com&id={id}"),
+            &cookie,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        let details: Value = serde_json::from_str(&details).unwrap();
+        let url = details["playback_urls"][0].as_str().unwrap();
+        if id == 97846 {
+            original = url.to_owned();
+        }
+        let (body, headers) = hls(&app, &cookie, url).await;
+        assert_eq!(body.matches("#EXTINF:").count(), expected, "CMS work {id}");
+        assert_eq!(
+            headers.contains_key("x-lune-hls-ad-skipped"),
+            skip,
+            "CMS work {id}"
+        );
+        eprintln!("PASS CMS work {id}: {expected} segments, ad skipped {skip}");
+    }
+    let (body, headers) = hls(&app, &cookie, &original).await;
+    assert_eq!(body.matches("#EXTINF:").count(), 791);
+    assert_eq!(headers["x-lune-hls-ad-skipped"], "1");
+    toggle(crate::player_tools::ARCHIVE_PLUGIN, true).await;
+    let (job, _) = request(
+        &app,
+        Method::POST,
+        "/api/video-cache?expectedUser=root&playback=true",
+        &cookie,
+        json!({"source":"ffzyapi.com","videoId":"97846","episode":1}),
+        StatusCode::OK,
+    )
+    .await;
+    let job: Value = serde_json::from_str(&job).unwrap();
+    let id = job["id"].as_str().unwrap();
+    wait_for_cache(&app, &cookie, id, false).await;
+    let (body, headers) = hls(&app, &cookie, &original).await;
+    assert_eq!(headers["x-lune-cache"], id);
+    assert_eq!(headers["x-lune-hls-ad-skipped"], "1");
+    assert_eq!(body.matches("#EXTINF:").count(), 791);
+    request(
+        &app,
+        Method::POST,
+        &format!("/api/video-cache/{id}/pause?expectedUser=root"),
+        &cookie,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    eprintln!("PASS progressive cache exposes the same 791-segment plan");
     state.plugins.shutdown().await.unwrap();
 }

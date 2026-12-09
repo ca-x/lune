@@ -44,6 +44,7 @@ function related(key: QueryKey, id: string, user: string) {
   if (id === "qbittorrent") return second === user && (group === "download-providers" || group === "download-instances");
   if (id === "openlist") return second === user && ["download-providers", "file-library", "openlist-settings"].includes(group);
   if (id === "dropbox" || id === "pan123") return group === "file-library" && second === user && third === id;
+  if (id === "hls-ad-filter" || id === "hls-ad-fingerprint") return second === user && group === "video-cache";
   if (id === "server-video-download") return second === user && group === "server-video-downloads";
   if (id === "resource-search") return second === user && (group === "resource-search" || (group === "download-providers" && third === "resource-search"));
   if (id === "magnet-player") return second === user && group === "magnet-player";

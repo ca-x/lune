@@ -1,4 +1,5 @@
 //! GitHub is a distribution channel. A pinned LUNE author key authenticates the catalog.
+pub(crate) mod hls;
 mod runtime;
 #[cfg(test)]
 mod tests;

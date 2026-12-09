@@ -16,6 +16,15 @@ use crate::Error;
 
 type Transform = unsafe extern "C" fn(*const c_char) -> *mut c_char;
 type Clean = unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_char;
+type CleanObserved =
+    unsafe extern "C" fn(*const c_char, *const c_char, *const c_char) -> *mut c_char;
+
+struct Learning {
+    plan: Transform,
+    observe: Clean,
+    clean: CleanObserved,
+}
+
 type Free = unsafe extern "C" fn(*mut c_char);
 
 enum Function {
@@ -29,6 +38,8 @@ pub(crate) struct Module {
     _library: Option<Library>,
     function: Function,
     free: Free,
+    revision: String,
+    learning: Option<Learning>,
 }
 
 impl Module {
@@ -58,11 +69,26 @@ impl Module {
                         .map_err(|_| invalid())?,
                 ),
             };
+            let learning = match (
+                capability,
+                library.get(b"plugin_hls_probe_plan\0"),
+                library.get(b"plugin_hls_observe\0"),
+                library.get(b"plugin_hls_clean_observed\0"),
+            ) {
+                (Capability::Hls, Ok(plan), Ok(observe), Ok(clean)) => Some(Learning {
+                    plan: *plan,
+                    observe: *observe,
+                    clean: *clean,
+                }),
+                _ => None,
+            };
             let free = *library.get(b"plugin_free\0").map_err(|_| invalid())?;
             Ok(Self {
                 _library: Some(library),
                 function,
                 free,
+                revision: format!("{:x}", Sha256::digest(bytes)),
+                learning,
             })
         }
     }
@@ -87,6 +113,43 @@ impl Module {
         let url = CString::new(url).ok()?;
         // SAFETY: both inputs remain valid NUL-terminated strings during the call.
         self.output(unsafe { clean(playlist.as_ptr(), url.as_ptr()) })
+    }
+
+    pub(crate) fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub(crate) fn supports_learning(&self) -> bool {
+        self.learning.is_some()
+    }
+
+    pub(super) fn probe_plan(&self, raw: &str) -> Option<super::hls::ProbePlan> {
+        let input = CString::new(raw).ok()?;
+        let f = self.learning.as_ref()?.plan;
+        // SAFETY: The C string remains valid for the call and the plugin owns its output.
+        serde_json::from_str(&self.output(unsafe { f(input.as_ptr()) })?).ok()
+    }
+
+    pub(super) fn observe(&self, raw: &str, probes: &str) -> Option<Vec<super::hls::Observation>> {
+        let input = CString::new(raw).ok()?;
+        let data = CString::new(probes).ok()?;
+        let f = self.learning.as_ref()?.observe;
+        // SAFETY: Both C strings remain valid until the call returns.
+        serde_json::from_str(&self.output(unsafe { f(input.as_ptr(), data.as_ptr()) })?).ok()
+    }
+
+    pub(super) fn clean_observed(
+        &self,
+        raw: &str,
+        base: &str,
+        ranges: &[(usize, usize)],
+    ) -> Option<String> {
+        let input = CString::new(raw).ok()?;
+        let base = CString::new(base).ok()?;
+        let data = CString::new(serde_json::to_vec(ranges).ok()?).ok()?;
+        let f = self.learning.as_ref()?.clean;
+        // SAFETY: All C strings remain valid until the call returns.
+        self.output(unsafe { f(input.as_ptr(), base.as_ptr(), data.as_ptr()) })
     }
 
     pub(crate) fn normalize(&self, value: &str) -> Option<String> {
@@ -270,6 +333,30 @@ impl Runtime {
     }
 
     #[cfg(test)]
+    pub(super) fn local_hls_fixture(&self, bytes: &[u8]) {
+        fs::create_dir_all(&*self.dir).unwrap();
+        let module = Module::load(&self.dir, bytes, Capability::Hls).unwrap();
+        let row = Listing {
+            id: HLS.into(),
+            name: "HLS ad filter".into(),
+            description: String::new(),
+            repository: String::new(),
+            release: "v0.0.0".into(),
+            version: "v0.0.0".into(),
+            supported: true,
+            license: super::Requirement::Professional,
+            update_available: false,
+        };
+        self.installed.write().unwrap().insert(
+            HLS.into(),
+            Installed {
+                row,
+                module: Arc::new(module),
+            },
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn parental_fixture(&self, normalize: fn(&str) -> String) {
         use super::Requirement;
         unsafe extern "C" fn unused_free(_: *mut c_char) {
@@ -279,6 +366,8 @@ impl Runtime {
             _library: None,
             function: Function::Fixture(normalize),
             free: unused_free,
+            revision: String::new(),
+            learning: None,
         });
         let row = Listing {
             id: PARENTAL.into(),

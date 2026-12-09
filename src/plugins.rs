@@ -297,12 +297,19 @@ async fn list(
             None,
         ));
     }
-    if managed_plugin(&state, crate::plugin_market::HLS) {
+    if let Some(filter) = crate::plugin_market::module(&state, crate::plugin_market::HLS) {
         entries.push(Entry::new(
             crate::plugin_market::HLS.into(),
             Kind::Playback,
             None,
         ));
+        if filter.supports_learning() {
+            entries.push(Entry::new(
+                crate::plugin_market::hls::OPTION.into(),
+                Kind::Playback,
+                None,
+            ));
+        }
     }
     entries.extend(
         personal
@@ -344,7 +351,10 @@ async fn update(
         .any(|e| e.id == choice.id)
         || ((choice.id == crate::plugin_market::HLS
             || (choice.id == crate::account::parental::PLUGIN_ID && user.role == "owner"))
-            && managed_plugin(&state, &choice.id));
+            && managed_plugin(&state, &choice.id))
+        || (choice.id == crate::plugin_market::hls::OPTION
+            && crate::plugin_market::module(&state, crate::plugin_market::HLS)
+                .is_some_and(|filter| filter.supports_learning()));
     let private_source = if let Some(key) = choice.id.strip_prefix("cms:personal-cms-") {
         catalog::personal::plugin_sources(&state, &config, &user)
             .await?

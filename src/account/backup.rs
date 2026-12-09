@@ -438,6 +438,9 @@ async fn restore_checked(
             crate::plugins::preferences::KIND | crate::plugins::preferences::OPT_IN => {
                 crate::plugins::preferences::valid_backup_entry(&item.kind, &item.key, &item.value)
             }
+            crate::plugin_market::hls::KIND => {
+                crate::plugin_market::hls::valid_backup(&item.key, &item.value)
+            }
             crate::resource_search::settings::KIND => {
                 crate::resource_search::settings::valid_backup(&item.key, &item.value)
             }
