@@ -19,6 +19,7 @@ fn job(ready: bool, bytes: u64, accessed: u64) -> Job {
         parts: 0,
         size: ready.then_some(bytes),
         ready,
+        paused: false,
         error: None,
         created: accessed,
         accessed,
@@ -48,20 +49,73 @@ fn ids_are_fixed_length_hex() {
 #[test]
 fn parallel_limit_reads_config_and_clamps_to_active_slots() {
     assert_eq!(
-        limits(&json!({})),
+        limits(&json!({}), Some(2)),
         (DEFAULT_LIMIT, DEFAULT_RETENTION_DAYS, DEFAULT_PER_USER_JOBS)
     );
     assert_eq!(
-        limits(&json!({"VideoCacheConfig": {"maxParallelPerUser": 2}})),
+        limits(
+            &json!({"VideoCacheConfig": {"maxParallelPerUser": 2}}),
+            Some(2)
+        ),
         (DEFAULT_LIMIT, DEFAULT_RETENTION_DAYS, 2)
     );
     assert_eq!(
-        limits(&json!({"VideoCacheConfig": {"maxParallelPerUser": 99}})),
+        limits(
+            &json!({"VideoCacheConfig": {"maxParallelPerUser": 99}}),
+            Some(8)
+        ),
+        (DEFAULT_LIMIT, DEFAULT_RETENTION_DAYS, 8)
+    );
+    assert_eq!(
+        limits(
+            &json!({"VideoCacheConfig": {"maxParallelPerUser": 0}}),
+            None
+        ),
         (DEFAULT_LIMIT, DEFAULT_RETENTION_DAYS, DEFAULT_PER_USER_JOBS)
     );
     assert_eq!(
-        limits(&json!({"VideoCacheConfig": {"maxParallelPerUser": 0}})),
-        (DEFAULT_LIMIT, DEFAULT_RETENTION_DAYS, DEFAULT_PER_USER_JOBS)
+        limits(
+            &json!({"VideoCacheConfig": {"maxParallelPerUser": 12}}),
+            None
+        )
+        .2,
+        12
+    );
+}
+
+#[tokio::test]
+async fn cache_pool_enforces_site_and_account_limits() {
+    let cache = Cache::default();
+    for i in 0..8 {
+        let owner = if i < 4 { "first" } else { "second" };
+        assert!(
+            cache
+                .claim(owner, &i.to_string(), 4, Some(8))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    assert!(
+        cache
+            .claim("first", "ninth", 4, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        cache
+            .claim("third", "ninth", 4, Some(8))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        cache
+            .claim("third", "ninth", 4, None)
+            .await
+            .unwrap()
+            .is_some()
     );
 }
 
@@ -162,4 +216,24 @@ fn playback_caching_defaults_on_and_follows_the_switch() {
     assert!(!playback_cache(
         &json!({"VideoCacheConfig": {"playbackCache": false}})
     ));
+}
+
+#[tokio::test]
+async fn segment_accepts_a_complete_response_with_content_length() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/part.ts", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let router = Router::new().route("/part.ts", get(|| async { "complete segment" }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("1.ts");
+
+    let (bytes, _) = download_asset(&reqwest::Client::new(), "test", &url, &path)
+        .await
+        .unwrap();
+
+    assert_eq!(bytes, 16);
+    assert_eq!(fs::read(path).await.unwrap(), b"complete segment");
+    server.abort();
 }

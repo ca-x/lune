@@ -144,6 +144,92 @@ async fn state(url: &str, installed: Installed) -> AppState {
 }
 
 #[tokio::test]
+async fn cache_limits_and_progressive_access_follow_the_effective_license() {
+    let (signer, verifier) = fixture();
+    let expiry = unix_time() + 3600;
+    let professional = signed_license(&signer, Some("video.example.test"), 2, Some(expiry));
+    let ultimate = signed_license(&signer, Some("*"), 3, Some(expiry));
+    let expired = signed_license(&signer, Some("video.example.test"), 2, Some(500));
+    for (installed, eligible, limit) in [
+        (Installed::Included, false, json!(2)),
+        (
+            Installed::Signed(verify_value(&professional, &verifier).unwrap()),
+            true,
+            json!(8),
+        ),
+        (
+            Installed::Signed(verify_value(&ultimate, &verifier).unwrap()),
+            true,
+            Value::Null,
+        ),
+        (
+            Installed::Signed(verify_value(&expired, &verifier).unwrap()),
+            false,
+            json!(2),
+        ),
+    ] {
+        let state = state("sqlite::memory:", installed).await;
+        storage::seed_config(&state.db, json!({})).await.unwrap();
+        super::super::create_fixture(&state.db, "owner", "fixture".into())
+            .await
+            .unwrap();
+        let cookie = format!(
+            "user_auth={}",
+            super::super::issue(&state.db, "owner").await.unwrap()
+        );
+        let app = crate::app(state);
+        let host = "video.example.test";
+        let (status, data) = request(&app, Method::GET, "/api/server-config", host, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            data["videoCache"],
+            json!({"playbackEligible": eligible, "autoCache": eligible, "taskLimit": limit})
+        );
+
+        let (status, _) = response(
+            &app,
+            HttpRequest::builder()
+                .method(Method::PUT)
+                .uri("/api/plugins")
+                .header("host", host)
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"id":"server-video-download","enabled":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = request(
+            &app,
+            Method::GET,
+            "/api/video-cache?expectedUser=owner",
+            host,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = request(
+            &app,
+            Method::GET,
+            "/api/video-cache/00000000000000000000000000000000/live/1.ts?expectedUser=owner",
+            host,
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(
+            status,
+            if eligible {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_paid_site_checks_the_domain_before_every_application_route() {
     let (key, author) = fixture();
     let grant = verify_value(

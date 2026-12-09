@@ -71,9 +71,9 @@ export function cacheProgressLabel(job: {
   part: number;
   parts: number;
   total: number | null;
-}): string {
+}, percent?: number): string {
   if (job.parts > 0 && !job.total) return `${job.part}/${job.parts}`;
-  return `${(job.bytes / 1048576).toFixed(1)} MiB`;
+  return percent === undefined ? `${(job.bytes / 1048576).toFixed(1)} MiB` : `${percent}%`;
 }
 
 export function useVideoCache(user: string, enabled: boolean) {

@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { Clapperboard, Globe, Rss, Search, ShieldCheck } from "lucide-react";
 import { TabPanel, type Key } from "react-aria-components";
+import { useApi, type Site } from "./api";
 import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
 import DanmuApiSettings from "./DanmuApiSettings";
 import { localizedSiteName } from "./messages";
@@ -29,6 +30,9 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
   const netdisk = config.NetDiskConfig as Config | undefined;
   const danmu = config.DanmuApiConfig as Config | undefined;
   const cache = config.VideoCacheConfig as Config | undefined;
+  const cacheAccess = useApi<Site>("/api/server-config").data?.videoCache;
+  const cacheTaskLimit = cacheAccess ? cacheAccess.taskLimit : 2;
+  const cacheParallelBound = cacheTaskLimit ?? Number.MAX_SAFE_INTEGER;
   const name = typeof site?.SiteName === "string" ? site.SiteName : "";
   const concurrencyProfiles = [
     { id: "low", label: t("省资源", "Low resource") },
@@ -200,31 +204,35 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
               <input
                 type="number"
                 min={1}
-                max={2}
+                max={cacheTaskLimit ?? undefined}
                 step={1}
-                value={Number(cache?.maxParallelPerUser) || 1}
+                value={Math.max(1, Math.min(cacheParallelBound, Number(cache?.maxParallelPerUser) || 1))}
                 onChange={(event) => {
-                  const jobs = Math.min(2, Math.max(1, Math.round(event.target.valueAsNumber || 1)));
+                  const jobs = Math.min(cacheParallelBound, Math.max(1, Math.round(event.target.valueAsNumber || 1)));
                   changeCache({ maxParallelPerUser: jobs });
                 }}
               />
             </label>
-            <small>{t(
-              "允许同一账号同时缓存多集；总并发仍受全局缓存任务上限约束。",
-              "Lets one account cache multiple episodes at once; total concurrency is still bounded by the global job limit.",
+            <small>{cacheTaskLimit === null ? t(
+              "旗舰版不限制缓存并发，可按服务器资源设置每个账号的并发数。",
+              "Ultimate has no edition limit. Set per-account concurrency to suit your server.",
+            ) : t(
+              `当前版本最多同时运行 ${cacheTaskLimit} 个缓存任务，其余任务排队。`,
+              `This edition runs up to ${cacheTaskLimit} cache jobs at once. Additional jobs are queued.`,
             )}</small>
             <label className="check-label">
               <input
                 type="checkbox"
-                checked={cache?.playbackCache !== false}
+                checked={cacheAccess?.playbackEligible === true && cache?.playbackCache !== false}
+                disabled={cacheAccess?.playbackEligible !== true}
                 onChange={(event) => changeCache({ playbackCache: event.target.checked })}
               />
               {t("播放时自动缓存", "Cache while playing")}
             </label>
-            <small>{t(
+            <small>{cacheAccess?.playbackEligible === true ? t(
               "播放剧集时自动缓存本集并预约下一集，边下边播，缓存好的片段直接从服务器读取。",
               "Playing an episode caches it and queues the next one. Cached segments play from the server while the rest download.",
-            )}</small>
+            ) : t("边下边播和自动缓存需要专业版或旗舰版。", "Progressive playback and automatic caching require Professional or Ultimate.")}</small>
             <label htmlFor={cacheBitrateId}>
               {t("缓存码率", "Cache bitrate")}
               <select

@@ -2,7 +2,7 @@
 mod cache;
 mod danmu;
 pub(crate) use cache::{
-    Cache, KIND as ARCHIVE_KIND, PLUGIN as ARCHIVE_PLUGIN, valid_cache_quality_name,
+    Cache, KIND as ARCHIVE_KIND, PLUGIN as ARCHIVE_PLUGIN, playback_cache, valid_cache_quality_name,
 };
 
 use axum::{Json, Router, extract::State, routing::get};

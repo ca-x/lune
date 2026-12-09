@@ -79,6 +79,7 @@ class PluginUpstream(FixtureHandler):
                 target = urlsplit(parse_qs(request.query)['url'][0])
                 movie = {'id': '817', 'title': 'Douban fixture'}
                 replies = {'/rexxar/api/v2/movie/817': movie, '/j/search_subjects': {'subjects': [movie]},
+                           '/j/new_search_subjects': {'data': [movie]},
                            '/rexxar/api/v2/subject/recent_hot/movie': {'items': [movie]}}
                 if target.path in replies:
                     self.reply(json.dumps(replies[target.path]).encode(), 'application/json')

@@ -38,6 +38,7 @@ type Props = {
   onProgress?: (position: number, duration: number) => void;
   onElement?: (el: HTMLVideoElement | null) => void;
   onStarted?: () => void;
+  onFailure?: () => void;
   onEnd?: () => void;
   onInterruption?: (position: PlaybackPosition) => void;
   startup?: { onReady: () => void; onFailure: () => void };
@@ -67,6 +68,7 @@ export default function Media({
   onProgress,
   onElement,
   onStarted,
+  onFailure,
   onEnd,
   onInterruption,
   startup,
@@ -85,6 +87,7 @@ export default function Media({
     callback = useRef(onProgress),
     playbackStarted = useRef(onStarted),
     interrupted = useRef(onInterruption),
+    playbackFailed = useRef(onFailure),
     resumeFromRef = useRef(resumeFrom),
     hasPlayed = useRef(false),
     lastPosition = useRef<PlaybackPosition>(undefined),
@@ -109,6 +112,7 @@ export default function Media({
   callback.current = onProgress;
   playbackStarted.current = onStarted;
   interrupted.current = onInterruption;
+  playbackFailed.current = onFailure;
   resumeRef.current = resume;
   seekRef.current = seek;
   applied.current = onSeekApplied;
@@ -324,6 +328,7 @@ export default function Media({
       } else {
         blocked.current = true;
         setFailed(true);
+        playbackFailed.current?.();
         if (hasPlayed.current && playIntent.current && !el.ended && lastPosition.current) {
           interrupted.current?.(lastPosition.current);
         }

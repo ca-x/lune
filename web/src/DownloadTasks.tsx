@@ -40,7 +40,7 @@ function CacheStatus({ job, t }: { job: CacheRow; t: (zh: string, en: string) =>
       {(job.status === "running" || job.status === "queued") && (
         <div className="pt-transfer">
           <progress aria-label={t("缓存进度", "Cache progress")} max={100} value={percent} />
-          <small>{percent === undefined ? cacheProgressLabel(job) : `${percent}%`}</small>
+          <small>{cacheProgressLabel(job, percent)}</small>
         </div>
       )}
     </>

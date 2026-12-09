@@ -255,6 +255,18 @@ impl Licenses {
         self.current().effective(unix_time()) == Edition::Ultimate
     }
 
+    pub(crate) fn progressive_video_cache(&self) -> bool {
+        self.current().effective(unix_time()) != Edition::Selfhost
+    }
+
+    pub(crate) fn video_cache_task_limit(&self) -> Option<usize> {
+        match self.current().effective(unix_time()) {
+            Edition::Selfhost => Some(2),
+            Edition::Professional => Some(8),
+            Edition::Ultimate => None,
+        }
+    }
+
     pub(super) fn group_limit(&self) -> Option<usize> {
         self.current().effective(unix_time()).group_limit()
     }

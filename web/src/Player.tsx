@@ -26,6 +26,7 @@ import {
   type Film,
   type Saved,
   type Session,
+  type Site,
   type Source,
 } from "./api";
 import { remember, unsent } from "./progress";
@@ -34,6 +35,7 @@ import { usePlaybackPoster } from "./catalogPosters";
 import { Button, Empty, Problem, Waiting } from "./ui";
 import { useEnabledSourceKeys, usePluginEnabled, usePlugins } from "./plugins";
 import { cachedMediaUrl, usePlaybackCache, useVideoCache } from "./player-tools/videoCache";
+import { markSourceFailed, markSourceHealthy } from "./player-tools/sourceHealth";
 import { useText } from "./preferences";
 import Media from "./media";
 import PlayerTools from "./PlayerTools";
@@ -206,12 +208,13 @@ function Watch({
     !child && canonical && signedRelayUrl(film.verified_mirror_urls?.[episode - 1]);
   const episodeUrl = child ? canonical : episodes[episode - 1];
   const cacheEnabled = usePluginEnabled("server-video-download") === true && !child;
+  const automaticCache = useApi<Site>("/api/server-config").data?.videoCache?.autoCache === true;
   const cache = useVideoCache(user, cacheEnabled);
   const cached = cacheEnabled && cache.data?.jobs.find((job) => job.status === "ready" &&
     job.source === film.source && job.videoId === film.id && job.episode === episode);
   const cachedUrl = cached && cached.status === "ready" ? cachedMediaUrl(cached, user) : undefined;
   // Only the signed relay consults the server cache.
-  usePlaybackCache(user, cacheEnabled && !!canonical, video,
+  usePlaybackCache(user, cacheEnabled && automaticCache && !!canonical, video,
     { source: film.source, videoId: film.id, episode }, episodes.length);
   const mirrorSupport = useMirrorSupport();
   const strategy = useStreamStrategy(user);
@@ -416,6 +419,8 @@ function Watch({
                 }
               }
               onInterruption={onInterruption && !choosingSource ? recover : undefined}
+              onStarted={child ? undefined : () => markSourceHealthy(user, film.source)}
+              onFailure={child || startup ? undefined : () => markSourceFailed(user, film.source)}
               onEnd={() => {
                 if (autoNext && episode < episodes.length) {
                   setAutoplayEpisode(episode + 1);

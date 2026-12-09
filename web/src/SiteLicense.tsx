@@ -47,14 +47,17 @@ const editions: Record<Edition, Copy> = {
 };
 
 const editionLimits: [Edition, Copy][] = [
-  ["selfhost", ["最多 20 个账号，其中儿童账号最多 1 个。永久有效，域名自行配置。", "Up to 20 accounts total, with a limit of 1 child account. Never expires. Use your own domain."]],
+  ["selfhost", [
+    "最多 20 个账号，其中儿童账号最多 1 个。永久有效，域名自行配置。支持手动和批量缓存及完整缓存播放，最多同时运行 2 个缓存任务。不支持边下边播和自动缓存。",
+    "Up to 20 accounts, including 1 child account. Never expires. Use your own domain. Manual and batch caching and playback of completed caches are included, with up to 2 simultaneous cache jobs. Progressive playback and automatic caching are unavailable.",
+  ]],
   ["professional", [
-    "最多 200 个账号，其中儿童账号最多 5 个。授权有到期日期，须绑定一个精确主机名。",
-    "Up to 200 accounts total, with a limit of 5 child accounts. Has an expiry date and requires one exact hostname.",
+    "最多 200 个账号，其中儿童账号最多 5 个。授权有到期日期，须绑定一个精确主机名。支持边下边播和自动缓存，最多同时运行 8 个缓存任务。",
+    "Up to 200 accounts, including 5 child accounts. Has an expiry date and requires one exact hostname. Stream while caching, start caches automatically, and run up to 8 cache jobs at once.",
   ]],
   ["ultimate", [
-    "账号总数和儿童账号数均无上限。授权有到期日期，可绑定一个具体域名，也可用 * 允许任意域名。",
-    "Unlimited total and child accounts. Has an expiry date and allows one exact hostname or any domain (*).",
+    "账号总数和儿童账号数均无上限。授权有到期日期，可绑定一个具体域名，也可用 * 允许任意域名。支持边下边播和自动缓存，不设授权并发上限。",
+    "Unlimited total and child accounts. Has an expiry date and allows one exact hostname or any domain (*). Stream while caching and start caches automatically without an edition limit on concurrent cache jobs.",
   ]],
 ];
 
@@ -415,6 +418,7 @@ export default function SiteLicense({ session }: { session: Session }) {
 
   async function changed(updated: License, action: "import" | "remove") {
     void refreshSiteLicenseGate();
+    void client.invalidateQueries({ queryKey: ["/api/server-config"] });
     await update(() => updated);
     setResult(action === "import" ? ["授权已导入。", "License imported."] : ["已恢复为自托管版。", "Selfhost edition restored."]);
     settings(false);

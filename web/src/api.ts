@@ -15,6 +15,7 @@ export type Site = {
   requireInviteCode?: boolean;
   FluidSearch?: boolean;
   DiscoveryDirectSearch?: boolean;
+  videoCache?: { playbackEligible: boolean; autoCache: boolean; taskLimit: number | null };
   custom_category?: Array<{ name: string; type: string; query: string }>;
 };
 export type Session = { username: string; admin: boolean; role: string; needsLocalPassword?: boolean };

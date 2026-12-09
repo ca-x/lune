@@ -37,7 +37,7 @@ use tokio_util::{io::ReaderStream, sync::CancellationToken};
 
 pub(crate) const PLUGIN: &str = "server-video-download";
 pub(crate) const KIND: &str = "server_video_download";
-const MAX_ACTIVE: usize = 2;
+const MAX_CACHE_ENTRIES: usize = 128;
 const DEFAULT_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const DEFAULT_RETENTION_DAYS: u64 = 30;
 const DEFAULT_PER_USER_JOBS: usize = 1;
@@ -98,7 +98,7 @@ fn valid_id(id: &str) -> bool {
 
 /// Cache limits come from site settings; the environment variable stays as the
 /// deployment default for older configs.
-fn limits(config: &Value) -> (u64, u64, usize) {
+fn limits(config: &Value, task_limit: Option<usize>) -> (u64, u64, usize) {
     let cache = config.get("VideoCacheConfig");
     let env_limit = env::var("LUNE_SERVER_VIDEO_MAX_BYTES")
         .ok()
@@ -119,8 +119,9 @@ fn limits(config: &Value) -> (u64, u64, usize) {
         .and_then(|c| c.get("maxParallelPerUser"))
         .and_then(Value::as_u64)
         .and_then(|n| usize::try_from(n).ok())
-        .filter(|&n| (1..=MAX_ACTIVE).contains(&n))
+        .filter(|&n| n > 0)
         .unwrap_or(DEFAULT_PER_USER_JOBS);
+    let per_user = task_limit.map_or(per_user, |limit| per_user.min(limit));
     (limit, retention, per_user)
 }
 
@@ -167,7 +168,7 @@ fn progressive(plan: &live::Plan) -> bool {
 }
 
 /// Playing an episode starts caching it unless the operator turned this off.
-fn playback_cache(config: &Value) -> bool {
+pub(crate) fn playback_cache(config: &Value) -> bool {
     config
         .get("VideoCacheConfig")
         .and_then(|c| c.get("playbackCache"))
@@ -248,7 +249,7 @@ struct Pending {
     id: String,
     user: String,
     digest: Option<String>,
-    /// Started by playback: runs ahead of batch work and may use one extra slot.
+    /// Started by playback: runs ahead of batch work when a slot becomes free.
     priority: bool,
 }
 
@@ -327,7 +328,8 @@ impl Cache {
     /// Restart unfinished jobs left by a previous process. Completed entries and
     /// entries the user paused stay where they are.
     pub(crate) async fn resume(self: &Arc<Self>, state: &AppState) -> Result<()> {
-        let per_user = limits(&state.config().await?).2;
+        let site = state.licenses.video_cache_task_limit();
+        let per_user = limits(&state.config().await?, site).2;
         let rows = storage::entities::entry::Entity::find()
             .filter(storage::entities::entry::Column::Kind.eq(KIND))
             .all(&state.db)
@@ -336,10 +338,10 @@ impl Cache {
             let Ok(job) = decode(row.value) else {
                 continue;
             };
-            if job.ready || job.error.is_some() || !valid_id(&row.key) {
+            if job.ready || job.paused || job.error.is_some() || !valid_id(&row.key) {
                 continue;
             }
-            let Some(stop) = self.claim(&row.username, &row.key, per_user, false).await? else {
+            let Some(stop) = self.claim(&row.username, &row.key, per_user, site).await? else {
                 break;
             };
             let asset = match catalog::episode_address(
@@ -373,16 +375,15 @@ impl Cache {
         user: &str,
         id: &str,
         per_user: usize,
-        priority: bool,
+        site: Option<usize>,
     ) -> Result<Option<CancellationToken>> {
         let _gate = self.changes.lock().await;
         let mut active = self.active.lock().await;
         if active.contains_key(id) {
             return Ok(None);
         }
-        let extra = usize::from(priority);
-        if active.len() >= MAX_ACTIVE + extra
-            || active.values().filter(|(owner, _)| *owner == user).count() >= per_user + extra
+        if site.is_some_and(|site| active.len() >= site)
+            || active.values().filter(|(owner, _)| *owner == user).count() >= per_user
         {
             return Ok(None);
         }
@@ -397,7 +398,8 @@ impl Cache {
         loop {
             // Read the active owners first, then release the guard: neither lock
             // may stay held across an await point.
-            let per_user = limits(&state.config().await.ok().unwrap_or_default()).2;
+            let site = state.licenses.video_cache_task_limit();
+            let per_user = limits(&state.config().await.ok().unwrap_or_default(), site).2;
             let next = {
                 let mut queue = self.queue.lock().await;
                 if queue.is_empty() {
@@ -418,7 +420,10 @@ impl Cache {
             let Ok(job) = get_job(&state.db, &user, &id).await else {
                 continue;
             };
-            let Ok(Some(stop)) = self.claim(&user, &id, per_user, priority).await else {
+            if job.paused {
+                continue;
+            }
+            let Ok(Some(stop)) = self.claim(&user, &id, per_user, site).await else {
                 // The slot was taken by a concurrent dispatch; keep the job
                 // queued so the next kick can run it.
                 self.queue.lock().await.insert(
@@ -432,6 +437,13 @@ impl Cache {
                 );
                 return;
             };
+            if !get_job(&state.db, &user, &id)
+                .await
+                .is_ok_and(|job| !job.paused)
+            {
+                self.active.lock().await.remove(&id);
+                continue;
+            }
             let asset = match catalog::episode_address(
                 state,
                 &user,
@@ -477,11 +489,11 @@ impl Cache {
         }
     }
     fn adopt(&self, id: &str, board: &Arc<live::Live>) {
-        self.mark_starting(&board.owner, &board.source, None, false);
         self.boards
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .insert(id.to_owned(), board.clone());
+        self.mark_starting(&board.owner, &board.source, None, false);
     }
     fn release(&self, id: &str) {
         self.boards
@@ -532,12 +544,17 @@ impl Cache {
     /// the rest on demand. A cache that playback just started gets a short wait.
     pub(crate) async fn playback_manifest(
         &self,
-        db: &sea_orm::DatabaseConnection,
+        state: &AppState,
         user: &str,
         source: &str,
         address: &str,
     ) -> Result<Option<CachedPlayback>> {
-        let quality = cache_quality(&storage::config(db).await?.unwrap_or_default()).name();
+        let db = &state.db;
+        let config = state.config().await?;
+        if !site_enabled(&config) || !plugins::preferences::enabled(db, user, PLUGIN).await? {
+            return Ok(None);
+        }
+        let quality = cache_quality(&config).name();
         let revision = catalog::media_revision(&address.parse().map_err(|_| missing())?);
         let mut partial = None;
         for (id, row) in storage::items(db, user, KIND).await? {
@@ -570,6 +587,10 @@ impl Cache {
             if let Some(plan) = job.plan.filter(progressive) {
                 partial = Some((id, plan));
             }
+        }
+        if !state.licenses.progressive_video_cache() {
+            self.record_miss().await;
+            return Ok(None);
         }
         if partial.is_none() {
             let deadline = tokio::time::Instant::now() + PLAN_WAIT;
@@ -731,6 +752,8 @@ struct Job {
     #[serde(default)]
     size: Option<u64>,
     ready: bool,
+    #[serde(default)]
+    paused: bool,
     error: Option<String>,
     #[serde(default)]
     created: u64,
@@ -885,7 +908,7 @@ async fn list(
 ) -> Reply {
     let cache = authorize(&state, &user, &scope, &headers).await?;
     let config = state.config().await?;
-    let (limit, retention, per_user) = limits(&config);
+    let (limit, retention, per_user) = limits(&config, state.licenses.video_cache_task_limit());
     let quality = cache_quality(&config).name();
     let mut results = Vec::new();
     let mut bytes = 0u64;
@@ -954,7 +977,8 @@ async fn start(
 ) -> Reply {
     let cache = authorize(&state, &user, &scope, &headers).await?;
     let config = state.config().await?;
-    if (scope.playback || scope.prefetch) && !playback_cache(&config) {
+    let automatic = scope.playback || scope.prefetch;
+    if automatic && (!state.licenses.progressive_video_cache() || !playback_cache(&config)) {
         return Err(Error::forbidden());
     }
     let quality = cache_quality(&config).name().to_owned();
@@ -973,7 +997,7 @@ async fn start(
     .await?;
     starting.resolve(&asset.media_revision());
     // The relay never serves personal sources from the cache.
-    if scope.playback && asset.source.personal_revision.is_some() {
+    if automatic && asset.source.personal_revision.is_some() {
         return Err(Error::forbidden());
     }
     let _gate = cache.changes.lock().await;
@@ -996,10 +1020,25 @@ async fn start(
         ) && same_asset
             && accessible(&state, &user.username, job).await?
         {
+            if scope.playback && current["status"] == "queued" {
+                if let Some(pending) = cache
+                    .queue
+                    .lock()
+                    .await
+                    .iter_mut()
+                    .find(|item| item.id == *id)
+                {
+                    pending.priority = true;
+                }
+                cache.kick(&state);
+            }
             return Ok(Json(current));
         }
         // Playing an episode the user paused does not resume its download.
-        if scope.playback && current["status"] == "paused" && job.error.is_none() && same_asset {
+        if automatic
+            && same_asset
+            && (job.paused || (current["status"] == "paused" && job.error.is_none()))
+        {
             return Ok(Json(current));
         }
         if current["status"] == "running" {
@@ -1012,7 +1051,7 @@ async fn start(
     fs::create_dir_all(&cache.root).await.map_err(disk)?;
     let paths = cache.job_ids(&state.db).await?;
     cache.collect_orphans(&paths).await?;
-    if existing.is_none() && paths.len() >= MAX_ACTIVE * 64 {
+    if existing.is_none() && paths.len() >= MAX_CACHE_ENTRIES {
         return Err(full());
     }
     let (id, previous) = existing.map_or_else(
@@ -1041,6 +1080,7 @@ async fn start(
         part: preserve.as_ref().map_or(0, |job| job.part),
         size: preserve.as_ref().and_then(|job| job.size),
         ready: false,
+        paused: false,
         error: None,
         created: now(),
         accessed: now(),
@@ -1123,14 +1163,10 @@ impl Runner {
         if current.media_revision != job.media_revision {
             return Err(missing());
         }
-        storage::put(
-            &tx,
-            &self.user,
-            KIND,
-            &self.id,
-            serde_json::to_value(job).map_err(Error::internal)?,
-        )
-        .await?;
+        let mut value = serde_json::to_value(job).map_err(Error::internal)?;
+        value["paused"] = Value::Bool(current.paused);
+        value["pinned"] = Value::Bool(current.pinned);
+        storage::put(&tx, &self.user, KIND, &self.id, value).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1501,6 +1537,7 @@ async fn download_asset(
 ) -> Result<(u64, String)> {
     let temporary = path.with_extension("part");
     let (_, mut response) = fetch_url(http, ua, url).await?;
+    let expected = response.content_length();
     let mut file = File::create(&temporary).await.map_err(disk)?;
     let mut hasher = Sha256::new();
     let mut bytes = 0u64;
@@ -1512,10 +1549,7 @@ async fn download_asset(
         hasher.update(&chunk);
         file.write_all(&chunk).await.map_err(disk)?;
     }
-    if response
-        .content_length()
-        .is_some_and(|expected| expected != bytes)
-    {
+    if expected.is_some_and(|expected| expected != bytes) {
         return Err(network());
     }
     let digest = format!("{:x}", hasher.finalize());
@@ -1528,7 +1562,10 @@ impl Cache {
     /// Drop expired entries first, then the least recently used ones, until the
     /// cache fits its configured size. Pinned entries stay.
     async fn evict(&self, state: &AppState) -> Result<()> {
-        let (limit, retention, _) = limits(&state.config().await?);
+        let (limit, retention, _) = limits(
+            &state.config().await?,
+            state.licenses.video_cache_task_limit(),
+        );
         let now = now();
         let rows = storage::entities::entry::Entity::find()
             .filter(storage::entities::entry::Column::Kind.eq(KIND))
@@ -1595,7 +1632,25 @@ async fn pause(
     headers: HeaderMap,
 ) -> Result<StatusCode> {
     let cache = authorize(&state, &user, &scope, &headers).await?;
-    get_job(&state.db, &user.username, &id).await?;
+    let _gate = cache.changes.lock().await;
+    let tx = state.db.begin().await?;
+    storage::lock_viewer(&tx, &user.username).await?;
+    account::lock_live_session(&tx, &user.username, &headers).await?;
+    let mut job = get_job(&tx, &user.username, &id).await?;
+    if job.ready {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    job.paused = true;
+    storage::put(
+        &tx,
+        &user.username,
+        KIND,
+        &id,
+        serde_json::to_value(job).map_err(Error::internal)?,
+    )
+    .await?;
+    tx.commit().await?;
+    cache.queue.lock().await.retain(|item| item.id != id);
     if let Some((username, token)) = cache.active.lock().await.get(&id)
         && username == &user.username
     {
@@ -1770,6 +1825,9 @@ async fn live_asset(
     headers: HeaderMap,
 ) -> Result<Response> {
     let cache = authorize(&state, &user, &scope, &headers).await?;
+    if !state.licenses.progressive_video_cache() {
+        return Err(Error::forbidden());
+    }
     let job = get_job(&state.db, &user.username, &id).await?;
     if !accessible(&state, &user.username, &job).await? {
         return Err(missing());
@@ -1786,7 +1844,7 @@ async fn live_asset(
         )
         .await;
     }
-    let board = cache.board(&id);
+    let board = (!job.paused).then(|| cache.board(&id)).flatten();
     let plan = board
         .as_ref()
         .map(|board| (*board.plan).clone())
@@ -1854,7 +1912,9 @@ async fn relay_once(
         .header(header::CONTENT_TYPE, media_mime(FsPath::new(&asset.name)))
         .header(header::CONTENT_ENCODING, "identity")
         .header(header::CACHE_CONTROL, "private, no-store");
-    if let Some(length) = expected {
+    // A stored body finalizes the file on EOF. Keep that poll necessary even
+    // when the upstream declared a length, so the last chunk commits the asset.
+    if let Some(length) = expected.filter(|_| store.is_none() || *method == Method::HEAD) {
         reply = reply.header(header::CONTENT_LENGTH, length);
     }
     if *method == Method::HEAD {

@@ -211,7 +211,11 @@ export default function AggregatePlayer({
     permitted?.has(current.source) &&
     (ready || (recovery ? recovering : smart || round.manual || knownCurrent));
   const startKnown = !!nextKnown && !tried.length;
-  const automatic = (recovery ? recovering : !direct && (smart || startKnown) && !rankError && !round.manual) && !current && hasNext;
+  // Search reports matches one source at a time. Wait for a second source or
+  // the end of the search before choosing from a single early result.
+  const canCompare = mode === "weight" || strategy === "saving" || progress.finished ||
+    permitted?.size === 1 || new Set(eligible.map((candidate) => candidate.source)).size >= 2;
+  const automatic = (recovery ? recovering : !direct && (startKnown || smart && canCompare) && !rankError && !round.manual) && !current && hasNext;
   const episode = Math.max(
     1,
     Number(params.get("episode") || Number(params.get("index") || 0) + 1) || 1,

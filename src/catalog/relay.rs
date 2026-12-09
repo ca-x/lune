@@ -180,7 +180,7 @@ async fn cached_vod(
         return Ok(None);
     };
     let Ok(Some(cached)) = cache
-        .playback_manifest(&state.db, &current.username, &grant.s, &grant.a)
+        .playback_manifest(state, &current.username, &grant.s, &grant.a)
         .await
     else {
         return Ok(None);
