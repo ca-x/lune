@@ -534,6 +534,31 @@ pub(crate) fn module(state: &AppState, id: &str) -> Option<std::sync::Arc<Module
         .module(id, state.licenses.professional_plugins())
 }
 
+pub(crate) async fn hls_filter(
+    state: &AppState,
+    user: &str,
+) -> Result<Option<std::sync::Arc<Module>>, Error> {
+    let Some(filter) = module(state, HLS) else {
+        return Ok(None);
+    };
+    Ok(crate::plugins::enabled(state, user, HLS)
+        .await?
+        .then_some(filter))
+}
+
+pub(crate) fn ad_skip_headers(
+    response: axum::http::response::Builder,
+    skipped: bool,
+) -> axum::http::response::Builder {
+    if skipped {
+        response
+            .header("x-lune-hls-ad-skipped", "1")
+            .header("server-timing", "lune-ad-skipped")
+    } else {
+        response
+    }
+}
+
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/plugins/market", get(list).post(install))

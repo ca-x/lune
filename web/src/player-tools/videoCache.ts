@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ApiError, client, query } from "../api";
 import { downloadApi, useDownloadAction } from "../DownloadAction";
 import { useDownloadAccountChanged } from "../downloadAccount";
+import { usePluginEnabled } from "../plugins";
 import type { Text } from "../PlayerTools";
 
 export type CacheEpisode = { source: string; videoId: string; episode: number };
@@ -12,6 +13,7 @@ export type CacheJob =
       id: string;
       title: string;
       extension: string;
+      filterAds?: boolean;
       status: "running" | "paused" | "ready" | "queued";
       bytes: number;
       part: number;
@@ -47,6 +49,10 @@ export function cachePlayLink(job: CacheEpisode) {
 export function cachedMediaUrl(job: Extract<CacheJob, { bytes: number }>, user: string) {
   const resource = job.extension === "hls" ? "index.m3u8" : `asset/1.${job.extension}`;
   return query(`${base}/${encodeURIComponent(job.id)}/${resource}`, { expectedUser: user });
+}
+
+export function matchesCacheAdFilter(job: Extract<CacheJob, { bytes: number }>, enabled: boolean) {
+  return job.extension !== "hls" || !!job.filterAds === enabled;
 }
 
 /// Whole-episode size is only known once every segment lands, so an in-flight
@@ -123,17 +129,18 @@ export function usePlaybackCache(
   episodes: number,
 ) {
   const { source, videoId, episode: index } = episode;
+  const filterAds = usePluginEnabled("hls-ad-filter") === true;
   const queued = useRef(new Set<string>());
   useEffect(() => {
     if (!enabled) return;
-    const key = JSON.stringify([user, source, videoId, index]);
+    const key = JSON.stringify([user, source, videoId, index, filterAds]);
     if (queued.current.has(key)) return;
     queued.current.add(key);
     void startPlaybackCache(user, { source, videoId, episode: index }, "playback");
-  }, [enabled, user, source, videoId, index]);
+  }, [enabled, user, source, videoId, index, filterAds]);
   useEffect(() => {
     if (!enabled || !video || index >= episodes) return;
-    const key = JSON.stringify([user, source, videoId, index + 1]);
+    const key = JSON.stringify([user, source, videoId, index + 1, filterAds]);
     const check = () => {
       if (queued.current.has(key) || !Number.isFinite(video.duration) ||
           video.duration - video.currentTime > nextEpisodeLead) return;
@@ -142,7 +149,7 @@ export function usePlaybackCache(
     };
     video.addEventListener("timeupdate", check);
     return () => video.removeEventListener("timeupdate", check);
-  }, [enabled, video, user, source, videoId, index, episodes]);
+  }, [enabled, video, user, source, videoId, index, episodes, filterAds]);
 }
 
 export async function pauseCache(user: string, id: string) {

@@ -185,7 +185,10 @@ export default function Media({
     let active = true,
       engine: Hls | undefined;
     const relaySource = new URL(src, location.origin);
-    const trackAds = !live && (relaySource.origin === location.origin && relaySource.pathname.startsWith("/api/media/relay/"));
+    const trackAds = !live && relaySource.origin === location.origin && (
+      relaySource.pathname.startsWith("/api/media/relay/") ||
+      /^\/api\/video-cache\/[^/]+\/index\.m3u8$/.test(relaySource.pathname)
+    );
     const loadStarted = performance.now();
     let filtered = false;
     function adSkipped() {

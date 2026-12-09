@@ -200,7 +200,7 @@ async fn cached_vod(
         Body::from(rendered)
     };
     Ok(Some(
-        Response::builder()
+        crate::plugin_market::ad_skip_headers(Response::builder(), cached.ad_skipped)
             .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
             .header(
                 header::CONTENT_LENGTH,
@@ -827,13 +827,11 @@ pub(super) async fn serve(
         }
         cfg.recheck_child(&state).await?;
         let raw = std::str::from_utf8(&data).map_err(|_| UPSTREAM)?;
-        let filtered = if matches!(grant.f, Feed::Vod)
-            && let Some(plugin) = crate::plugin_market::module(&state, crate::plugin_market::HLS)
-            && crate::plugins::enabled(&state, &cfg.username, crate::plugin_market::HLS)
+        let filtered = if matches!(grant.f, Feed::Vod) {
+            crate::plugin_market::hls_filter(&state, &cfg.username)
                 .await
                 .map_err(|_| UPSTREAM)?
-        {
-            plugin.clean(raw, target.as_str())
+                .and_then(|plugin| plugin.clean(raw, target.as_str()))
         } else {
             None
         };
@@ -843,14 +841,10 @@ pub(super) async fn serve(
             &grant,
             source.mirrors.as_deref(),
         )?;
-        let mut response = Response::builder()
-            .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
-            .header(header::CONTENT_LENGTH, manifest.len());
-        if filtered.is_some() {
-            response = response
-                .header("x-lune-hls-ad-skipped", "1")
-                .header("server-timing", "lune-ad-skipped");
-        }
+        let response =
+            crate::plugin_market::ad_skip_headers(Response::builder(), filtered.is_some())
+                .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+                .header(header::CONTENT_LENGTH, manifest.len());
         response.body(Body::from(manifest)).map_err(|_| UPSTREAM)?
     } else {
         cfg.recheck_child(&state).await?;

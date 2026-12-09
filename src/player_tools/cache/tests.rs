@@ -12,6 +12,8 @@ fn job(ready: bool, bytes: u64, accessed: u64) -> Job {
         source_revision: "r".into(),
         media_revision: "m".into(),
         quality: "medium".into(),
+        filter_ads: false,
+        ad_skipped: false,
         adult: false,
         assets: vec![],
         bytes,
@@ -37,6 +39,20 @@ fn only_finished_matching_sizes_count_as_ready() {
     let mut partial = job(true, 10, 0);
     partial.size = Some(20);
     assert_eq!(status(false, &partial), "paused");
+}
+
+#[test]
+fn legacy_hls_cache_only_matches_without_filtering() {
+    let mut record = serde_json::to_value(job(true, 10, 0)).unwrap();
+    let fields = record.as_object_mut().unwrap();
+    fields.remove("filterAds");
+    fields.remove("adSkipped");
+    let mut old = decode(record).unwrap();
+    assert!(old.matches_filter(false));
+    assert!(!old.matches_filter(true));
+    assert!(!old.ad_skipped);
+    old.extension = "mp4".into();
+    assert!(old.matches_filter(true));
 }
 
 #[test]
@@ -199,6 +215,8 @@ fn playback_start_waits_only_for_its_own_episode_address() {
 #[test]
 fn byte_range_playlists_are_not_served_progressively() {
     let plan = |manifest: &str| live::Plan {
+        filter_ads: false,
+        ad_skipped: false,
         media_revision: "m".into(),
         manifest: manifest.into(),
         ua: String::new(),

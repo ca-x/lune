@@ -1,16 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { PlayerToolsProps, Text } from "../PlayerTools";
+import { usePluginEnabled } from "../plugins";
 import {
   cachePercent,
   cacheProgressLabel,
   cacheProblem,
+  matchesCacheAdFilter,
   startEpisodeCache,
   useVideoCache,
   type CacheJob,
 } from "./videoCache";
 
 const errors: Record<string, [string, string]> = {
+  filter: [
+    "去广告插件不可用。恢复插件后可继续缓存。",
+    "The ad filter is unavailable. Restore the plugin to resume caching.",
+  ],
   network: [
     "片源连接中断，缓存已暂停。稍后可继续。",
     "The source connection dropped. The cache is paused and can resume later.",
@@ -132,7 +138,8 @@ export function OfflinePanel({
   useEffect(() => {
     if (!open) setStatus("");
   }, [open]);
-  const jobs = query.data?.jobs ?? [];
+  const filterAds = usePluginEnabled("hls-ad-filter") === true;
+  const jobs = query.data?.jobs.filter((job) => "episode" in job && matchesCacheAdFilter(job, filterAds)) ?? [];
   const jobFor = (n: number) =>
     jobs.find(
       (item) =>

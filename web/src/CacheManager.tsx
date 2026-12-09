@@ -56,7 +56,8 @@ function CacheRow({
       <div className="download-task-name">
         <strong dir="auto">{job.title}</strong>
         <small>
-          {t(`第 ${job.episode} 集`, `Episode ${job.episode}`)} · {mib(job.bytes)}
+          {t(`第 ${job.episode} 集`, `Episode ${job.episode}`)}
+          {job.extension === "hls" && job.filterAds && ` · ${t("去广告模式", "Ad filter")}`} · {mib(job.bytes)}
           {job.total ? ` / ${mib(job.total)}` : ""} ·{" "}
           {t(`最近播放 ${when(job.accessed, lang)}`, `Last played ${when(job.accessed, lang)}`)}
         </small>

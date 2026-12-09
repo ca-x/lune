@@ -22,6 +22,10 @@ pub(super) struct PlanAsset {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Plan {
     pub(super) media_revision: String,
+    #[serde(default)]
+    pub(super) filter_ads: bool,
+    #[serde(default)]
+    pub(super) ad_skipped: bool,
     pub(super) manifest: String,
     pub(super) ua: String,
     pub(super) assets: Vec<PlanAsset>,
@@ -205,6 +209,8 @@ mod tests {
         }
         Plan {
             media_revision: "m".into(),
+            filter_ads: false,
+            ad_skipped: false,
             manifest: String::new(),
             ua: String::new(),
             assets,

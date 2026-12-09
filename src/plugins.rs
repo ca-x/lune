@@ -43,6 +43,12 @@ pub(crate) struct Runtime {
 
 impl Runtime {
     pub(crate) async fn start() -> anyhow::Result<Self> {
+        Self::start_with_cache(crate::player_tools::Cache::default()).await
+    }
+
+    pub(crate) async fn start_with_cache(
+        cache: crate::player_tools::Cache,
+    ) -> anyhow::Result<Self> {
         let ctx = Ctx::root_with(tokio::runtime::Handle::current());
         let mut fixed = Vec::new();
         async fn mount<T: Clone + Send + Sync + 'static>(
@@ -93,12 +99,7 @@ impl Runtime {
             fixed_service!("bangumi-data", Metadata, Acceleration::<2>);
             fixed_service!("bangumi-image", Metadata, Acceleration::<3>);
             fixed_service!("smart-source", Tool, SmartSource::default());
-            mount(
-                &ctx,
-                crate::player_tools::ARCHIVE_PLUGIN,
-                crate::player_tools::Cache::default(),
-            )
-            .await?;
+            mount(&ctx, crate::player_tools::ARCHIVE_PLUGIN, cache).await?;
             fixed.push(Entry::new(
                 crate::player_tools::ARCHIVE_PLUGIN.into(),
                 Kind::Tool,

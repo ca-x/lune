@@ -222,11 +222,21 @@ struct Store {
 impl Licenses {
     #[cfg(test)]
     pub(crate) fn test_ultimate() -> Self {
+        Self::test_edition(Edition::Ultimate)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_professional() -> Self {
+        Self::test_edition(Edition::Professional)
+    }
+
+    #[cfg(test)]
+    fn test_edition(edition: Edition) -> Self {
         Self(Arc::new(Store {
             configured: domain::HostState::from_url(Some("http://localhost")),
             current: RwLock::new(Installed::Signed(Grant {
                 id: [1; 16],
-                edition: Edition::Ultimate,
+                edition,
                 domain: Some(DomainBinding::Any),
                 email: "fixture@example.test".into(),
                 starts_at: 0,

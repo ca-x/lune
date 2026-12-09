@@ -5,6 +5,12 @@ use axum::{
 };
 use sea_orm::{ActiveModelTrait, ActiveValue::Set};
 use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
 use crate::{
@@ -14,6 +20,42 @@ use crate::{
 
 const MARKET: &str = "/api/plugins/market";
 const FIXTURE: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXTINF:12,\nbefore.ts\n#EXT-X-CUE-OUT:4\n#EXTINF:4,\nad.ts\n#EXT-X-CUE-IN\n#EXTINF:12,\nafter.ts\n#EXT-X-ENDLIST\n";
+const CLEAN: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXTINF:12,\nbefore.ts\n#EXT-X-ENDLIST\n";
+
+struct CacheFixture {
+    ads_requested: AtomicUsize,
+    block_tail: AtomicBool,
+    tail_ready: Semaphore,
+}
+
+fn install_from_bundle(state: &AppState, directory: &Path, id: &str) {
+    let read = |name: &str| std::fs::read(directory.join(name)).unwrap();
+    let proof = Proof {
+        catalog: read(CATALOG),
+        signature: read(SIGNATURE),
+        certificate: read(CERTIFICATE),
+        certificate_signature: read(CERT_SIGNATURE),
+    };
+    let catalog = proof.verify().unwrap();
+    let plugin = catalog
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == id)
+        .unwrap();
+    let binary = &plugin.binaries[&platform()];
+    assert_eq!(catalog.repository, REPOSITORY);
+    assert!(matches!(plugin.license, Requirement::Professional));
+    state
+        .plugins
+        .market()
+        .install(
+            id,
+            Capability::supported(id).unwrap(),
+            proof,
+            &read(&binary.name),
+        )
+        .unwrap();
+}
 
 async fn request(
     app: &Router,
@@ -166,8 +208,212 @@ async fn check_real_subscription(state: &AppState, app: &Router, cookie: &str) {
     );
 }
 
+async fn wait_for_cache(app: &Router, cookie: &str, id: &str, ready: bool) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (body, _) = request(
+                app,
+                Method::GET,
+                "/api/video-cache?expectedUser=root",
+                cookie,
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await;
+            let response: Value = serde_json::from_str(&body).unwrap();
+            let job = response["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .expect("cache job listed");
+            assert!(job["error"].is_null(), "{job}");
+            if if ready {
+                job["status"] == "ready"
+            } else {
+                job["status"] == "running" && job["parts"].as_u64().unwrap_or(0) > 0
+            } {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("cache reached the expected state");
+}
+
+async fn check_ad_filtered_cache(
+    state: &AppState,
+    app: &Router,
+    cookie: &str,
+    playlist: &str,
+    fixture: &CacheFixture,
+) {
+    let professional = crate::app(AppState {
+        licenses: Licenses::test_professional(),
+        ..state.clone()
+    });
+    let toggle = |id, enabled| async move {
+        request(
+            app,
+            Method::PUT,
+            "/api/plugins",
+            cookie,
+            json!({"id": id, "enabled": enabled}),
+            StatusCode::OK,
+        )
+        .await;
+    };
+    async fn add(app: &Router, cookie: &str, episode: usize) -> String {
+        let (body, _) = request(
+            app,
+            Method::POST,
+            "/api/video-cache?expectedUser=root&playback=true",
+            cookie,
+            json!({"source":"fixture","videoId":"1","episode":episode}),
+            StatusCode::OK,
+        )
+        .await;
+        serde_json::from_str::<Value>(&body).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+    let cached_url = |id: &str| format!("/api/video-cache/{id}/index.m3u8?expectedUser=root");
+    toggle(crate::player_tools::ARCHIVE_PLUGIN, true).await;
+    toggle(HLS, false).await;
+    let raw = add(&professional, cookie, 1).await;
+    wait_for_cache(app, cookie, &raw, true).await;
+    let (body, headers) = request(
+        app,
+        Method::GET,
+        playlist,
+        cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(headers["x-lune-cache"], raw);
+    assert!(!headers.contains_key("x-lune-hls-ad-skipped"));
+    assert_eq!(body.matches("#EXTINF:").count(), 3);
+    let raw_ads = fixture.ads_requested.load(Ordering::Relaxed);
+    assert!(raw_ads > 0);
+
+    toggle(HLS, true).await;
+    request(
+        app,
+        Method::GET,
+        &cached_url(&raw),
+        cookie,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let (body, headers) = request(
+        app,
+        Method::GET,
+        playlist,
+        cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(!headers.contains_key("x-lune-cache"));
+    assert_eq!(headers["x-lune-hls-ad-skipped"], "1");
+    assert_eq!(body.matches("#EXTINF:").count(), 2);
+
+    fixture.block_tail.store(true, Ordering::Relaxed);
+    let filtered = add(&professional, cookie, 1).await;
+    assert_ne!(filtered, raw);
+    wait_for_cache(app, cookie, &filtered, false).await;
+    for viewer in [&professional, app] {
+        let (body, headers) = request(
+            viewer,
+            Method::GET,
+            playlist,
+            cookie,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(headers["x-lune-cache"], filtered);
+        assert_eq!(headers["x-lune-hls-ad-skipped"], "1");
+        assert_eq!(headers["server-timing"], "lune-ad-skipped");
+        let segments: Vec<_> = body.lines().filter(|line| line.starts_with('/')).collect();
+        assert_eq!(segments.len(), 2, "{body}");
+        assert!(segments.iter().all(|line| line.contains("/live/")));
+        let (first, _) = request(
+            viewer,
+            Method::GET,
+            segments[0],
+            cookie,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(first, "before");
+    }
+    fixture.block_tail.store(false, Ordering::Relaxed);
+    fixture.tail_ready.close();
+    wait_for_cache(app, cookie, &filtered, true).await;
+    for url in [playlist.to_owned(), cached_url(&filtered)] {
+        let (body, headers) =
+            request(app, Method::GET, &url, cookie, Value::Null, StatusCode::OK).await;
+        assert_eq!(headers["x-lune-hls-ad-skipped"], "1");
+        let mut segments = Vec::new();
+        for segment in body.lines().filter(|line| line.starts_with('/')) {
+            assert!(segment.contains("/asset/"));
+            segments.push(
+                request(
+                    app,
+                    Method::GET,
+                    segment,
+                    cookie,
+                    Value::Null,
+                    StatusCode::OK,
+                )
+                .await
+                .0,
+            );
+        }
+        assert_eq!(segments, ["before", "after"]);
+    }
+    assert_eq!(fixture.ads_requested.load(Ordering::Relaxed), raw_ads);
+
+    let clean = add(app, cookie, 2).await;
+    wait_for_cache(app, cookie, &clean, true).await;
+    let (_, headers) = request(
+        app,
+        Method::GET,
+        &cached_url(&clean),
+        cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(!headers.contains_key("x-lune-hls-ad-skipped"));
+
+    toggle(HLS, false).await;
+    let (body, headers) = request(
+        app,
+        Method::GET,
+        &cached_url(&raw),
+        cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(!headers.contains_key("x-lune-hls-ad-skipped"));
+    assert_eq!(body.matches("#EXTINF:").count(), 3);
+    toggle(crate::player_tools::ARCHIVE_PLUGIN, false).await;
+    toggle(HLS, true).await;
+    eprintln!(
+        "PASS Professional and Ultimate progressive cache; completed cache skipped the ad without downloading it"
+    );
+}
+
 #[tokio::test]
-#[ignore = "downloads the real signed Linux plugin release from GitHub"]
+#[ignore = "uses the real signed Linux release from GitHub or LUNE_TEST_PLUGIN_RELEASE_DIR"]
 async fn public_release_install_relay_and_remove() {
     let dir = tempfile::tempdir().unwrap();
     let plugin_dir = dir.path().join("plugins");
@@ -178,16 +424,25 @@ async fn public_release_install_relay_and_remove() {
         catalog: Default::default(),
         rooms: Default::default(),
         licenses: Licenses::test_ultimate(),
-        plugins: crate::plugins::Runtime::start()
-            .await
-            .unwrap()
-            .with_test_market(plugin_dir.clone()),
+        plugins: crate::plugins::Runtime::start_with_cache(
+            crate::player_tools::Cache::with_data_dir(dir.path()),
+        )
+        .await
+        .unwrap()
+        .with_test_market(plugin_dir.clone()),
     };
     let cookie = fixture_session(&state, "root", 1, true).await;
     let admin = fixture_session(&state, "admin", 2, true).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let media = format!("HD${base}/index.m3u8");
+    let media = format!("HD${base}/index.m3u8#Clean${base}/clean.m3u8");
+    let cache_fixture = Arc::new(CacheFixture {
+        ads_requested: AtomicUsize::new(0),
+        block_tail: AtomicBool::new(false),
+        tail_ready: Semaphore::new(0),
+    });
+    let ad = cache_fixture.clone();
+    let tail = cache_fixture.clone();
     let upstream = Router::new()
         .route(
             "/cms",
@@ -204,9 +459,32 @@ async fn public_release_install_relay_and_remove() {
                 )
             }),
         )
+        .route(
+            "/clean.m3u8",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
+                    CLEAN,
+                )
+            }),
+        )
         .route("/before.ts", get(|| async { "before" }))
-        .route("/ad.ts", get(|| async { "ad" }))
-        .route("/after.ts", get(|| async { "after" }));
+        .route(
+            "/ad.ts",
+            get(move || async move {
+                ad.ads_requested.fetch_add(1, Ordering::Relaxed);
+                "ad"
+            }),
+        )
+        .route(
+            "/after.ts",
+            get(move || async move {
+                if tail.block_tail.load(Ordering::Relaxed) {
+                    let _ = tail.tail_ready.acquire().await;
+                }
+                "after"
+            }),
+        );
     let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
     crate::storage::save_config(
         &state.db,
@@ -216,20 +494,27 @@ async fn public_release_install_relay_and_remove() {
     .unwrap();
     let app = crate::app(state.clone());
 
-    let (body, _) = request(
-        &app,
-        Method::GET,
-        MARKET,
-        &cookie,
-        Value::Null,
-        StatusCode::OK,
-    )
-    .await;
-    let market: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(market["unavailable"], false, "{market}");
-    let catalog = market["plugins"].as_array().unwrap();
+    let bundle = std::env::var_os("LUNE_TEST_PLUGIN_RELEASE_DIR").map(std::path::PathBuf::from);
+    let market = if bundle.is_none() {
+        let (body, _) = request(
+            &app,
+            Method::GET,
+            MARKET,
+            &cookie,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        let market: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(market["unavailable"], false, "{market}");
+        market
+    } else {
+        Value::Null
+    };
     let install = |id: &str| {
-        let plugin = catalog
+        let plugin = market["plugins"]
+            .as_array()
+            .unwrap()
             .iter()
             .find(|item| item["id"] == id && item["repository"] == REPOSITORY)
             .unwrap();
@@ -237,38 +522,44 @@ async fn public_release_install_relay_and_remove() {
         assert_eq!(plugin["license"], "professional");
         json!({"id": id, "repository": REPOSITORY, "release": plugin["release"]})
     };
-    request(
-        &app,
-        Method::POST,
-        MARKET,
-        &admin,
-        install(HLS),
-        StatusCode::FORBIDDEN,
-    )
-    .await;
-    let selfhost = crate::app(AppState {
-        licenses: Licenses::default(),
-        ..state.clone()
-    });
-    request(
-        &selfhost,
-        Method::POST,
-        MARKET,
-        &cookie,
-        install(HLS),
-        StatusCode::FORBIDDEN,
-    )
-    .await;
-    for id in [HLS, PARENTAL] {
+    if bundle.is_none() {
         request(
             &app,
             Method::POST,
             MARKET,
-            &cookie,
-            install(id),
-            StatusCode::OK,
+            &admin,
+            install(HLS),
+            StatusCode::FORBIDDEN,
         )
         .await;
+        let selfhost = crate::app(AppState {
+            licenses: Licenses::default(),
+            ..state.clone()
+        });
+        request(
+            &selfhost,
+            Method::POST,
+            MARKET,
+            &cookie,
+            install(HLS),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    for id in [HLS, PARENTAL] {
+        if let Some(directory) = &bundle {
+            install_from_bundle(&state, directory, id);
+        } else {
+            request(
+                &app,
+                Method::POST,
+                MARKET,
+                &cookie,
+                install(id),
+                StatusCode::OK,
+            )
+            .await;
+        }
         request(
             &app,
             Method::PUT,
@@ -367,6 +658,7 @@ async fn public_release_install_relay_and_remove() {
         );
     }
     assert_eq!(segments, ["before", "after"]);
+    check_ad_filtered_cache(&state, &app, &cookie, playlist, &cache_fixture).await;
 
     let path = plugin_dir.join(HLS);
     let mut installed = std::fs::read(&path).unwrap();
@@ -394,15 +686,19 @@ async fn public_release_install_relay_and_remove() {
     assert!(!headers.contains_key("x-lune-hls-ad-skipped"));
     assert_eq!(original.matches("#EXTINF:").count(), 3);
     if std::env::var_os("LUNE_TEST_HLS_SUBSCRIPTION").is_some() {
-        request(
-            &app,
-            Method::POST,
-            MARKET,
-            &cookie,
-            install(HLS),
-            StatusCode::OK,
-        )
-        .await;
+        if let Some(directory) = &bundle {
+            install_from_bundle(&state, directory, HLS);
+        } else {
+            request(
+                &app,
+                Method::POST,
+                MARKET,
+                &cookie,
+                install(HLS),
+                StatusCode::OK,
+            )
+            .await;
+        }
         check_real_subscription(&state, &app, &cookie).await;
     }
     upstream.abort();
