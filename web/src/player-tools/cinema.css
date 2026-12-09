@@ -131,6 +131,10 @@
 .cinema-stage .art-progress {
   touch-action: none;
 }
+.art-media[data-server-cached] .art-progress-loaded {
+  /* ArtPlayer sets an inline width from the browser buffer. */
+  width: 100% !important;
+}
 .cinema-stage :is(.art-video, .art-control, .art-lune-buttons button):focus-visible {
   outline: 2px solid #bee0ff;
   outline-offset: -2px;

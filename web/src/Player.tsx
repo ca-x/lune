@@ -434,6 +434,7 @@ function Watch({
                 episodeUrl ||
                 ""
               }
+              serverCached={!!cachedUrl}
               preferMse={mirror?.playbackAvailable}
               relay={child ? undefined : canonical}
               localKey={child ? undefined : localVideoKey(user, film.source, film.id, episode)}

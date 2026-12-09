@@ -17,6 +17,7 @@ import { rememberStream, streamObservation, type StreamIdentity } from "./player
 
 type Props = {
   url: string;
+  serverCached?: boolean;
   relay?: string;
   localKey?: string;
   preferMse?: boolean;
@@ -47,6 +48,7 @@ type Props = {
 };
 export default function Media({
   url,
+  serverCached = false,
   relay,
   localKey,
   preferMse = false,
@@ -580,7 +582,7 @@ export default function Media({
     <div className="media-block" data-local-video={usingLocal || undefined} data-child-playback={!!childUsername || undefined}>
       <ArtMedia onVideo={setElement} togglePlayback={togglePlayback} title={title} cover={cover}
         preload={preload} childStatus={childStatus} live={live} renderTools={renderTools}
-        adjacent={adjacent}
+        adjacent={adjacent} serverCached={serverCached && !failed && forceRelay !== url}
         localPlayback={{
           cached: !!localFile,
           usingLocal,

@@ -53,6 +53,19 @@ def wait_until(predicate, limit=15):
     raise AssertionError('Timed out waiting for result')
 
 
+def check_timeline(page, cached):
+    page.wait_for_function('document.querySelector("video")?.readyState >= 2')
+    page.wait_for_function('''cached => {
+        const video = document.querySelector('video');
+        const track = document.querySelector('.art-control-progress-inner');
+        if (!track?.clientWidth || !video?.buffered.length) return false;
+        if (video.buffered.end(video.buffered.length - 1) >= video.duration - 1) return false;
+        const loaded = track.querySelector('.art-progress-loaded');
+        const played = track.querySelector('.art-progress-played');
+        return played.clientWidth < track.clientWidth && (loaded.clientWidth === track.clientWidth) === cached;
+    }''', arg=cached, timeout=5000)
+
+
 def run(binary, chromium):
     with setup(binary) as (app, fixture), sync_playwright() as chrome:
         generate(fixture.media_dir)
@@ -79,6 +92,7 @@ def run(binary, chromium):
         with chrome.chromium.launch(executable_path=chromium) as browser:
             ctx = browser.new_context(base_url=app.client.origin, locale='zh-CN', service_workers='block')
             ctx.add_cookies([{'name': c.name, 'value': c.value, 'url': app.client.origin} for c in app.client.cookies])
+            ctx.add_init_script(f'localStorage.setItem({json.dumps("lune.streamStrategy:" + app.owner)}, "saving")')
             page = ctx.new_page()
             page.set_default_timeout(12000)
             access = app.client.json('/api/server-config')['videoCache']
@@ -99,7 +113,7 @@ def run(binary, chromium):
                 settings.close()
 
                 page.goto(playback(1))
-                page.wait_for_function('document.querySelector("video")?.readyState >= 2')
+                check_timeline(page, cached=False)
                 assert not jobs(), jobs()
                 selection = {'source': 'fast', 'videoId': '91', 'episode': 1}
                 for automatic in ('playback', 'prefetch'):
@@ -108,7 +122,11 @@ def run(binary, chromium):
 
                 cfg['VideoCacheConfig']['maxParallelPerUser'] = 2
                 app.client.json(CONFIG, method='PUT', data=cfg)
-                for episode in (1, 2, 3):
+                page.locator('.art-video-player').hover()
+                page.get_by_role('button', name='视频下载', exact=True).click()
+                page.get_by_role('button', name='缓存所选', exact=True).click()
+                wait_until(lambda: job(1))
+                for episode in (2, 3):
                     set_job(episode).close()
                 wait_until(lambda: job(1)['status'] == job(2)['status'] == 'running')
                 assert job(3)['status'] == 'queued', jobs()
@@ -123,9 +141,14 @@ def run(binary, chromium):
                 app.client.open(f'{endpoint}/{first["id"]}/live/1.ts?expectedUser={app.owner}', status=403).close()
                 fixture.segment_delay = .12
                 wait_until(lambda: job(1)['status'] == 'ready', 25)
+                expect(page.get_by_role('button', name='第 1 集', exact=True).get_by_text('已缓存')).to_be_visible()
+                check_timeline(page, cached=True)
                 with page.expect_response(lambda r: re.search(r'/api/video-cache/[^/]+/(?:index.m3u8|asset/)', r.url)):
                     page.reload()
-                page.wait_for_function('document.querySelector("video")?.readyState >= 2')
+                check_timeline(page, cached=True)
+                page.goto(playback(4))
+                check_timeline(page, cached=False)
+                print('PASS timeline shows full server cache with a partial browser buffer and resets for an uncached episode', flush=True)
                 resumed = json.load(set_job(3))
                 assert resumed['id'] == queued['id'] and resumed['status'] in ('queued', 'running'), resumed
                 wait_until(lambda: all(job(episode)['status'] == 'ready' for episode in (2, 3)), 25)
@@ -147,6 +170,7 @@ def run(binary, chromium):
             page.wait_for_function('document.querySelector("video")?.readyState >= 2')
             first = wait_until(lambda: (row := job(1)) and row['parts'] == 28 and row)
             assert first['status'] == 'running', (first, fixture.events)
+            check_timeline(page, cached=False)
             downloads = ctx.new_page()
             downloads.goto('/downloads')
             downloads.get_by_role('tab', name='媒体缓存').click()
@@ -163,8 +187,10 @@ def run(binary, chromium):
             print('PASS seek moves the background worker and queues the next episode', timeline[:8], flush=True)
             fixture.segment_delay = .12
             wait_until(lambda: (current := job(1)) and current['status'] == 'ready', 22)
+            check_timeline(page, cached=True)
             with page.expect_response(lambda r: re.search(r'/api/video-cache/[^/]+/(?:index.m3u8|asset/)', r.url)):
                 page.reload()
+            check_timeline(page, cached=True)
             print('PASS complete cache plays through its original manifest', flush=True)
 
             if (next_episode := job(2)) and next_episode['status'] != 'ready':
@@ -215,8 +241,6 @@ def run(binary, chromium):
 
             fixture.delays['4.m3u8'] = 4.0
             page.goto(playback(4))
-            if not any(name == '4.m3u8' for _, name, _, _ in fixture.events):
-                wait_until(lambda: any(name == '4.m3u8' for _, name, _, _ in fixture.events))
             page.wait_for_function('document.querySelector("video")?.readyState >= 2')
             requests = [at for _, name, at, _ in fixture.events if name == '4.m3u8']
             assert len(requests) >= 2 and 2.8 <= requests[1] - requests[0] < 4.1, requests

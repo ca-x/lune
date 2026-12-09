@@ -81,7 +81,7 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>, toggleP
   update();
 }
 
-export default function ArtMedia({ onVideo, togglePlayback, title, cover, preload, childStatus, live, renderTools, adjacent, localPlayback }: {
+export default function ArtMedia({ onVideo, togglePlayback, title, cover, preload, childStatus, live, renderTools, adjacent, localPlayback, serverCached }: {
   onVideo: (element: HTMLVideoElement | null) => void;
   togglePlayback: TogglePlayback;
   title: string;
@@ -92,6 +92,7 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
   renderTools?: RenderPlayerTools;
   adjacent?: AdjacentEpisode;
   localPlayback: LocalPlaybackInfo;
+  serverCached: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const [controls, setControls] = useState<ArtControls>();
@@ -158,6 +159,13 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
     if (cover) video.poster = cover;
     else video.removeAttribute("poster");
   }, [controls, cover, preload, title]);
+  const cacheDescription = t("当前视频已完整缓存到服务器", "This video is fully cached on the server");
+  useEffect(() => {
+    if (!controls || controls.art.isDestroy) return;
+    const progress = controls.art.controls.progress;
+    if (serverCached) progress?.setAttribute("aria-description", cacheDescription);
+    else progress?.removeAttribute("aria-description");
+  }, [controls, serverCached, cacheDescription]);
   useEffect(() => {
     if (!controls || controls.art.isDestroy) return;
     const { art } = controls;
@@ -171,7 +179,7 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
   }, [controls, lang, togglePlayback]);
   return (
     <>
-      <div className="art-media" ref={container} onContextMenuCapture={child ? (event) => {
+      <div className="art-media" ref={container} data-server-cached={serverCached || undefined} onContextMenuCapture={child ? (event) => {
         event.preventDefault();
         event.stopPropagation();
       } : undefined} />

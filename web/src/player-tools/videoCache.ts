@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ApiError, query } from "../api";
+import { ApiError, client, query } from "../api";
 import { downloadApi, useDownloadAction } from "../DownloadAction";
 import { useDownloadAccountChanged } from "../downloadAccount";
 import type { Text } from "../PlayerTools";
@@ -101,10 +101,14 @@ export async function startEpisodeCache(user: string, episode: CacheEpisode) {
 
 // Playback asks the server to cache the episode being opened. The server plays
 // it back progressively while it downloads, so this never delays the start.
-export function startPlaybackCache(user: string, episode: CacheEpisode, reason: "playback" | "prefetch") {
+function startPlaybackCache(user: string, episode: CacheEpisode, reason: "playback" | "prefetch") {
   return downloadApi<CacheJob>(user, query(base, { expectedUser: user, [reason]: "true" }), {
     method: "POST",
     body: JSON.stringify(episode),
+  }).then(async () => {
+    const queryKey = cacheKey(user);
+    await client.cancelQueries({ queryKey });
+    await client.invalidateQueries({ queryKey });
   }).catch(() => undefined);
 }
 
