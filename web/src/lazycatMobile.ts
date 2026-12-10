@@ -25,6 +25,10 @@ const platform = host.LzcClientBridgeHarmony ? undefined
   : undefined;
 
 if (platform) document.documentElement.dataset.lazycatMobile = platform;
+if (platform === "android") {
+  // Android WebShell owns the status-bar and cutout boundaries of its WebView.
+  document.querySelector('meta[name="viewport"]')?.setAttribute("content", "width=device-width, initial-scale=1");
+}
 
 function iosHandler(method: IosMethod) {
   if (platform !== "ios" || host.LzcClientBridgeHarmony) return;

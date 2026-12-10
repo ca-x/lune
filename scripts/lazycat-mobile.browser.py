@@ -57,11 +57,15 @@ def ios(browser, origin):
     cdp = context.new_cdp_session(page)
     cdp.send("Emulation.setSafeAreaInsetsOverride", {"insets": {"top": 59, "bottom": 34, "left": 0, "right": 0}})
     expect(page.locator("html")).to_have_attribute("data-lazycat-mobile", "ios")
-    expect(page.locator('meta[name="lzcapp-navigation-bar-scheme"]')).to_have_attribute("content", "sink")
-    expect(page.locator(".top")).to_have_css("padding-top", "61px")
+    expect(page.locator('meta[name="lzcapp-navigation-bar-scheme"]')).to_have_attribute("content", "statusBarOnly")
+    expect(page.locator(".top")).to_have_css("padding-top", "59px")
     expect(page.locator(".bottom-nav")).to_have_css("padding-bottom", "39px")
     toolbar = page.locator(".toolbar").bounding_box()
     assert toolbar["x"] + toolbar["width"] <= 390 - (20 + 32 + 8)
+    header = page.locator(".top").bounding_box()
+    assert header["y"] == 0 and header["height"] == 112
+    assert toolbar["y"] < 61 + 32 and toolbar["y"] + toolbar["height"] > 61
+    assert page.locator(".workspace").bounding_box()["y"] >= header["height"]
     search_field = page.locator(".library-intro .search-box").bounding_box()
     submit = page.get_by_role("button", name="提交搜索").bounding_box()
     assert search_field["y"] <= submit["y"] and submit["y"] + submit["height"] <= search_field["y"] + search_field["height"]
@@ -71,6 +75,19 @@ def ios(browser, origin):
     assert search.bounding_box()["y"] >= 61 + 32 + 8
     page.keyboard.press("Escape")
     expect(search).to_be_hidden()
+
+    # A WebView already inset below the status bar needs no extra blank row.
+    cdp.send("Emulation.setSafeAreaInsetsOverride", {"insets": {"top": 0}})
+    page.evaluate("document.documentElement.style.setProperty('--lzc-client-safearea-view-top', '10px')")
+    expect(page.locator(".top")).to_have_css("height", "53px")
+    expect(page.locator("html")).to_have_css("scroll-padding-top", "53px")
+    toolbar = page.locator(".toolbar").bounding_box()
+    assert toolbar["x"] + toolbar["width"] <= 390 - (20 + 32 + 8)
+
+    page.evaluate("document.documentElement.style.setProperty('--lzc-client-safearea-view-top', '34px')")
+    expect(page.locator(".top")).to_have_css("height", "67px")
+    expect(page.locator("html")).to_have_css("scroll-padding-top", "67px")
+    page.evaluate("document.documentElement.style.setProperty('--lzc-client-safearea-view-top', '10px')")
 
     page.set_viewport_size({"width": 320, "height": 700})
     links = page.locator(".bottom-nav").get_by_role("link")
@@ -112,6 +129,16 @@ def android_or_browser(browser, origin, suffix):
         expect(page.locator("html")).to_have_attribute("data-lazycat-mobile", "android")
         assert calls.count(["resize", True]) == 1
         assert calls[-1] == ["color", "#141415"]
+        cdp = context.new_cdp_session(page)
+        cdp.send("Emulation.setSafeAreaInsetsOverride", {"insets": {"top": 48}})
+        expect(page.locator('meta[name="viewport"]')).not_to_have_attribute("content", "width=device-width, initial-scale=1, viewport-fit=cover")
+        expect(page.locator(".top")).to_have_css("padding-top", "0px")
+        expect(page.locator(".top")).to_have_css("height", "53px")
+        expect(page.locator("html")).to_have_css("scroll-padding-top", "53px")
+        assert page.locator(".workspace").bounding_box()["y"] >= 53
+        for button in page.locator(".top .toolbar .icon-btn").all():
+            rect = button.bounding_box()
+            assert rect and rect["width"] >= 44 and rect["height"] >= 44
     else:
         assert page.locator("[data-lazycat-mobile]").count() == 0
         assert not calls
