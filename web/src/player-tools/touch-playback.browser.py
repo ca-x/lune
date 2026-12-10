@@ -343,6 +343,34 @@ def exercise_fullscreen(browser, origin, clip, mode):
     print(f"PASS {mode} fullscreen: seek preview, release/cancel, brightness, volume, lock and lifecycle")
 
 
+def desktop_screen_lock(browser, origin, clip):
+    context, page, _, errors = fixture["session"](
+        browser, origin, clip,
+        context_options={"viewport": {"width": 1440, "height": 900}},
+    )
+    stage = page.locator(".cinema-stage")
+    heading = stage.locator(".cinema-heading")
+    for label in ("Web fullscreen", "Fullscreen"):
+        fullscreen = stage.get_by_role("button", name=label, exact=True)
+        stage.locator(".art-video-player").hover()
+        fullscreen.click()
+        expect(fullscreen).to_have_attribute("aria-pressed", "true")
+        heading.hover()
+        expect(heading).to_have_css("opacity", "1")
+        lock = stage.get_by_role("button", name="Lock playback controls", exact=True)
+        lock.click()
+        expect(stage.locator(".art-lock-on")).to_have_count(1)
+        heading.hover()
+        stage.get_by_role("button", name="Unlock playback controls", exact=True).click()
+        expect(stage.locator(".art-lock-on")).to_have_count(0)
+        stage.locator(".art-video-player").hover()
+        fullscreen.click()
+        expect(fullscreen).to_have_attribute("aria-pressed", "false")
+    assert not errors, errors
+    context.close()
+    print("PASS desktop fullscreen title hover leaves lock and unlock clickable")
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp, sync_playwright() as playwright:
         clip = fixture["make_clip"](Path(tmp) / "fixture.mp4")
@@ -352,4 +380,5 @@ if __name__ == "__main__":
                 exercise(browser, sys.argv[1], clip, width, motion)
         for mode in ("web", "native", "lazycat"):
             exercise_fullscreen(browser, sys.argv[1], clip, mode)
+        desktop_screen_lock(browser, sys.argv[1], clip)
         browser.close()

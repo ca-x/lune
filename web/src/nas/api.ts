@@ -22,6 +22,7 @@ export type Item = {
   series?: SeriesSummary | null;
   kind: "folder" | "video" | "audio";
   size: number | null;
+  poster?: string | null;
   metadata?: { doubanId: string } | null;
 };
 export const sourcesPath = "/api/nas/admin/sources";

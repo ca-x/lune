@@ -15,6 +15,8 @@ use tokio::sync::Mutex;
 mod audio;
 pub(crate) mod index;
 mod metadata;
+pub(crate) use metadata::indexed_year;
+mod posters;
 pub(crate) mod series;
 pub(crate) mod transport;
 
@@ -33,6 +35,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/nas/items/{id}", get(item_detail))
         .route("/api/nas/items/{id}/path", get(folder_path))
         .route("/api/nas/items/{id}/stream", get(stream))
+        .route("/api/nas/posters/{id}", get(posters::image))
         .route("/api/nas/admin/sources", get(admin_sources).post(create))
         .route("/api/nas/admin/sources/test", post(test_draft))
         .route("/api/nas/admin/sources/{id}", put(update).delete(remove))
@@ -259,12 +262,17 @@ async fn items(
         )
         .await?
     };
+    let posters = if q.folders {
+        Default::default()
+    } else {
+        posters::for_items(&browse_snapshot, &q.source, &page.items).await?
+    };
     browse_snapshot.commit().await?;
     let items: Vec<_> = page
         .items
         .iter()
         .map(|row| {
-            let mut value = item_row(row, show_metadata);
+            let mut value = item_row(row, show_metadata, posters.get(&row.id));
             if let Some(group) = groups.entries.get(&row.id) {
                 value["series"] = json!(group);
             }
@@ -303,9 +311,10 @@ async fn item_detail(
     if row.kind != "video" {
         return Err(Error(StatusCode::NOT_FOUND, "Video not found".into()));
     }
+    let posters = posters::for_items(&db, &q.source, std::slice::from_ref(&row)).await?;
     db.commit().await?;
     Ok(Json(
-        json!({"item": item_row(&row, show_metadata), "series": series}),
+        json!({"item": item_row(&row, show_metadata, posters.get(&row.id)), "series": series}),
     ))
 }
 
@@ -318,7 +327,7 @@ async fn can_read_metadata(s: &AppState, u: &User) -> Result<bool> {
     }
 }
 
-fn item_row(row: &index::Item, show_metadata: bool) -> Value {
+fn item_row(row: &index::Item, show_metadata: bool, poster: Option<&String>) -> Value {
     let display_title = metadata::display_title(row);
     let metadata = row
         .douban_id
@@ -334,6 +343,7 @@ fn item_row(row: &index::Item, show_metadata: bool) -> Value {
         "kind": row.kind,
         "parentId": row.parent_id,
         "size": (!row.is_dir && row.size >= 0).then_some(row.size),
+        "poster": poster,
         "metadata": metadata,
     })
 }
@@ -360,7 +370,7 @@ async fn stream(
 ) -> Result<Response> {
     let service = access(&s, &u, false).await?;
     let (src, item) = index::media(&s.db, &q.source, &id).await?;
-    if item.is_dir {
+    if !matches!(item.kind.as_str(), "audio" | "video") {
         return Err(Error(StatusCode::NOT_FOUND, "Media not found".into()));
     }
     service.stream(&src, &item.path, method, &headers).await

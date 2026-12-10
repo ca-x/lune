@@ -16,6 +16,15 @@ use super::{
 const SUGGESTION_LIMIT: usize = 256 * 1024;
 const SUGGESTION_TIMEOUT: Duration = Duration::from_secs(8);
 
+pub(crate) fn douban_title_search(title: &str) -> reqwest::Url {
+    let mut url = reqwest::Url::parse("https://m.douban.com/rexxar/api/v2/search")
+        .expect("official Douban search URL");
+    url.query_pairs_mut()
+        .append_pair("q", title)
+        .append_pair("count", "12");
+    url
+}
+
 /// An authorized set of candidate lookups, comparable after an in-flight read.
 #[derive(PartialEq, Eq)]
 pub(crate) struct SuggestionRoutes {
@@ -30,8 +39,39 @@ pub(crate) async fn douban_suggestions(
     config: &Value,
     route: Option<Route>,
     title: &str,
+    follow_up: bool,
 ) -> Result<SuggestionRoutes> {
-    let url = suggestion_url(title);
+    let url = if follow_up {
+        douban_title_search(title)
+    } else {
+        suggestion_url(title)
+    };
+    suggestion_target(state, username, config, route, url).await
+}
+
+pub(crate) async fn douban_suggestion_subject(
+    state: &AppState,
+    username: &str,
+    config: &Value,
+    route: Option<Route>,
+    kind: &str,
+    id: &str,
+) -> Result<SuggestionRoutes> {
+    if !matches!(kind, "movie" | "tv") || !mediascrape::providers::douban::valid_id(id) {
+        return Err(Error::bad("Invalid Douban subject"));
+    }
+    let url = reqwest::Url::parse(&format!("https://m.douban.com/rexxar/api/v2/{kind}/{id}"))
+        .expect("numeric Douban subject URL");
+    suggestion_target(state, username, config, route, url).await
+}
+
+async fn suggestion_target(
+    state: &AppState,
+    username: &str,
+    config: &Value,
+    route: Option<Route>,
+    url: reqwest::Url,
+) -> Result<SuggestionRoutes> {
     let routes = plan(state, username, DoubanData, config, route, url).await?;
     let primary = match &routes {
         Routes::Fixed(route) | Routes::Automatic([route, ..]) => route,

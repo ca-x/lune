@@ -203,6 +203,9 @@ fn kind(path: &str, is_dir: bool) -> Option<&'static str> {
     if is_dir {
         return Some("folder");
     }
+    if super::posters::priority(path).is_some() {
+        return Some("poster");
+    }
     let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
     match ext.as_str() {
         "mp4" | "mkv" | "avi" | "mov" | "m4v" | "webm" | "ts" | "m2ts" | "mpg" | "mpeg" | "wmv"
@@ -239,6 +242,7 @@ pub(crate) struct Item {
     pub is_dir: bool,
     pub parent_id: Option<String>,
     pub size: i64,
+    pub modified: String,
     pub local_year: Option<i32>,
     pub series_id: Option<String>,
     pub douban_id: Option<String>,
@@ -263,6 +267,7 @@ impl From<file::Model> for Item {
             kind: v.kind,
             parent_id: v.parent_id,
             size: v.size,
+            modified: v.modified,
             local_year: v.local_year,
             series_id: v.series_id,
             douban_id,
@@ -403,7 +408,9 @@ pub(super) async fn page(db: &impl ConnectionTrait, query: PageQuery<'_>) -> Res
     {
         return Err(missing());
     }
-    let mut rows = file::Entity::find().filter(file::Column::SourceId.eq(id));
+    let mut rows = file::Entity::find()
+        .filter(file::Column::SourceId.eq(id))
+        .filter(file::Column::Kind.ne("poster"));
     if let Some(kind) = mode.kind() {
         rows = rows.filter(file::Column::Kind.eq(kind));
     }
@@ -414,31 +421,53 @@ pub(super) async fn page(db: &impl ConnectionTrait, query: PageQuery<'_>) -> Res
     };
     if let Some(category) = category {
         rows = rows.filter(file::Column::LocalCategory.eq(category));
+        // A movie folder and its playable file describe the same title.
+        rows = rows.filter(
+            file::Column::Kind
+                .eq("video")
+                .or(file::Column::SeriesId.is_not_null()),
+        );
     }
     let q = search.trim();
     if !q.is_empty() {
-        let pattern = q
-            .to_lowercase()
-            .replace('!', "!!")
-            .replace('%', "!%")
-            .replace('_', "!_");
+        let pattern = escape_like(&q.to_lowercase());
         rows = rows.filter(
             Expr::col(file::Column::SearchName)
                 .like(LikeExpr::new(format!("%{pattern}%")).escape('!')),
         );
     } else if let Some(parent) = parent {
-        if file::Entity::find_by_id(parent)
+        let path = file::Entity::find_by_id(parent)
             .filter(file::Column::SourceId.eq(id))
             .filter(file::Column::Kind.eq("folder"))
-            .count(db)
+            .select_only()
+            .column(file::Column::Path)
+            .into_tuple::<String>()
+            .one(db)
             .await?
-            != 1
-        {
-            return Err(missing());
+            .ok_or_else(missing)?;
+        if category.is_some() && (grouped || mode == BrowseMode::Movie) {
+            rows = rows.filter(
+                Expr::col(file::Column::Path)
+                    .like(LikeExpr::new(format!("{}/%", escape_like(&path))).escape('!')),
+            );
+        } else {
+            rows = rows.filter(file::Column::ParentId.eq(parent));
         }
-        rows = rows.filter(file::Column::ParentId.eq(parent));
-    } else {
-        rows = rows.filter(file::Column::ParentId.is_null());
+    } else if category.is_none() {
+        if grouped && mode == BrowseMode::All {
+            rows = rows.filter(
+                file::Column::Kind
+                    .eq("video")
+                    .or(file::Column::SeriesId.is_not_null())
+                    .or(file::Column::ParentId.is_null().and(
+                        file::Column::Kind
+                            .ne("folder")
+                            .or(file::Column::LocalCategory.is_null()),
+                    )),
+            );
+        } else {
+            rows = rows.filter(file::Column::ParentId.is_null());
+        }
     }
     // Derive available decades before applying the selected decade or page offset.
     let decades = if directory_tree || mode == BrowseMode::Audio {
@@ -511,6 +540,13 @@ pub(super) async fn page(db: &impl ConnectionTrait, query: PageQuery<'_>) -> Res
         total,
         decades,
     })
+}
+
+fn escape_like(value: &str) -> String {
+    value
+        .replace('!', "!!")
+        .replace('%', "!%")
+        .replace('_', "!_")
 }
 pub(crate) async fn set_match_guarded(
     state: &crate::AppState,

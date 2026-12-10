@@ -27,7 +27,9 @@ mod cache;
 pub(super) use cache::DoubanCache;
 use cache::{CacheKey, ListKey, Poster};
 mod douban_data;
-pub(crate) use douban_data::{douban_suggestions, read_suggestions};
+pub(crate) use douban_data::{
+    douban_suggestion_subject, douban_suggestions, douban_title_search, read_suggestions,
+};
 mod fetch;
 pub(crate) use fetch::RouteFailure as DoubanFailure;
 use fetch::{FetchResult, ResolvedRoute, RouteFailure, Routes, Selection};
@@ -396,6 +398,9 @@ fn request(channel: Channel, config: &Value, resolved: (Route, Url)) -> Result<R
         && let Some(referer) = referer
     {
         request = request.header(header::REFERER, referer);
+        if referer == "https://m.douban.com/" {
+            request = request.header(header::USER_AGENT, MOBILE_DOUBAN_USER_AGENT);
+        }
         if !cookie.is_empty() {
             request = request.header(header::COOKIE, cookie);
         }
@@ -405,6 +410,8 @@ fn request(channel: Channel, config: &Value, resolved: (Route, Url)) -> Result<R
     }
     Ok(request)
 }
+const MOBILE_DOUBAN_USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
 fn douban_cookie<'a>(config: &'a Value, resolved: &(Route, Url)) -> &'a str {
     if douban_referer(resolved).is_some() {
         super::settings::string(&config["DoubanConfig"], "cookies")

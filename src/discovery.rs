@@ -8,7 +8,8 @@ mod catalogues;
 mod library;
 pub(crate) use library::DoubanCatalog;
 pub(crate) use provider_routes::{
-    DoubanFailure, Route as DataRoute, douban_suggestions, read_suggestions,
+    DoubanFailure, Route as DataRoute, douban_suggestion_subject, douban_suggestions,
+    douban_title_search, read_suggestions,
 };
 mod feeds;
 mod provider_routes;

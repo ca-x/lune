@@ -1,18 +1,8 @@
 //! The published NAS catalog. Source secrets are serialized only inside encrypted snapshots.
-use mediascrape::{FilenameParser, SimpleParser};
 use sea_orm::{
     ConnectionTrait, DatabaseTransaction, DbBackend, QuerySelect, entity::prelude::*,
     sea_query::Expr,
 };
-
-fn indexed_year(kind: &str, path: &str) -> Option<i32> {
-    let name = match kind {
-        "video" => path,
-        "folder" => path.rsplit('/').next()?,
-        _ => return None,
-    };
-    Some(i32::from(SimpleParser.parse(name)?.year?))
-}
 
 pub(crate) async fn migrate_browse_projection(tx: &DatabaseTransaction) -> Result<(), DbErr> {
     for (name, data_type) in [
@@ -51,12 +41,28 @@ pub(crate) async fn migrate_browse_projection(tx: &DatabaseTransaction) -> Resul
             .filter(item::Column::SourceId.eq(source_id))
             .all(tx)
             .await?;
-        rebuild_browse_projection(&mut rows);
-        let populated: Vec<_> = rows
+        let previous: Vec<_> = rows
             .iter()
-            .filter(|row| row.local_year.is_some() || row.local_category.is_some())
+            .map(|row| {
+                (
+                    row.local_year,
+                    row.local_category.clone(),
+                    row.series_id.clone(),
+                )
+            })
             .collect();
-        for batch in populated.chunks(128) {
+        rebuild_browse_projection(&mut rows);
+        let changed: Vec<_> = rows
+            .iter()
+            .zip(previous)
+            .filter_map(|(row, (year, category, series))| {
+                (row.local_year != year
+                    || row.local_category != category
+                    || row.series_id != series)
+                    .then_some(row)
+            })
+            .collect();
+        for batch in changed.chunks(128) {
             let Some((first, tail)) = batch.split_first() else {
                 continue;
             };
@@ -97,7 +103,7 @@ pub(crate) async fn migrate_browse_projection(tx: &DatabaseTransaction) -> Resul
 
 pub(crate) fn rebuild_browse_projection(rows: &mut [item::Model]) {
     for row in &mut *rows {
-        row.local_year = indexed_year(&row.kind, &row.path);
+        row.local_year = crate::nas::indexed_year(&row.kind, &row.path);
     }
     crate::nas::series::classify(rows);
 }

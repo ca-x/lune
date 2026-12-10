@@ -2,11 +2,11 @@
   position: absolute;
   z-index: 92;
   inset-block-start: calc(0.65rem + max(var(--cinema-safe-top, 0px), var(--lazycat-header-top, 0px)));
-  inset-inline-end: calc(0.65rem + max(var(--cinema-safe-right, 0px), var(--lazycat-header-right, 0px)));
+  inset-inline-end: var(--cinema-lock-end, calc(0.65rem + var(--lazycat-header-right, 0px)));
   display: grid;
   place-items: center;
-  inline-size: 44px;
-  block-size: 44px;
+  inline-size: var(--cinema-lock-size, 44px);
+  block-size: var(--cinema-lock-size, 44px);
   color: var(--art-font-color, white);
   background: var(--art-widget-background, rgb(16 19 23 / 94%));
   border: 1px solid rgb(255 255 255 / 28%);

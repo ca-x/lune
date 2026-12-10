@@ -41,6 +41,8 @@
   --cinema-safe-right: 0px;
   --cinema-safe-bottom: 0px;
   --cinema-safe-left: 0px;
+  --cinema-lock-size: 44px;
+  --cinema-lock-end: calc(0.65rem + max(var(--cinema-safe-right), var(--lazycat-header-right, 0px)));
   background: #080a0c;
   color: #f6f7f8;
   border-radius: 0.85rem;
@@ -389,6 +391,9 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
 .cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-heading:focus-within {
   opacity: 1;
   pointer-events: auto;
+}
+.cinema-stage:is([data-web-fullscreen], :fullscreen):has(.art-lune-screen-lock) .cinema-heading {
+  inset-inline-end: calc(var(--cinema-lock-end) + var(--cinema-lock-size) + 0.5rem);
 }
 @media (any-hover: hover) {
   .cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-heading { pointer-events: auto; }

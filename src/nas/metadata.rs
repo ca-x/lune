@@ -26,7 +26,9 @@ use std::{
 use tokio::sync::{OnceCell, Semaphore};
 
 static UPSTREAM: Semaphore = Semaphore::const_new(8);
-const MAX_SEARCHES: usize = 96;
+static NEXT_REQUEST: tokio::sync::Mutex<Option<tokio::time::Instant>> =
+    tokio::sync::Mutex::const_new(None);
+const MAX_SEARCHES: usize = 1024;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -82,59 +84,286 @@ struct Search {
     title: String,
     year: Option<String>,
     kind: &'static str,
+    #[serde(skip)]
+    season: Option<u32>,
 }
 
 fn search_name(name: &str) -> Search {
+    if let Some((title, year)) = quoted_movie_title(name) {
+        return Search {
+            title: clean_title(title),
+            year: Some(year.to_owned()),
+            kind: "movie",
+            season: None,
+        };
+    }
     let query = SimpleParser.parse(name);
+    let (mut title, mut year) = query.as_ref().map_or_else(
+        || (String::new(), None),
+        |query| {
+            (
+                clean_title(&query.title),
+                query.year.map(|year| year.to_string()),
+            )
+        },
+    );
+    if let Some((name, embedded)) = year_suffix(&title) {
+        year.get_or_insert_with(|| embedded.to_owned());
+        title = name.to_owned();
+    }
     Search {
-        title: query
+        title,
+        year,
+        kind: if query
             .as_ref()
-            .map_or_else(String::new, |query| query.title.chars().take(120).collect()),
-        year: query
-            .as_ref()
-            .and_then(|query| query.year)
-            .map(|year| year.to_string()),
-        kind: if query.is_some_and(|query| query.kind != MediaKind::Movie) {
+            .is_some_and(|query| query.kind != MediaKind::Movie)
+        {
             "tv"
         } else {
             "movie"
         },
+        season: query.and_then(|query| query.season),
     }
 }
 
+fn year_suffix(title: &str) -> Option<(&str, &str)> {
+    static YEAR: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^(\p{Han}{2,})((?:19|20)\d{2})$").expect("joined release year pattern")
+    });
+    let captures = YEAR.captures(title)?;
+    Some((captures.get(1)?.as_str(), captures.get(2)?.as_str()))
+}
+
+fn quoted_movie_title(path: &str) -> Option<(&str, &str)> {
+    static TITLES: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^\[((?:18|19|20)\d{2})(?:\]|\[)[\[［]([^\]］\[]+)[\]］]")
+            .expect("year and title tags")
+    });
+    let tags = TITLES.captures(path.rsplit('/').next()?)?;
+    Some((tags.get(2)?.as_str().trim(), tags.get(1)?.as_str()))
+}
+
+pub(super) fn clean_title(title: &str) -> String {
+    static RELEASE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?:[\s._-]+(?:未删减|无删减|加长版|完整版|国粤|国英|中英|国语|粤语|双语|双字|中字|无水印)|(?:未删减版?|无删减版?)$|[0-9]+[-~至][0-9]+季全.*$)")
+            .expect("release suffix pattern")
+    });
+    let title = RELEASE
+        .find(title)
+        .map_or(title, |suffix| &title[..suffix.start()]);
+    title.trim().chars().take(120).collect()
+}
+
 fn search_item(item: &index::Item) -> Search {
-    let name = if item.kind == "video" {
-        &item.path
+    let mut search = if item.kind == "video" {
+        search_path(&item.path, item.series_id.is_some())
     } else {
-        &item.name
+        search_name(&item.name)
     };
-    search_name(name)
+    if item.series_id.is_some() {
+        search.kind = "tv";
+    }
+    search
+}
+
+pub(crate) fn indexed_year(kind: &str, path: &str) -> Option<i32> {
+    let search = match kind {
+        "video" => search_path(path, false),
+        "folder" => search_name(path.rsplit('/').next()?),
+        _ => return None,
+    };
+    search.year?.parse().ok()
+}
+
+fn search_path(path: &str, series: bool) -> Search {
+    let mut search = search_name(path);
+    if let Some((ancestors, _)) = path.rsplit_once('/') {
+        let mut folders = ancestors.rsplit('/');
+        if series
+            && let Some(season) = folders
+                .clone()
+                .next()
+                .and_then(super::series::season_folder)
+        {
+            folders.next();
+            if let Some(show) = folders
+                .next()
+                .map(search_name)
+                .filter(|show| !show.title.is_empty())
+            {
+                search.title = show.title;
+                search.year = show.year.or(search.year);
+                search.season = Some(season);
+                return search;
+            }
+        }
+        for name in folders {
+            if generic_component(name) {
+                continue;
+            }
+            let folder = search_name(name);
+            if folder.title.is_empty() || generic_component(&folder.title) {
+                continue;
+            }
+            if search.title.is_empty() || generic_component(&search.title) {
+                search.title = folder.title;
+                search.year = folder.year.or(search.year);
+            } else if let Some(local_title) = bilingual_local_title(&folder, &search) {
+                search.title = local_title.to_owned();
+                search.year = search.year.or(folder.year);
+            }
+            break;
+        }
+    }
+    search
+}
+
+fn bilingual_local_title<'a>(folder: &'a Search, file: &Search) -> Option<&'a str> {
+    let split = folder.title.find(|c: char| c.is_ascii_alphabetic())?;
+    let (local, original) = folder.title.split_at(split);
+    let local = local.trim_end_matches([' ', '.', '-', '_']);
+    (local
+        .chars()
+        .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+        && (file.year.is_none() || folder.year.is_none() || file.year == folder.year)
+        && normalize(&file.title) == normalize(original))
+    .then_some(local)
+}
+
+fn normalize(title: &str) -> String {
+    title
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn generic_component(name: &str) -> bool {
+    static GENERIC: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+        r"(?i)^(?:movies?|films?|videos?|feature|main|full|stream|bdmv|video_ts|extras?|影片|电影|正片|视频|合集|原盘|花絮|(?:cd|dis[ck]|part|title|片段|光盘)[\s._-]*\d+|(?:\d{3,4}p|4k|uhd|remux|bluray|web-dl)(?:$|[\s._-].*)|\d{1,3}|0\d{4})$"
+    ).expect("static generic media path pattern")
+    });
+    GENERIC.is_match(name.trim())
 }
 
 pub(super) fn display_title(item: &index::Item) -> Option<String> {
     if item.kind != "video" {
         return None;
     }
-    let query = SimpleParser.parse(&item.path)?;
-    if query.title.is_empty() {
+    let search = search_item(item);
+    if search.title.is_empty() {
         return None;
     }
-    match (query.season, query.episode) {
-        (Some(season), Some(episode)) => {
-            Some(format!("{} · S{season:02}E{episode:02}", query.title))
-        }
-        _ => Some(query.title),
+    if let Some(query) = SimpleParser.parse(&item.path)
+        && let (Some(season), Some(episode)) = (query.season, query.episode)
+    {
+        return Some(format!("{} · S{season:02}E{episode:02}", search.title));
     }
+    Some(search.title)
 }
 
 fn suggestions(raw: &Value) -> Result<Vec<Candidate>, Error> {
-    mediascrape::providers::douban::suggestions(raw)
+    let cards;
+    let mobile = raw
+        .get("subjects")
+        .map_or(&raw["items"], |section| &section["items"]);
+    let rows = if let Some(items) = mobile.as_array().filter(|items| items.len() <= 32) {
+        cards = Value::Array(items.iter().filter_map(|item| {
+            let kind = item["target_type"].as_str()?;
+            if item["layout"] != "subject" || !matches!(kind, "movie" | "tv") {
+                return None;
+            }
+            let target = &item["target"];
+            Some(json!({"id":target["id"],"title":target["title"],"type":kind,
+                "year":target["year"],"sub_title":target["original_title"],"img":target["cover_url"]}))
+        }).collect());
+        &cards
+    } else {
+        raw
+    };
+    mediascrape::providers::douban::suggestions(rows)
         .map_err(|_| Error::upstream("Invalid Douban suggestions"))
 }
 
 fn exact<'a>(search: &Search, hits: &'a [Candidate]) -> Option<&'a str> {
-    let kind = (search.kind == "tv").then_some("tv");
-    exact_candidate(&search.title, search.year.as_deref(), kind, hits).map(|hit| hit.id.as_str())
+    let kind = Some(search.kind);
+    let find = |title| exact_candidate(title, search.year.as_deref(), kind, hits);
+    let season = search.season.filter(|_| search.kind == "tv");
+    let arabic;
+    let chinese;
+    let season_match = if let Some(season) = season {
+        arabic = format!("{} 第{season}季", search.title);
+        chinese = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"]
+            .get(season.wrapping_sub(1) as usize)
+            .map(|number| format!("{} 第{number}季", search.title));
+        match (find(&arabic), chinese.as_deref().and_then(find)) {
+            (Some(a), Some(b)) if a.id != b.id => return None,
+            (a, b) => a.or(b),
+        }
+    } else {
+        None
+    };
+    if let Some(hit) = season_match.or_else(|| {
+        matches!(season, None | Some(1))
+            .then(|| find(&search.title))
+            .flatten()
+    }) {
+        return Some(hit.id.as_str());
+    }
+    if season.is_some() {
+        return None;
+    }
+    let [Some(title), Some(without_number)] = numbered_title_variants(&search.title) else {
+        return None;
+    };
+    match (find(&title), find(&without_number)) {
+        (Some(a), Some(b)) if a.id != b.id => None,
+        (a, b) => a.or(b).map(|hit| hit.id.as_str()),
+    }
+}
+
+fn numbered_title_variants(title: &str) -> [Option<String>; 2] {
+    static NUMBERED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^(\p{Han}{2,})([0-9]{1,2})之(\p{Han}{3,})$")
+            .expect("numbered title pattern")
+    });
+    let Some(captures) = NUMBERED.captures(title) else {
+        return [None, None];
+    };
+    [
+        Some(format!("{}{} {}", &captures[1], &captures[2], &captures[3])),
+        Some(format!("{}之{}", &captures[1], &captures[3])),
+    ]
+}
+
+fn subject_aliases(raw: &Value, candidate: &Candidate) -> Result<Vec<Candidate>, Error> {
+    if raw["id"].as_str() != Some(candidate.id.as_str())
+        && raw["id"]
+            .as_u64()
+            .is_none_or(|id| id.to_string() != candidate.id)
+    {
+        return Err(Error::upstream("Invalid Douban subject ID"));
+    }
+    let aliases = raw["aka"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let mut hits = Vec::new();
+    for alias in raw["original_title"]
+        .as_str()
+        .into_iter()
+        .chain(aliases)
+        .take(25)
+    {
+        if !alias.is_empty() {
+            let mut hit = candidate.clone();
+            hit.alias = alias.chars().take(160).collect();
+            hits.push(hit);
+        }
+    }
+    Ok(hits)
 }
 
 // Resolve permissions and the actual destination before every cache read. Neither cache keys nor upstream headers are logged.
@@ -147,12 +376,24 @@ struct SearchResult {
     value: Result<Vec<Candidate>, DoubanFailure>,
 }
 static SEARCHES: LazyLock<Mutex<HashMap<[u8; 32], Entry>>> = LazyLock::new(Mutex::default);
+static LAST_GOOD: LazyLock<moka::future::Cache<[u8; 32], Arc<Vec<Candidate>>>> =
+    LazyLock::new(|| {
+        moka::future::Cache::builder()
+            .max_capacity(512)
+            .time_to_live(Duration::from_secs(24 * 3600))
+            .build()
+    });
 fn slot(key: [u8; 32]) -> Result<Arc<OnceCell<SearchResult>>, Error> {
     let mut m = SEARCHES.lock().map_err(Error::internal)?;
     m.retain(|_, e| {
         Arc::strong_count(&e.hits) > 1
             || e.hits.get().is_some_and(|r| {
-                r.finished.elapsed() < Duration::from_secs(if r.value.is_ok() { 120 } else { 5 })
+                r.finished.elapsed()
+                    < Duration::from_secs(match &r.value {
+                        Ok(hits) if !hits.is_empty() => 6 * 3600,
+                        Ok(_) => 5 * 60,
+                        Err(_) => 10,
+                    })
             })
     });
     if let Some(e) = m.get(&key) {
@@ -204,22 +445,58 @@ async fn cached(
     user: &str,
     route: DataRoute,
     request: reqwest::Request,
+    subject: Option<&Candidate>,
 ) -> Result<Vec<Candidate>, DoubanFailure> {
     let key = lookup_key(user, route, &request);
     let cell = slot(key)?;
-    cell.get_or_init(|| async {
-        let _permit = UPSTREAM.acquire().await;
-        let value = discovery::read_suggestions(route, request)
-            .await
-            .and_then(|raw| suggestions(&raw).map_err(DoubanFailure::unavailable));
-        SearchResult {
-            finished: Instant::now(),
-            value,
+    let result = cell
+        .get_or_init(|| async {
+            let _permit = UPSTREAM.acquire().await;
+            {
+                let mut next = NEXT_REQUEST.lock().await;
+                if let Some(ready) = *next {
+                    tokio::time::sleep_until(ready).await;
+                }
+                *next = Some(tokio::time::Instant::now() + Duration::from_millis(450));
+            }
+            let value = discovery::read_suggestions(route, request)
+                .await
+                .and_then(|raw| {
+                    match subject {
+                        Some(candidate) => subject_aliases(&raw, candidate),
+                        None => suggestions(&raw),
+                    }
+                    .map_err(DoubanFailure::unavailable)
+                });
+            if let Ok(hits) = &value {
+                if hits.is_empty() {
+                    LAST_GOOD.invalidate(&key).await;
+                } else {
+                    LAST_GOOD.insert(key, Arc::new(hits.clone())).await;
+                }
+            }
+            SearchResult {
+                finished: Instant::now(),
+                value,
+            }
+        })
+        .await;
+    if result.value.as_ref().is_err_and(transient)
+        && let Some(previous) = LAST_GOOD.get(&key).await
+    {
+        return Ok(previous.as_ref().clone());
+    }
+    result.value.clone()
+}
+
+fn transient(error: &DoubanFailure) -> bool {
+    match error {
+        DoubanFailure::Unavailable(_) => true,
+        DoubanFailure::UpstreamStatus { status, .. } => {
+            *status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
         }
-    })
-    .await
-    .value
-    .clone()
+        DoubanFailure::Local(_) => false,
+    }
 }
 async fn lookup(
     State(s): State<AppState>,
@@ -242,31 +519,100 @@ async fn lookup(
         }
     } else if should_search || q.route.is_some_and(|r| r != DataRoute::Site) {
         let routes =
-            discovery::douban_suggestions(&s, &u.username, &cfg, q.route, &search.title).await?;
+            discovery::douban_suggestions(&s, &u.username, &cfg, q.route, &search.title, false)
+                .await?;
         if should_search {
             let result = routes
-                .load(&cfg, |route, request| cached(&u.username, route, request))
+                .load(&cfg, |route, request| {
+                    cached(&u.username, route, request, None)
+                })
                 .await;
+            let fallback = if result
+                .as_ref()
+                .is_ok_and(|hits| exact(&search, hits).is_some())
+            {
+                None
+            } else {
+                Some(
+                    discovery::douban_suggestions(
+                        &s,
+                        &u.username,
+                        &cfg,
+                        q.route,
+                        &search.title,
+                        true,
+                    )
+                    .await?,
+                )
+            };
+            let more = match &fallback {
+                Some(fallback) => Some(
+                    fallback
+                        .load(&cfg, |route, request| {
+                            cached(&u.username, route, request, None)
+                        })
+                        .await,
+                ),
+                None => None,
+            };
+            hits = match more {
+                Some(Ok(more)) => {
+                    let mut hits = result.unwrap_or_default();
+                    for candidate in more {
+                        if !hits.iter().any(|hit| hit.id == candidate.id) {
+                            hits.push(candidate);
+                        }
+                    }
+                    hits
+                }
+                Some(Err(error)) if result.as_ref().is_ok_and(Vec::is_empty) => return Err(error),
+                _ => result?,
+            };
+            if exact(&search, &hits).is_none() {
+                verify_subject_aliases(&s, &u.username, &cfg, q.route, &search, &mut hits).await?;
+            }
             let live = crate::account::session_user(&s, &crate::account::session_digest(&headers)?)
                 .await?;
             if live.username != u.username {
                 return Err(Error::unauthorized());
             }
             let (current, config) = authorized_item(&s, &live, &id, &q, false).await?;
-            let current_routes =
-                discovery::douban_suggestions(&s, &live.username, &config, q.route, &search.title)
-                    .await?;
+            let current_routes = discovery::douban_suggestions(
+                &s,
+                &live.username,
+                &config,
+                q.route,
+                &search.title,
+                false,
+            )
+            .await?;
+            let fallback_changed = if let Some(fallback) = &fallback {
+                discovery::douban_suggestions(
+                    &s,
+                    &live.username,
+                    &config,
+                    q.route,
+                    &search.title,
+                    true,
+                )
+                .await?
+                    != *fallback
+            } else {
+                false
+            };
             if current.name != item.name
+                || current.path != item.path
+                || current.series_id != item.series_id
                 || current.douban_id != item.douban_id
                 || current.match_overridden != item.match_overridden
                 || current_routes != routes
+                || fallback_changed
             {
                 return Err(Error(
                     StatusCode::CONFLICT,
                     "Metadata lookup changed".into(),
                 ));
             }
-            hits = result?;
         }
     }
     Ok(Json(match_result(
@@ -275,6 +621,39 @@ async fn lookup(
         &hits,
         personal && should_search,
     )))
+}
+
+async fn verify_subject_aliases(
+    state: &AppState,
+    username: &str,
+    config: &Value,
+    route: Option<DataRoute>,
+    search: &Search,
+    hits: &mut [Candidate],
+) -> Result<(), Error> {
+    let eligible = hits.iter_mut().filter(|hit| {
+        hit.kind == search.kind && search.year.as_deref().is_none_or(|year| year == hit.year)
+    });
+    let requests = eligible.take(3).map(|hit| async move {
+        let routes = discovery::douban_suggestion_subject(
+            state, username, config, route, &hit.kind, &hit.id,
+        )
+        .await?;
+        if let Ok(aliases) = routes
+            .load(config, |route, request| {
+                cached(username, route, request, Some(hit))
+            })
+            .await
+            && let Some(alias) = aliases
+                .into_iter()
+                .find(|alias| exact(search, std::slice::from_ref(alias)).is_some())
+        {
+            hit.alias = alias.alias;
+        }
+        Ok::<(), Error>(())
+    });
+    futures_util::future::try_join_all(requests).await?;
+    Ok(())
 }
 
 // A custom proxy's address stays in the browser. Only its bounded suggestion rows
@@ -312,7 +691,9 @@ fn match_result(
         }
     });
     let browser_target = browser_search.then(|| suggestion_url(&search.title).to_string());
-    json!({"search":search,"boundId":item.douban_id,"matchId":matched,"suppressed":suppressed,"browserSearch":browser_search,"browserTarget":browser_target,"candidates":hits})
+    let browser_fallback =
+        browser_search.then(|| discovery::douban_title_search(&search.title).to_string());
+    json!({"search":search,"boundId":item.douban_id,"matchId":matched,"suppressed":suppressed,"browserSearch":browser_search,"browserTarget":browser_target,"browserFallback":browser_fallback,"candidates":hits})
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -378,6 +759,7 @@ mod tests {
             is_dir: false,
             parent_id: None,
             size: 10,
+            modified: String::new(),
             local_year: None,
             series_id: None,
             douban_id: None,
@@ -387,7 +769,7 @@ mod tests {
         assert_eq!((search.title.as_str(), search.kind), ("黑暗荣耀", "tv"));
         let hits = suggestions(&json!([
             {"id":"17", "type":"movie", "title":"黑暗荣耀"},
-            {"id":"19", "type":"tv", "title":"黑暗荣耀"}
+            {"id":"19", "type":"tv", "title":"黑暗荣耀 第二季"}
         ]))
         .unwrap();
         assert_eq!(exact(&search, &hits), Some("19"));

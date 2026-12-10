@@ -214,6 +214,38 @@ impl Opened {
             .await
             .map_err(|_| io::Error::other("SMB read interrupted"))
     }
+
+    pub(super) fn read_range(
+        self: Arc<Self>,
+        start: u64,
+        len: u64,
+        prefetch: usize,
+    ) -> impl futures_util::Stream<Item = io::Result<axum::body::Bytes>> {
+        const CHUNK: usize = 64 * 1024;
+        futures_util::stream::iter((0..len).step_by(CHUNK))
+            .map(move |offset| {
+                let file = self.clone();
+                async move {
+                    let mut bytes = vec![0; (len - offset).min(CHUNK as u64) as usize];
+                    deadline(IO_WAIT, async {
+                        let mut written = 0;
+                        while written < bytes.len() {
+                            let count = file
+                                .read_at(&mut bytes[written..], start + offset + written as u64)
+                                .await?;
+                            if count == 0 {
+                                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                            }
+                            written += count;
+                        }
+                        Ok(axum::body::Bytes::from(bytes))
+                    })
+                    .await
+                    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+                }
+            })
+            .buffered(prefetch)
+    }
 }
 pub(super) async fn file(src: &Source, path: &str) -> Result<(Opened, u64)> {
     deadline(IO_WAIT, async {

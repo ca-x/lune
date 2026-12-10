@@ -10,8 +10,13 @@ use axum::{
     routing::get,
 };
 use futures_util::StreamExt;
+use moka::future::Cache;
 use serde::{Deserialize, Serialize};
-use std::{process::Stdio, time::Duration};
+use std::{
+    process::Stdio,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use tokio::{
     io::AsyncReadExt, net::TcpListener, process::Command, sync::Semaphore, task::JoinHandle,
 };
@@ -21,6 +26,13 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(18);
 const PROBE_BYTES: u64 = 256 * 1024;
 static PROBES: Semaphore = Semaphore::const_new(4);
 static STREAMS: Semaphore = Semaphore::const_new(8);
+type Version = (String, i64, String);
+static TRACKS: LazyLock<Cache<Version, Arc<Vec<Track>>>> = LazyLock::new(|| {
+    Cache::builder()
+        .max_capacity(4096)
+        .time_to_live(Duration::from_secs(6 * 3600))
+        .build()
+});
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -115,13 +127,18 @@ fn command_error(error: std::io::Error) -> Error {
     }
 }
 
-async fn video(s: &AppState, u: &User, source: &str, id: &str) -> Result<(index::Source, String)> {
+async fn video(
+    s: &AppState,
+    u: &User,
+    source: &str,
+    id: &str,
+) -> Result<(index::Source, index::Item)> {
     access(s, u, false).await?;
     let (source, item) = index::media(&s.db, source, id).await?;
     if item.kind != "video" {
         return Err(Error::bad("Audio selection requires a video"));
     }
-    Ok((source, item.path))
+    Ok((source, item))
 }
 
 #[derive(Deserialize)]
@@ -129,7 +146,7 @@ struct Probe {
     #[serde(default)]
     streams: Vec<Track>,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all(serialize = "camelCase"))]
 struct Track {
     index: u16,
@@ -137,14 +154,14 @@ struct Track {
     tags: Option<Tags>,
     disposition: Option<Disposition>,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Tags {
     #[serde(alias = "LANGUAGE")]
     language: Option<String>,
     #[serde(alias = "TITLE")]
     title: Option<String>,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Disposition {
     default: u8,
 }
@@ -155,11 +172,33 @@ async fn tracks(
     Path(id): Path<String>,
     Query(query): Query<BrowseMedia>,
 ) -> Result<impl IntoResponse> {
-    let (source, path) = video(&s, &u, &query.source, &id).await?;
-    let _permit = PROBES.try_acquire().map_err(|_| busy())?;
-    let probe = tokio::time::timeout(PROBE_TIMEOUT, async {
-        let input = Input::open(source, path).await?;
-        probe(&input).await
+    let (source, item) = video(&s, &u, &query.source, &id).await?;
+    let header_tracks = item.path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["mkv", "webm", "mp4", "m4v", "mov"]
+            .iter()
+            .any(|kind| ext.eq_ignore_ascii_case(kind))
+    });
+    let read = async {
+        let _permit = PROBES.acquire().await.map_err(|_| busy())?;
+        let input = Input::open(source, item.path).await?;
+        if header_tracks
+            && let Ok(result) = probe(&input, true).await
+            && !result.streams.is_empty()
+        {
+            return Ok(Arc::new(result.streams));
+        }
+        Ok(Arc::new(probe(&input, false).await?.streams))
+    };
+    // Unversioned listings still work but cannot reliably invalidate a cached probe.
+    let tracks = tokio::time::timeout(PROBE_TIMEOUT, async {
+        if item.modified.is_empty() || item.size < 0 {
+            read.await
+        } else {
+            TRACKS
+                .try_get_with((id, item.size, item.modified), read)
+                .await
+                .map_err(|error: Arc<Error>| Error(error.0, error.1.clone()))
+        }
     })
     .await
     .map_err(|_| {
@@ -170,13 +209,16 @@ async fn tracks(
     })??;
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
-        Json(probe.streams),
+        Json(tracks.as_ref().clone()),
     ))
 }
 
-async fn probe(input: &Input) -> Result<Probe> {
-    let mut child = input
-        .command("ffprobe")
+async fn probe(input: &Input, header_only: bool) -> Result<Probe> {
+    let mut command = input.command("ffprobe");
+    if header_only {
+        command.arg("-nofind_stream_info");
+    }
+    let mut child = command
         .args([
             "-select_streams",
             "a",
@@ -220,7 +262,7 @@ async fn audio(
     Path(id): Path<String>,
     Query(query): Query<Selection>,
 ) -> Result<Response> {
-    let (source, path) = video(&s, &u, &query.source, &id).await?;
+    let (source, item) = video(&s, &u, &query.source, &id).await?;
     if !(0.0..=7.0 * 86400.0).contains(&query.start) || query.track > 1024 {
         return Err(Error::bad("Invalid NAS audio selection"));
     }
@@ -232,7 +274,7 @@ async fn audio(
             "NAS audio stream timed out".into(),
         )
     };
-    let input = tokio::time::timeout_at(deadline, Input::open(source, path))
+    let input = tokio::time::timeout_at(deadline, Input::open(source, item.path))
         .await
         .map_err(|_| timed_out())??;
     let start = format!("{:.3}", query.start);

@@ -26,6 +26,7 @@ type Lookup = {
   suppressed: boolean;
   browserSearch: boolean;
   browserTarget: string | null;
+  browserFallback: string | null;
   candidates: Candidate[];
 };
 const validId = /^[1-9]\d{0,15}$/;
@@ -38,8 +39,28 @@ async function personalSuggestions(
   signal: AbortSignal,
 ) {
   if (!result.browserTarget || !choice.address) return result;
+  let primary: Lookup;
+  try {
+    primary = await readPersonalSuggestions(choice.address, result.browserTarget, matchPath, signal);
+  } catch (error) {
+    if (signal.aborted || !result.browserFallback) throw error;
+    return readPersonalSuggestions(choice.address, result.browserFallback, matchPath, signal);
+  }
+  if (primary.matchId || !result.browserFallback) return primary;
+  try {
+    const secondary = await readPersonalSuggestions(choice.address, result.browserFallback, matchPath, signal);
+    const candidates = new Map(primary.candidates.map((candidate) => [candidate.id, candidate]));
+    for (const candidate of secondary.candidates) candidates.set(candidate.id, candidate);
+    return { ...secondary, candidates: [...candidates.values()] };
+  } catch (error) {
+    if (signal.aborted || primary.candidates.length === 0) throw error;
+    return primary;
+  }
+}
+
+async function readPersonalSuggestions(address: string, target: string, matchPath: string, signal: AbortSignal) {
   const response = await anonymousFetch(
-    choice.address + encodeURIComponent(result.browserTarget),
+    address + encodeURIComponent(target),
     signal,
   );
   const reader = response.body?.getReader();

@@ -145,7 +145,7 @@ function Watch({ playback, owner, changed }: { playback: Playback; owner: boolea
       } overlay={advance && <NextEpisodePrompt key={item.id} video={video} next={episodes[index + 1].number}
         play={() => selectEpisode(index + 2)} stay={() => setStay(true)} />}>
         <NasMedia key={item.id} item={item} title={[title, label].filter(Boolean).join(" · ")}
-          poster={detail.data?.image || hit?.image} autoplay={autoplay === item.id} speed={speed} onElement={setVideo}
+          poster={item.poster || detail.data?.image || hit?.image} autoplay={autoplay === item.id} speed={speed} onElement={setVideo}
           changeSpeed={(value) => { storeValue("lune.speed", String(value)); setSpeed(value); }}
           adjacent={episodes.length > 1 ? Object.assign((delta: number) => selectEpisode(index + 1 + delta), {
             available: { previous: index > 0, next: hasNext },

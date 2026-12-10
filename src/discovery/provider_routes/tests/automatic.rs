@@ -858,6 +858,7 @@ async fn nas_candidates_share_auto_routes_but_keep_each_route_cache_separate() {
             .any(|(_, headers)| headers.contains_key(header::COOKIE))
     );
 
+    fixture.script([StatusCode::BAD_GATEWAY.into_response()]);
     assert_eq!(
         fixture
             .get(&format!("{NAS}&route=cmliussss-cdn-tencent"), None)
@@ -865,6 +866,9 @@ async fn nas_candidates_share_auto_routes_but_keep_each_route_cache_separate() {
             .status(),
         StatusCode::BAD_GATEWAY
     );
+    let seen = fixture.observed();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].0.path().ends_with("/rexxar/api/v2/search"));
     assert_eq!(
         json_response(fixture.get(&auto, None).await).await["matchId"],
         "17"
@@ -874,13 +878,18 @@ async fn nas_candidates_share_auto_routes_but_keep_each_route_cache_separate() {
         "the per-route candidate cache was missed"
     );
 
-    fixture.script([Json(json!([])).into_response()]);
+    fixture.script([
+        Json(json!([])).into_response(),
+        Json(json!({"subjects":{"items":[]}})).into_response(),
+    ]);
     let site = fixture.get(NAS, None).await;
     assert_eq!(site.status(), StatusCode::OK);
     assert_eq!(json_response(site).await["candidates"], json!([]));
     let seen = fixture.observed();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(host(&seen[0].0), "site");
+    assert_eq!(
+        seen.iter().map(|(uri, _)| host(uri)).collect::<Vec<_>>(),
+        ["site", "site"]
+    );
     fixture.set_plugin("nas-library", false).await;
     assert_eq!(
         fixture.get(&auto, None).await.status(),

@@ -86,15 +86,22 @@ export function useNasAudio(item: Item, video: HTMLVideoElement | null): PlayerA
     let play: Promise<void> | undefined;
     let align = true;
     let started = false;
+    let resumeAfterBuffer = false;
     let startupTimer: number | undefined;
     const clearStartupTimer = () => {
       window.clearTimeout(startupTimer);
       startupTimer = undefined;
     };
     const restore = () => { gain.gain.value = 1; };
+    const resumeVideo = () => {
+      if (!resumeAfterBuffer) return;
+      resumeAfterBuffer = false;
+      void video.play().catch(() => {});
+    };
     const failure = () => {
       if (!active) return;
       restore();
+      resumeVideo();
       setTrack(undefined);
       setLoading(false);
       setFailed(true);
@@ -105,7 +112,12 @@ export function useNasAudio(item: Item, video: HTMLVideoElement | null): PlayerA
       ready = started = false;
       align = open = true;
       lastRestart = performance.now();
+      // Keep the seek position fixed while a new SMB/FFmpeg stream buffers.
+      // A progressive response may build its audio buffer slower than the video clock.
+      resumeAfterBuffer ||= !video.paused;
+      if (resumeAfterBuffer) video.pause();
       setLoading(true);
+      startupTimer = window.setTimeout(failure, AUDIO_START_LIMIT_MS);
       audio.src = query(`${base}/audio`, { source: item.sourceId, track, start: start.toFixed(3) });
       audio.load();
     };
@@ -114,6 +126,7 @@ export function useNasAudio(item: Item, video: HTMLVideoElement | null): PlayerA
       audio.muted = video.muted;
     };
     const sync = () => {
+      if (resumeAfterBuffer) return;
       if (video.paused || video.seeking || stalled || video.ended) {
         audio.pause();
         if (video.paused || video.seeking || video.ended) {
@@ -122,7 +135,10 @@ export function useNasAudio(item: Item, video: HTMLVideoElement | null): PlayerA
         }
         return;
       }
-      if (!open) load();
+      if (!open) {
+        load();
+        return;
+      }
       if (!started && startupTimer === undefined) {
         setLoading(true);
         startupTimer = window.setTimeout(failure, AUDIO_START_LIMIT_MS);
@@ -143,7 +159,6 @@ export function useNasAudio(item: Item, video: HTMLVideoElement | null): PlayerA
         if (!started) return;
         if (performance.now() - lastRestart > 5000) {
           load();
-          startupTimer = window.setTimeout(failure, AUDIO_START_LIMIT_MS);
           return;
         }
       }
@@ -155,7 +170,7 @@ export function useNasAudio(item: Item, video: HTMLVideoElement | null): PlayerA
         }).finally(() => { play = undefined; });
       }
     };
-    const available = () => { ready = true; sync(); };
+    const available = () => { ready = true; resumeVideo(); sync(); };
     const playing = () => { stalled = false; sync(); };
     const wait = () => { stalled = true; audio.pause(); };
     const seeked = () => {
@@ -164,7 +179,8 @@ export function useNasAudio(item: Item, video: HTMLVideoElement | null): PlayerA
       clearStartupTimer();
       setLoading(false);
       stalled = video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
-      sync();
+      if (resumeAfterBuffer) load();
+      else sync();
     };
     const audioPlaying = () => {
       started = true;
@@ -192,6 +208,7 @@ export function useNasAudio(item: Item, video: HTMLVideoElement | null): PlayerA
       audio.pause();
       audio.removeAttribute("src");
       audio.load();
+      if (video.isConnected) resumeVideo();
     };
   }, [video, track, nativeSelection, base, item.sourceId]);
 

@@ -629,10 +629,10 @@ pub(crate) fn unsatisfiable(size: Option<u64>) -> Result<Response> {
 }
 enum OpenFile {
     Mount(tokio::fs::File),
-    Smb(Arc<smb::Opened>),
+    Smb(Arc<smb::Opened>, usize),
 }
 async fn seekable_media(
-    mut file: OpenFile,
+    file: OpenFile,
     size: u64,
     method: Method,
     headers: &HeaderMap,
@@ -665,9 +665,15 @@ async fn seekable_media(
     if method == Method::HEAD || len == 0 {
         return builder.body(Body::empty()).map_err(Error::internal);
     }
-    if start > 0
-        && let OpenFile::Mount(file) = &mut file
-    {
+    let mut file = match file {
+        OpenFile::Smb(file, prefetch) => {
+            return builder
+                .body(Body::from_stream(file.read_range(start, len, prefetch)))
+                .map_err(Error::internal);
+        }
+        OpenFile::Mount(file) => file,
+    };
+    if start > 0 {
         tokio::time::timeout(IO_WAIT, file.seek(io::SeekFrom::Start(start)))
             .await
             .map_err(|_| timeout())?
@@ -677,13 +683,7 @@ async fn seekable_media(
         let mut remaining = len;
         while remaining > 0 {
             let mut buffer = vec![0; remaining.min(64 * 1024) as usize];
-            let read = async {
-                match &mut file {
-                    OpenFile::Mount(f) => f.read(&mut buffer).await,
-                    OpenFile::Smb(f) => f.read_at(&mut buffer, start + (len - remaining)).await,
-                }
-            };
-            let count = tokio::time::timeout(IO_WAIT, read).await
+            let count = tokio::time::timeout(IO_WAIT, file.read(&mut buffer)).await
                 .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
             if count == 0 { Err(io::Error::from(io::ErrorKind::UnexpectedEof))?; }
             remaining -= count as u64;
@@ -852,16 +852,52 @@ pub(super) async fn stream(
     headers: &HeaderMap,
 ) -> Result<Response> {
     let mime = validate_media(src, path)?;
+    stream_validated(src, path, method, headers, &mime).await
+}
+
+pub(super) async fn read_poster(src: &Source, path: &str, limit: usize) -> Result<Bytes> {
+    validate(src)?;
+    if !relative(path) {
+        return Err(missing());
+    }
+    let response =
+        stream_validated(src, path, Method::GET, &HeaderMap::new(), "image/jpeg").await?;
+    if response.status() != StatusCode::OK {
+        return Err(upstream());
+    }
+    let image = axum::body::to_bytes(response.into_body(), limit)
+        .await
+        .map_err(|_| upstream())?;
+    if !image.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Err(upstream());
+    }
+    Ok(image)
+}
+
+async fn stream_validated(
+    src: &Source,
+    path: &str,
+    method: Method,
+    headers: &HeaderMap,
+    mime: &str,
+) -> Result<Response> {
     match src.kind.as_str() {
         "smb" => {
             let (file, size) = smb::file(src, path).await?;
-            seekable_media(OpenFile::Smb(Arc::new(file)), size, method, headers, &mime).await
+            seekable_media(
+                OpenFile::Smb(Arc::new(file), 1),
+                size,
+                method,
+                headers,
+                mime,
+            )
+            .await
         }
         "mount" => {
             let (file, size) = mount::file(src, path).await?;
-            seekable_media(OpenFile::Mount(file), size, method, headers, &mime).await
+            seekable_media(OpenFile::Mount(file), size, method, headers, mime).await
         }
-        _ => dav_media(src, path, method, headers, &mime).await,
+        _ => dav_media(src, path, method, headers, mime).await,
     }
 }
 
@@ -894,7 +930,8 @@ impl TranscodeInput {
     pub(super) async fn stream(&self, method: Method, headers: &HeaderMap) -> Result<Response> {
         if let Some((file, size)) = &self.smb_file {
             seekable_media(
-                OpenFile::Smb(file.clone()),
+                // Keep several small, ordered reads in flight while FFmpeg reads container headers.
+                OpenFile::Smb(file.clone(), 4),
                 *size,
                 method,
                 headers,

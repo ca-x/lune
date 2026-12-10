@@ -5,6 +5,7 @@ use mediascrape::{FilenameParser, MediaKind, SimpleParser};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,14 +59,41 @@ fn positive_number(stem: &str) -> Option<u32> {
         .filter(|number| (1..1900).contains(number))
 }
 
-fn season_folder(name: &str) -> Option<u32> {
+pub(super) fn season_folder(name: &str) -> Option<u32> {
     let name = name.trim().to_ascii_lowercase();
-    let suffix = name
-        .strip_prefix("season")
-        .or_else(|| name.strip_prefix('s'))
-        .or_else(|| name.strip_prefix('第')?.strip_suffix('季'))?;
-    let suffix = suffix.trim();
-    (suffix.len() <= 2).then(|| suffix.parse().ok()).flatten()
+    static SEASON: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|[._ -])(?:season[._ -]*|s)([0-9]{1,2})$|^第([0-9]{1,2})季$")
+            .expect("season folder pattern")
+    });
+    if let Some(parts) = SEASON.captures(&name) {
+        return parts.get(1).or(parts.get(2))?.as_str().parse().ok();
+    }
+    let (first, last) = name.strip_suffix('集')?.split_once('-')?;
+    (positive_number(first)? <= positive_number(last)?).then_some(1)
+}
+
+fn tagged_episode(stem: &str) -> Option<u32> {
+    static EPISODE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^(?:\[[^\]]+\])+\s*([0-9]{1,3})(?:\s|$)")
+            .expect("tagged episode pattern")
+    });
+    positive_number(EPISODE.captures(stem)?.get(1)?.as_str())
+}
+
+fn numbered_release(stem: &str) -> Option<u32> {
+    static PREFIX: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^([0-9]{1,3})[._ -]+(?:[0-9]{3,4}p|4k|web[._-]?(?:dl|rip)|blu[._-]?ray)(?:$|[._ -])")
+            .expect("episode number followed by release information")
+    });
+    positive_number(PREFIX.captures(stem)?.get(1)?.as_str())
+}
+
+fn release_episode_suffix(stem: &str) -> Option<u32> {
+    static SUFFIX: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)[._ -][0-9]{3,4}p[._ -]+([0-9]{1,3})$")
+            .expect("episode number at end of release information")
+    });
+    positive_number(SUFFIX.captures(stem)?.get(1)?.as_str())
 }
 
 fn identify(
@@ -75,21 +103,32 @@ fn identify(
 ) -> Option<Series> {
     let mut named: BTreeMap<String, (String, Vec<_>)> = BTreeMap::new();
     let mut bare = Vec::new();
+    let folder_title = SimpleParser.parse(folder_name).map_or_else(
+        || super::metadata::clean_title(folder_name),
+        |parsed| super::metadata::clean_title(&parsed.title),
+    );
     for &(season, row) in videos {
         let stem = row
             .name
             .rsplit_once('.')
             .map_or(row.name.as_str(), |(stem, _)| stem);
-        if let Some(number) = positive_number(stem) {
+        if let Some(number) = positive_number(stem).or_else(|| numbered_release(stem)) {
             bare.push((season, number, row));
             continue;
         }
-        let Some(parsed) = SimpleParser.parse(&row.path) else {
-            continue;
-        };
-        if let Some(number) = parsed.episode.filter(|number| *number > 0) {
-            let key = parsed
-                .title
+        let parsed = SimpleParser.parse(&row.path);
+        let episode = season
+            .and_then(|_| tagged_episode(stem))
+            .or_else(|| parsed.as_ref()?.episode)
+            .or_else(|| release_episode_suffix(stem))
+            .filter(|number| *number > 0);
+        if let Some(number) = episode {
+            let title = if season.is_some() {
+                folder_title.as_str()
+            } else {
+                parsed.as_ref().map_or("", |parsed| parsed.title.as_str())
+            };
+            let key = title
                 .to_lowercase()
                 .chars()
                 .filter(|c| c.is_alphanumeric())
@@ -97,9 +136,13 @@ fn identify(
             if !key.is_empty() {
                 named
                     .entry(key)
-                    .or_insert_with(|| (parsed.title, Vec::new()))
+                    .or_insert_with(|| (title.to_owned(), Vec::new()))
                     .1
-                    .push((season.or(parsed.season).unwrap_or(1), number, row));
+                    .push((
+                        season.or_else(|| parsed.as_ref()?.season).unwrap_or(1),
+                        number,
+                        row,
+                    ));
             }
         }
     }
@@ -109,11 +152,6 @@ fn identify(
             .map(|(s, n, _)| (*s, *n))
             .collect::<BTreeSet<_>>()
             .len()
-    };
-    let source_name = || {
-        SimpleParser
-            .parse(folder_name)
-            .map_or_else(|| folder_name.to_owned(), |parsed| parsed.title)
     };
     let mut ranked: Vec<_> = named.into_values().collect();
     ranked.sort_by_key(|(_, rows)| std::cmp::Reverse(named_count(rows)));
@@ -139,7 +177,7 @@ fn identify(
                 return None;
             }
         }
-        (source_name(), &[][..])
+        (folder_title, &[][..])
     } else {
         return None;
     };
@@ -160,12 +198,7 @@ fn identify(
     if by_number.len() < 2 {
         return None;
     }
-    let metadata_id = anchored
-        .first()
-        .map(|(_, _, row)| *row)
-        .or_else(|| by_number.first_key_value().map(|(_, row)| *row))?
-        .id
-        .clone();
+    let metadata_id = by_number.first_key_value()?.1.id.clone();
     let season_folders = by_number
         .values()
         .filter(|row| row.parent_id != folder_id)
