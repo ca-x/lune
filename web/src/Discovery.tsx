@@ -28,7 +28,7 @@ import { useLang, type Lang } from './preferences';
 import { TrackRelease } from './Tracking';
 import IdentityDialog from './IdentityDialog';
 import { ListSkeleton } from './ListSkeleton';
-import { Button, Empty, Problem, Waiting } from './ui';
+import { Button, Empty, PosterViewButton, Problem, Waiting } from './ui';
 import { documentaryType, doubanFilterOptions, doubanFilterPath, doubanFilters, doubanListingPath, seriesTypes, type DoubanChannel, type Option } from './doubanFilters';
 import { cloudDriveDestination, cloudDriveNames, useCloudDriveChannels } from './cloudDriveChannels';
 
@@ -202,7 +202,7 @@ function defaults(provider: Provider, status: Status) {
       provider === 'tmdb'
         ? status.tmdbReleases
           ? 'releases'
-          : 'actor'
+          : status.tmdbActor ? 'actor' : 'top-rated'
         : provider === 'douban'
           ? 'categories'
           : 'list',
@@ -309,6 +309,8 @@ function listingPath(id: Provider, f: Filters, cursor: string | undefined) {
         return q ? query('/api/tmdb/actor', { type: f.kind, actor: q, page: cursor }) : '';
       if (f.mode === 'calendar')
         return query('/api/release-calendar', { type: f.kind, dateFrom: f.from, dateTo: f.to, page: cursor });
+      if (f.mode === 'top-rated')
+        return query('/api/tmdb/top-rated', { type: f.kind, page: cursor });
       return query('/api/tmdb/releases', { type: f.kind, page: cursor });
     case 'netdisk':
       return q ? query('/api/netdisk/search', { q }) : '';
@@ -718,6 +720,7 @@ function Browser({
   const views: Option[] = [];
   if (status.tmdbReleases)
     views.push(['releases', '近期发行', 'Upcoming & on air'], ['calendar', '发行日历', 'Release calendar']);
+  views.push(['top-rated', '高分榜 Top 250', 'Top 250']);
   if (status.tmdbActor) views.push(['actor', '演员作品', 'Actor credits']);
   if ((id === 'shortdrama' || id === 'douban') && !permissions) {
     return plugins.isError ? <Problem retry={() => void plugins.refetch()}>{localizedError(plugins.error, t)}</Problem> : <DiscoveryListSkeleton provider={id} t={t} />;
@@ -832,8 +835,8 @@ function Browser({
             <div className="discovery-media-filters">
               {showSeriesTypes && <FilterStrip label={t('内容类型', 'Type')} selected={applied.group} options={seriesTypes}
                 choose={(value) => selectDouban('genre', value)} t={t} />}
-              <FilterStrip label={t('地区', 'Region')} selected={applied.filter.region ?? '全部'} options={regions}
-                choose={(value) => selectDouban('region', value)} t={t} />
+              {regions.length > 0 && <FilterStrip label={t('地区', 'Region')} selected={applied.filter.region ?? '全部'} options={regions}
+                choose={(value) => selectDouban('region', value)} t={t} />}
               {years.length > 0 && <FilterStrip label={t('年代', 'Year')} selected={applied.filter.year ?? '全部'} options={years}
                 choose={(value) => selectDouban('year', value)} t={t} />}
               {genres.length > 0 && <FilterStrip label={t('题材', 'Genre')} selected={applied.filter.genre ?? '全部'} options={genres}
@@ -1085,9 +1088,12 @@ export default function Discovery() {
           </Link>
           <h1 ref={heading} tabIndex={-1}>{t('发现', 'Discover')}</h1>
         </div>
-        <Button className="secondary" aria-haspopup="dialog" onPress={() => setDraft(shown)}>
-          <Settings2 size={17} aria-hidden />{t('页面设置', 'Page settings')}
-        </Button>
+        <div className="inline-actions">
+          {!activeDrive && id && ['douban', 'tmdb', 'bangumi', 'shortdrama'].includes(id) && <PosterViewButton />}
+          <Button className="secondary" aria-haspopup="dialog" onPress={() => setDraft(shown)}>
+            <Settings2 size={17} aria-hidden />{t('页面设置', 'Page settings')}
+          </Button>
+        </div>
       </header>
       <nav ref={tabs} className="discovery-nav" aria-label={t('内容服务', 'Content providers')}>
         {visibleTypes.map((item) => (

@@ -9,6 +9,7 @@ use tower::ServiceExt;
 const PHRASE: &str = "snapshot fixture";
 const FIXTURE_PASSWORD: &str = "test-fixture";
 const EMBY_FIXTURE_KEY: &str = "emby-fixture-token";
+const ALICE_VIEWS: &str = "/api/user/view-preferences?expectedUser=alice";
 
 async fn call(
     app: &Router,
@@ -245,6 +246,7 @@ async fn contract(uri: &str) {
     add(delta).await;
     assert_eq!(get(&app, stats, &alice).await["totalWatchTime"], 40.0);
     let allowed_emby = playback_rules(&app, &owner, &staff, &alice, &bob).await;
+    view_choices(&app, &owner, &staff, &alice, &bob).await;
     let backup = call(
         &app,
         Method::POST,
@@ -255,6 +257,19 @@ async fn contract(uri: &str) {
     )
     .await;
     let bytes = to_bytes(backup.into_body(), 8 * 1024 * 1024).await.unwrap();
+    call(
+        &app,
+        Method::PATCH,
+        ALICE_VIEWS,
+        &alice,
+        json!({"setting":"catalogView","mode":null}),
+        S::OK,
+    )
+    .await;
+    assert_eq!(
+        get(&app, ALICE_VIEWS, &alice).await["catalogView"],
+        Value::Null
+    );
     base["save_time"] = json!(1000);
     call(
         &app,
@@ -287,6 +302,14 @@ async fn contract(uri: &str) {
     )
     .await;
     let fresh_cookie = cookie("alice").await;
+    assert_eq!(
+        get(&app, ALICE_VIEWS, &fresh_cookie).await,
+        json!({"catalogView":"standard","playerView":"standard"})
+    );
+    assert_eq!(
+        get(&app, "/api/server-config", "").await["viewDefaults"],
+        json!({"catalogView":"posters","playerView":"compact"})
+    );
     call(
         &app,
         Method::POST,
@@ -314,6 +337,89 @@ async fn contract(uri: &str) {
         ],
     )
     .await;
+}
+
+async fn view_choices(app: &Router, owner: &str, staff: &str, alice: &str, bob: &str) {
+    use axum::http::StatusCode as S;
+    let site = "/api/admin/site";
+    assert_eq!(
+        get(app, "/api/server-config", "").await["viewDefaults"],
+        json!({"catalogView":"standard","playerView":"standard"})
+    );
+    let defaults = json!({"CatalogView":"posters","PlayerView":"compact"});
+    for user in [staff, alice] {
+        call(
+            app,
+            Method::POST,
+            site,
+            user,
+            defaults.clone(),
+            S::FORBIDDEN,
+        )
+        .await;
+    }
+    call(
+        app,
+        Method::POST,
+        site,
+        owner,
+        json!({"CatalogView":"compact"}),
+        S::BAD_REQUEST,
+    )
+    .await;
+    call(app, Method::POST, site, owner, defaults, S::OK).await;
+    call(
+        app,
+        Method::GET,
+        ALICE_VIEWS,
+        "",
+        Value::Null,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    call(app, Method::GET, ALICE_VIEWS, bob, Value::Null, S::CONFLICT).await;
+    call(
+        app,
+        Method::PATCH,
+        ALICE_VIEWS,
+        bob,
+        json!({"setting":"catalogView","mode":"posters"}),
+        S::CONFLICT,
+    )
+    .await;
+    for invalid in [
+        json!({"setting":"catalogView","mode":"compact"}),
+        json!({"setting":"catalogView"}),
+    ] {
+        call(
+            app,
+            Method::PATCH,
+            ALICE_VIEWS,
+            alice,
+            invalid,
+            S::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    let save = |setting: &str| {
+        call(
+            app,
+            Method::PATCH,
+            ALICE_VIEWS,
+            alice,
+            json!({"setting":setting,"mode":"standard"}),
+            S::OK,
+        )
+    };
+    tokio::join!(save("catalogView"), save("playerView"));
+    assert_eq!(
+        get(app, ALICE_VIEWS, alice).await,
+        json!({"catalogView":"standard","playerView":"standard"})
+    );
+    assert_eq!(
+        get(app, "/api/user/view-preferences?expectedUser=bob", bob).await,
+        json!({"catalogView":null,"playerView":null})
+    );
 }
 
 async fn name_changes(app: &Router, [owner, staff, alice, bob]: [&str; 4]) {

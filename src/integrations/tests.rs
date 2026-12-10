@@ -38,7 +38,16 @@ async fn upstream(
         assert!(!q.contains_key("token"));
         assert!(!q.contains_key("url"));
         assert_eq!(param("configured"), Some("yes"));
-        return Json(json!({"page":param("pg"),"class":[{"type_id":5,"type_name":"Cinema"}],"spider":"omit","list":[{"vod_id":1,"vod_name":param("wd"),"vod_play_url":"Play$https://media.example/one.mp4"}]})).into_response();
+        return Json(json!({
+            "page": param("pg"),
+            "class": [{"type_id":5,"type_name":"Cinema"}, {"type_id":6,"type_name":"黑絲誘惑"}],
+            "spider": "omit",
+            "list": [
+                {"vod_id":1,"vod_name":param("wd"),"vod_content":"电影解说: 黑丝诱惑","vod_play_url":"Play$https://media.example/one.mp4"},
+                {"vod_id":2,"type_name":"电影","certification":"Ｒ－１８"},
+                {"vod_id":3,"type_name":"普通影片","is_adult":true}
+            ]
+        })).into_response();
     }
     calls.fetch_add(1, Ordering::Relaxed);
     if uri.path() == "/prefix/emby/Users/viewer/Views" && !headers.contains_key("x-emby-token") {
@@ -269,6 +278,7 @@ async fn device_config_and_cms_only_use_configured_sites_and_dedicated_credentia
     )
     .await;
     assert_eq!(result["list"][0]["vod_name"], "film&x");
+    assert_eq!(result["list"].as_array().unwrap().len(), 1);
     assert_eq!(result["page"], "2");
     assert!(result.get("spider").is_none());
     let cat = read_json(
@@ -278,6 +288,7 @@ async fn device_config_and_cms_only_use_configured_sites_and_dedicated_credentia
     )
     .await;
     assert_eq!(cat["class"][0]["type_id"], 5);
+    assert_eq!(cat["class"].as_array().unwrap().len(), 1);
     assert!(cat["list"][0]["vod_play_url"].is_string());
     for path in [
         "/api/tvbox/config",

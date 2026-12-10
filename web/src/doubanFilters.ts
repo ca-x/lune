@@ -15,6 +15,7 @@ const movieCharts: Option[] = [
   ['最新', '最新电影', 'Latest films'],
   ['豆瓣高分', '豆瓣高分', 'Highly rated'],
   ['冷门佳片', '冷门佳片', 'Hidden gems'],
+  ['top250', 'Top 250', 'Top 250'],
 ];
 const tvCharts: Option[] = [
   ['全部', '全部', 'All'],
@@ -108,11 +109,14 @@ const regionAliases: Record<string, string> = {
 };
 
 export function doubanFilterOptions(kind: string, group: string, mode: string, chart: string) {
+  const charts = kind === 'movie' ? movieCharts : tvCharts;
+  if (kind === 'movie' && mode === 'categories' && chart === 'top250')
+    return { regions: [], genres: [], years: [], charts };
   const hiddenGems = kind === 'movie' && mode === 'categories' && chart === '冷门佳片';
   const regions = hiddenGems ? hiddenGemRegions : kind === 'movie' ? movieTagRegions : tvTagRegions;
   const genres = hiddenGems || group === 'documentary' || group === 'animation' ? []
     : kind === 'movie' ? movieTagGenres : group === 'variety' ? varietyGenres : seriesGenres;
-  return { regions, genres, years: hiddenGems ? [] : doubanYears, charts: kind === 'movie' ? movieCharts : tvCharts };
+  return { regions, genres, years: hiddenGems ? [] : doubanYears, charts };
 }
 
 type DoubanFilters = { kind: string; group: string; mode: string; tag: string; filter: DoubanTagFilters };
@@ -161,6 +165,9 @@ export function doubanFilterPath(f: DoubanFilters) {
 }
 
 export function doubanListingPath(f: DoubanFilters, page?: string) {
+  if (f.kind === 'movie' && f.mode === 'categories' && f.tag === 'top250') {
+    return query('/api/douban/top250', { page });
+  }
   if (f.kind === 'movie' && f.mode === 'categories' && f.tag === '冷门佳片') {
     return query('/api/douban/categories', { kind: 'movie', label: f.tag, region: f.filter.region, page });
   }

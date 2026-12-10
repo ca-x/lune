@@ -70,6 +70,27 @@
 .account-trailing {
   margin-inline-start: auto;
 }
+.account-menu-trigger {
+  position: relative;
+}
+.account-unread-dot {
+  position: absolute;
+  inset-block-start: 0.46rem;
+  inset-inline-end: 0.48rem;
+  inline-size: 0.55rem;
+  block-size: 0.55rem;
+  background: var(--accent);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--panel);
+  pointer-events: none;
+}
+.account-unread-count {
+  padding: 0.1em 0.55em;
+  background: var(--soft);
+  color: var(--text);
+  border-radius: 1em;
+  font-variant-numeric: tabular-nums;
+}
 .account-action svg,
 .account-profile-link > svg {
   color: var(--accent);

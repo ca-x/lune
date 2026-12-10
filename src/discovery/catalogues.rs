@@ -22,7 +22,7 @@ use url::{Url, form_urlencoded};
 
 use super::{
     AppState, Browse, Error, Item, Listing, Listings, PAGE_SIZE, PersonListing, Provider, Result,
-    Search, input, invalid_response, json, link, next_page, page, rows,
+    Search, TOP_LIST_LIMIT, input, invalid_response, json, link, next_page, page, rows,
     settings::{DramaSource, drama_sources},
     text, upstream_error,
 };
@@ -105,6 +105,13 @@ pub(super) struct TagQuery {
     #[serde(default, rename = "type")]
     kind: Media,
     tag: String,
+    page: Option<u32>,
+    route: Option<Route>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TopQuery {
     page: Option<u32>,
     route: Option<Route>,
 }
@@ -194,6 +201,37 @@ pub(super) async fn douban_categories(
         url,
         page,
         list,
+    )
+    .await?;
+    Ok(listing.conditional_response(&headers))
+}
+
+pub(super) async fn douban_top250(
+    State(state): State<AppState>,
+    Query(params): Query<TopQuery>,
+    Extension(user): Extension<User>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let config = Provider::Douban.config(&state).await?;
+    let page = page(params.page)?;
+    let start = (page - 1) * PAGE_SIZE;
+    if start >= TOP_LIST_LIMIT {
+        return Ok(Json(Listing::default()).into_response());
+    }
+    let mut url =
+        Url::parse("https://m.douban.com/rexxar/api/v2/subject_collection/movie_top250/items")
+            .expect("official Douban Top 250 URL");
+    url.query_pairs_mut()
+        .append_pair("start", &start.to_string())
+        .append_pair("count", &PAGE_SIZE.min(TOP_LIST_LIMIT - start).to_string());
+    let listing = provider_routes::douban_listing(
+        &state,
+        &user.username,
+        &config,
+        params.route,
+        url,
+        page,
+        DoubanList::Top250,
     )
     .await?;
     Ok(listing.conditional_response(&headers))
@@ -461,6 +499,7 @@ pub(super) enum DoubanList {
     Recommendations,
     Person,
     RecentHot,
+    Top250,
 }
 
 pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<Listing> {
@@ -474,12 +513,25 @@ pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<L
         return douban_chart_page(data, page);
     }
     let category = list != DoubanList::Tags;
-    let values = rows(data, if category { "/items" } else { "/subjects" })?;
+    let values = rows(
+        data,
+        match list {
+            DoubanList::Top250 => "/subject_collection_items",
+            DoubanList::Tags => "/subjects",
+            _ => "/items",
+        },
+    )?;
     if values.iter().any(|row| !row.is_object()) {
         return Err(invalid_response());
     }
+    let limit = if list == DoubanList::Top250 {
+        TOP_LIST_LIMIT.saturating_sub((page - 1) * PAGE_SIZE) as usize
+    } else {
+        values.len()
+    };
     let items: Vec<_> = values
         .iter()
+        .take(limit)
         .filter_map(|v| {
             if list == DoubanList::ChildMovies && !child_movie(v) {
                 return None;
@@ -543,11 +595,12 @@ pub(super) fn douban_page(data: &Value, page: u32, list: DoubanList) -> Result<L
     {
         return Err(invalid_response());
     }
-    let more = data["total"]
-        .as_u64()
-        .map_or(values.len() == PAGE_SIZE as usize, |total| {
-            u64::from(page * PAGE_SIZE) < total && !values.is_empty()
-        });
+    let more = (list != DoubanList::Top250 || page * PAGE_SIZE < TOP_LIST_LIMIT)
+        && data["total"]
+            .as_u64()
+            .map_or(values.len() == PAGE_SIZE as usize, |total| {
+                u64::from(page * PAGE_SIZE) < total && !values.is_empty()
+            });
     Ok(Listing {
         items,
         next: next_page(page, more),
@@ -972,7 +1025,7 @@ async fn drama_source(
         .filter(|v| {
             let category = text(&v["type_name"]);
             category.contains("短剧")
-                && (source.include_adult_categories || !crate::catalog::adult_category(&category))
+                && (source.include_adult_categories || !crate::catalog::adult_item(v))
         })
         .map(|v| text(&v["type_id"]))
         .filter(|id| !id.is_empty())
@@ -1006,10 +1059,7 @@ async fn drama_source(
         }
         for v in rows(&data, "/list")? {
             if !categories.contains(&text(&v["type_id"]))
-                || (!source.include_adult_categories
-                    && v["type_name"]
-                        .as_str()
-                        .is_some_and(crate::catalog::adult_category))
+                || (!source.include_adult_categories && crate::catalog::adult_item(v))
             {
                 continue;
             }

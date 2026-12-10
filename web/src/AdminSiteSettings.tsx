@@ -81,6 +81,27 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
                 onChange={(event) => change("Announcement", event.target.value)} />
             </label>
           </fieldset>
+          <div className="admin-settings-group">
+            <fieldset className="admin-settings-fields" disabled={disabled}>
+              <legend>{t("默认外观", "Default appearance")}</legend>
+              <label>
+                {t("默认片库视图", "Default library view")}
+                <select value={site?.CatalogView === "posters" ? "posters" : "standard"}
+                  onChange={(event) => change("CatalogView", event.target.value)}>
+                  <option value="standard">{t("标准", "Standard")}</option>
+                  <option value="posters">{t("海报墙", "Poster wall")}</option>
+                </select>
+              </label>
+              <label>
+                {t("默认播放页布局", "Default player layout")}
+                <select value={site?.PlayerView === "compact" ? "compact" : "standard"}
+                  onChange={(event) => change("PlayerView", event.target.value)}>
+                  <option value="standard">{t("标准", "Standard")}</option>
+                  <option value="compact">{t("简洁", "Compact")}</option>
+                </select>
+              </label>
+            </fieldset>
+          </div>
         </TabPanel>
         <TabPanel id="search" shouldForceMount>
           <fieldset className="admin-settings-fields" disabled={disabled}>

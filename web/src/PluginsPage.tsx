@@ -52,7 +52,6 @@ const fixed: Record<string, readonly [string, string]> = {
   "magnet-player": ["磁力播放", "Magnet player"],
   "watch-together": ["一起看", "Watch together"],
   "hls-ad-filter": ["HLS 去广告", "HLS ad filter"],
-  "hls-ad-fingerprint": ["自动学习广告指纹", "Learn ad fingerprints automatically"],
   "parental-control": ["家长控制", "Parental controls"],
   "ai-recommend": ["AI 观影推荐", "AI recommendations"],
   "resource-search": ["资源搜索", "Resource search"],
@@ -75,6 +74,7 @@ function settingsPath(plugin: Plugin, owner: boolean) {
     case "bangumi-image": return "/play-stats?section=settings";
     case "magnet-player": return plugin.enabled ? "/magnet" : undefined;
     case "resource-search": return "/resources?tab=settings";
+    case "hls-ad-filter": return "/hls-ad-filter";
     case "parental-control": return owner ? "/parental-control" : undefined;
     case "remote-backup": return owner && plugin.enabled ? "/admin?section=backup" : undefined;
     case "nas-library": return owner && plugin.enabled ? "/nas?section=connections" : undefined;
@@ -143,7 +143,7 @@ function SmartSourceSettings({ user, enabled, id, labelledBy }: {
   );
 }
 
-function PluginRow({ plugin, user, fingerprint }: { plugin: Plugin; user: string; fingerprint?: Plugin }) {
+function PluginRow({ plugin, user }: { plugin: Plugin; user: string }) {
   const t = useText(),
     id = useId(),
     owner = client.getQueryData<Session>(["/api/session"])?.role === "owner",
@@ -156,7 +156,6 @@ function PluginRow({ plugin, user, fingerprint }: { plugin: Plugin; user: string
   const label = fixed[plugin.id]
     ? t(...fixed[plugin.id])
     : plugin.name || plugin.id.slice(prefix.length + 1);
-  const learning = plugin.id === "hls-ad-fingerprint";
   const info = plugin.id === "ai-recommend";
   const smart = plugin.id === "smart-source";
   const settings = settingsPath(plugin, owner);
@@ -223,12 +222,8 @@ function PluginRow({ plugin, user, fingerprint }: { plugin: Plugin; user: string
           isReadOnly={pending}
           onChange={toggle}
           aria-labelledby={id}
-          aria-describedby={learning ? `${id}-hint` : undefined}
         >
-          {!actions && <span className="plugin-label">
-            <span id={id}>{label}</span>
-            {learning && <small id={`${id}-hint`}>{t("保存跨作品确认的广告指纹，供后续播放复用。", "Save ad fingerprints confirmed across titles for future playback.")}</small>}
-          </span>}
+          {!actions && <span className="plugin-label" id={id}>{label}</span>}
           {pending && (!actions || smart) && (
             <small className="plugin-saving" aria-hidden="true">
               {t("保存中…", "Saving…")}
@@ -240,9 +235,6 @@ function PluginRow({ plugin, user, fingerprint }: { plugin: Plugin; user: string
       {smart && (showSmartSettings ? (
         <SmartSourceSettings user={user} enabled={plugin.enabled} id={`${id}-settings`} labelledBy={id} />
       ) : <div id={`${id}-settings`} hidden />)}
-      {fingerprint && <ul className="plugin-suboptions" aria-labelledby={id}>
-        <PluginRow plugin={fingerprint} user={user} />
-      </ul>}
       <span className="sr-only" role="status">
         {pending
           ? t("正在保存", "Saving change")
@@ -278,7 +270,6 @@ export default function PluginsPage() {
     { list, user } = usePlugins();
   const [params, setParams] = useSearchParams();
   const owner = client.getQueryData<Session>(["/api/session"])?.role === "owner";
-  const fingerprint = list.data?.plugins.find((plugin) => plugin.id === "hls-ad-fingerprint");
   const entries = list.data?.plugins.filter((plugin) => plugin.id !== "hls-ad-fingerprint" && !playbackSourceType(plugin.id) && (plugin.id !== "parental-control" || owner)) ?? [];
   return (
     <div className="plugin-page">
@@ -332,7 +323,7 @@ export default function PluginsPage() {
               </header>
               <ul>
                 {rows.map((plugin) => (
-                  <PluginRow key={plugin.id} user={user} plugin={plugin} fingerprint={plugin.id === "hls-ad-filter" ? fingerprint : undefined} />
+                  <PluginRow key={plugin.id} user={user} plugin={plugin} />
                 ))}
               </ul>
             </section>

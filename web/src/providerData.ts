@@ -35,6 +35,12 @@ function fixedTarget(provider: Catalogue, path: string) {
     if (!Number.isInteger(page) || page < 1 || page > 500)
       throw new Error("Invalid page");
     const start = String((page - 1) * 20);
+    if (pathname === "/api/douban/top250") {
+      const url = new URL("https://m.douban.com/rexxar/api/v2/subject_collection/movie_top250/items");
+      const count = String(Math.max(0, Math.min(20, 250 - Number(start))));
+      url.search = new URLSearchParams({ start, count }).toString();
+      return url;
+    }
     if (pathname === "/api/douban/categories") {
       const format = p.get("format");
       const category = kind === "movie" ? p.get("label") : format === "综艺" ? "show" : "tv";
@@ -209,16 +215,17 @@ export async function providerListing(
     }
     return { items };
   }
-  const data = record(raw),
-    rows = array(pathname === "/api/douban" ? data.subjects : data.items);
+  const data = record(raw);
+  const top250 = pathname === "/api/douban/top250";
+  const rows = array(top250 ? data.subject_collection_items : pathname === "/api/douban" ? data.subjects : data.items);
+  const page = Number(params.get("page") || 1);
   const titles = pathname === "/api/douban/recommends"
     ? rows.filter((row) => record(row).type === "movie" || record(row).type === "tv")
-    : rows;
-  const page = Number(params.get("page") || 1);
-  const more =
+    : top250 ? rows.slice(0, Math.max(0, 250 - (page - 1) * 20)) : rows;
+  const more = (!top250 || page * 20 < 250) && (
     data.total == null
       ? rows.length === 20
-      : rows.length > 0 && page * 20 < Number(data.total);
+      : rows.length > 0 && page * 20 < Number(data.total));
   return {
     items: titles.flatMap((row) => subject(provider, row) || []),
     next: more && page < 500 ? String(page + 1) : undefined,

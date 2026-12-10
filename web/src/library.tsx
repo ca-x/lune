@@ -42,7 +42,7 @@ import {
   type Saved,
   type Source,
 } from "./api";
-import { Button, Empty, Grid, More, Poster, Problem } from "./ui";
+import { Button, Empty, Grid, More, Poster, PosterViewButton, Problem } from "./ui";
 import { ListSkeleton } from "./ListSkeleton";
 import { useTabListLimit } from "./TabProgress";
 
@@ -57,6 +57,7 @@ import {
 import "./aggregateLibrary.css";
 import "./browse-categories.css";
 import "./watch-timeline.css";
+import "./mobile-library.css";
 import { useSavedFilms } from "./catalogPosters";
 import { HomeDouban } from "./HomeDouban";
 import { defaultHomeLayout, HomeLayoutControls, useHomeLayout, type HomeSection } from "./HomeLayout";
@@ -120,29 +121,31 @@ function Spotlight({ films }: { films: (Film | TitleGroup)[] }) {
             .join(" · ")}
         </div>
         {film.desc && <p>{film.desc}</p>}
-        <Link
-          to={"candidates" in film ? titleLink(film) : filmLink(film)}
-          state={{
-            autoplay: true,
-            candidates: "candidates" in film ? film.candidates : undefined,
-          }}
-          className="spotlight-play"
-        >
-          <Play size={16} fill="currentColor" />
-          {t("播放", "Play")}
-        </Link>
+        <div className="spotlight-actions">
+          <Link
+            to={"candidates" in film ? titleLink(film) : filmLink(film)}
+            state={{
+              autoplay: true,
+              candidates: "candidates" in film ? film.candidates : undefined,
+            }}
+            className="spotlight-play"
+          >
+            <Play size={16} fill="currentColor" aria-hidden />
+            {t("播放", "Play")}
+          </Link>
+          {films.length > 1 && (
+            <div className="spotlight-steps">
+              <MediaSteps onImage label={t("切换焦点影片", "Browse featured titles")}
+                labels={[t("上一部焦点影片", "Previous featured title"), t("下一部焦点影片", "Next featured title")]}
+                previous next move={step} />
+              <span className="spotlight-count" aria-live="polite" aria-atomic="true">
+                {active + 1} / {films.length}
+                <span className="sr-only"> · {film.title}</span>
+              </span>
+            </div>
+          )}
+        </div>
       </div>
-      {films.length > 1 && (
-        <>
-          <MediaSteps onImage label={t("切换焦点影片", "Browse featured titles")}
-            labels={[t("上一部焦点影片", "Previous featured title"), t("下一部焦点影片", "Next featured title")]}
-            previous next move={step} />
-          <span className="spotlight-count" aria-live="polite" aria-atomic="true">
-            {active + 1} / {films.length}
-            <span className="sr-only"> · {film.title}</span>
-          </span>
-        </>
-      )}
     </section>
   );
 }
@@ -402,6 +405,7 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
           <h2>{t("浏览影片", "Browse titles")}</h2>
           {(sources.data?.length || 0) > 0 && (
             <div className="browse-options">
+              <PosterViewButton />
               <button
                 className="icon-btn"
                 aria-label={t("筛选与排序", "Filter and sort")}
@@ -620,17 +624,19 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
   };
   return (
     <>
-      <header className="page-intro library-intro">
-        <div>
-          <h1>{t("片库", "Library")}</h1>
-          {site.Announcement && <p>{site.Announcement}</p>}
-        </div>
-        <SearchBox />
-      </header>
+      <div className={home ? "library-home-header" : undefined}>
+        <header className="page-intro library-intro">
+          <div>
+            <h1>{t("片库", "Library")}</h1>
+            {site.Announcement && <p>{site.Announcement}</p>}
+          </div>
+          <SearchBox />
+        </header>
+        {home && <HomeLayoutControls key={user} user={user} layout={layout.data}
+          retry={layout.isError ? () => void layout.refetch() : undefined} />}
+      </div>
       {home ? (
         <>
-          <HomeLayoutControls key={user} user={user} layout={layout.data}
-            retry={layout.isError ? () => void layout.refetch() : undefined} />
           {layout.isPending ? <ListSkeleton variant="posters" label={t("正在加载首页…", "Loading home…")} /> : !visible.length ? (
             <Empty title={t("首页分区已隐藏", "Home sections are hidden")} />
           ) : visible.map((id) => <Fragment key={id}>{content[id]}</Fragment>)}
@@ -752,6 +758,7 @@ function SearchResults({
             <option value="list">{t("列表", "List")}</option>
           </select>
         </label>
+        {view === "grid" && filtered.length > 0 && <PosterViewButton />}
       </div>
       <div
         ref={root}
@@ -1058,6 +1065,7 @@ export function Personal({ kind }: { kind: "favorites" | "playrecords" }) {
         </h1>
         {!!films.length && (
           <div className="inline-actions watch-view-actions">
+            {!history && !manage && <PosterViewButton />}
             {history && (
               <div className="watch-view-switch" role="group" aria-label={t("观看历史视图", "Watch history view")}>
                 <Button aria-pressed={timeline} onPress={() => setParams((current) => {

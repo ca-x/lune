@@ -7,9 +7,12 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import {
+  Bell,
+  BellRing,
   Bookmark,
   BookmarkCheck,
   ChevronLeft,
+  PanelTop,
   SkipForward,
   UsersRound,
 } from "lucide-react";
@@ -37,6 +40,7 @@ import { useEnabledSourceKeys, usePluginEnabled, usePlugins } from "./plugins";
 import { cachedMediaUrl, matchesCacheAdFilter, useCacheAdFilter, usePlaybackCache, useVideoCache } from "./player-tools/videoCache";
 import { markSourceFailed, markSourceHealthy } from "./player-tools/sourceHealth";
 import { useText } from "./preferences";
+import { useViewPreferences } from "./viewPreferences";
 import Media from "./media";
 import PlayerTools from "./PlayerTools";
 import { signedRelayUrl, useMirrorSupport } from "./smartSources";
@@ -52,6 +56,7 @@ import { episodeIdentity, type PlaybackPosition } from "./sourceEpisodes";
 import { SwitchSource } from "./SourceChoice";
 import { EpisodePicker, episodeName } from "./player-tools/EpisodePicker";
 import { personPagePath, type PersonRole } from "./personCredits";
+import { useSeriesFollow } from "./Tracking";
 
 function searchReturnPath(value: unknown) {
   if (
@@ -104,13 +109,14 @@ function WatchTogether({ film, episode }: { film: Film; episode: number }) {
   return (
     <Link
       className="text-action"
+      aria-label={t("一起看", "Watch together")}
       to={query("/watch-room", {
         media: new URL(query("/play", { source: film.source, id: film.id, episode }), location.origin).href,
         title: film.title,
       })}
     >
       <UsersRound size={16} aria-hidden="true" />
-      {t("一起看", "Watch together")}
+      <span className="cinema-action-label">{t("一起看", "Watch together")}</span>
     </Link>
   );
 }
@@ -199,6 +205,11 @@ function Watch({
     seek = explicitTime(params),
     loc = useLocation();
   const provisional = !!target && !!startup;
+  const trackable = !child && !provisional && episodes.length > 0;
+  const follow = useSeriesFollow(film.source, film.id, user, trackable);
+  const followLabel = follow.needsRetry
+    ? t("重试加载追更", "Retry loading follows")
+    : t("追踪新集", "Follow episodes");
   const continuing = target && (provisional || target.locationKey === loc.key ||
     params.get("source") !== film.source || params.get("id") !== film.id);
   const episode = Math.max(1, Math.min(episodes.length, continuing ? target.episode : explicit ?? initial));
@@ -320,8 +331,34 @@ function Watch({
   }
   const selectRef = useRef(selectEpisode);
   selectRef.current = selectEpisode;
+  const views = useViewPreferences();
+  const compact = !child && views?.views.playerView === "compact";
+  const compactLabel = t("简洁播放", "Compact playback");
+  const favoriteLabel = saved ? t("已收藏", "Saved") : t("收藏", "Save");
+  const nextNumber = String(episode + 1).padStart(2, "0");
+  const aboutLabel = t("影片信息", "About this title");
+  const about = (film.desc || film.type_name || film.remarks || film.directors || film.actors) && (
+    <>
+      {(film.type_name || film.remarks) && (
+        <p>{[film.type_name, film.remarks].filter(Boolean).join(" · ")}</p>
+      )}
+      {film.directors && (
+        <p className="cinema-credits">
+          <span>{t("导演", "Director")}</span>
+          <CreditLinks value={film.directors} role="director" t={t} />
+        </p>
+      )}
+      {film.actors && (
+        <p className="cinema-credits">
+          <span>{t("演员", "Cast")}</span>
+          <CreditLinks value={film.actors} role="actor" t={t} />
+        </p>
+      )}
+      {film.desc && <p>{film.desc.replace(/<[^>]+>/g, " ")}</p>}
+    </>
+  );
   return (
-    <article className="cinema">
+    <article className="cinema" data-player-view={compact ? "compact" : undefined}>
       <nav className="cinema-nav" aria-label={t("影片操作", "Title actions")}>
         <PlayerBackLink child={child} />
         <div className="cinema-actions">
@@ -332,17 +369,51 @@ function Watch({
               <WatchTogether film={film} episode={episode} />
             </>
           )}
+          {!child && views && (
+            <button type="button" className="icon-btn cinema-view-button" aria-label={compactLabel}
+              aria-pressed={compact} title={compactLabel} disabled={views.disabled}
+              onClick={() => views.choose({ setting: "playerView", mode: compact ? "standard" : "compact" })}>
+              <PanelTop size={18} aria-hidden />
+            </button>
+          )}
+          {trackable && (
+            <button
+              type="button"
+              className="text-action cinema-follow"
+              aria-label={followLabel}
+              aria-pressed={follow.followed}
+              aria-disabled={follow.saving || follow.loading}
+              title={follow.followed ? t("已追更，点击取消", "Following episodes. Click to unfollow.") : followLabel}
+              onClick={follow.toggle}
+            >
+              {follow.followed ? <BellRing size={17} aria-hidden /> : <Bell size={17} aria-hidden />}
+              <span className="cinema-action-label">{followLabel}</span>
+            </button>
+          )}
           <Button
             className="cinema-favorite"
+            aria-label={favoriteLabel}
             onClick={favorite}
             aria-pressed={saved}
             disabled={busy || !favs.data}
           >
-            {saved ? <BookmarkCheck size={17} /> : <Bookmark size={17} />}{" "}
-            {saved ? t("已收藏", "Saved") : t("收藏", "Save")}
+            {saved ? <BookmarkCheck size={17} aria-hidden /> : <Bookmark size={17} aria-hidden />}
+            <span className="cinema-action-label">{favoriteLabel}</span>
           </Button>
         </div>
       </nav>
+      {trackable && (
+        <span className="sr-only" role="status">
+          {follow.saving
+            ? t("正在保存追更状态…", "Saving follow status…")
+            : follow.success && (follow.followed
+              ? t("已追更", "Following episodes")
+              : t("已取消追更", "Unfollowed episodes"))}
+        </span>
+      )}
+      {trackable && follow.error && (
+        <Problem>{t("未能保存追更状态，请重试。", "Could not save follow status. Try again.")}</Problem>
+      )}
       {error && <Problem>{error}</Problem>}
       {revision && !canSave && (
         <Problem>
@@ -371,11 +442,14 @@ function Watch({
           {!provisional && episode < episodes.length && (
             <button
               className="cinema-next"
+              type="button"
+              aria-label={t(`下一集 ${nextNumber}`, `Next episode ${nextNumber}`)}
+              title={t(`下一集 ${nextNumber}`, `Next episode ${nextNumber}`)}
               onClick={() => selectEpisode(episode + 1)}
             >
               <SkipForward size={16} fill="currentColor" aria-hidden="true" />
-              {t("下一集", "Next episode")}{" "}
-              <span>{String(episode + 1).padStart(2, "0")}</span>
+              <span className="cinema-next-label">{t("下一集", "Next episode")}</span>
+              <span className="cinema-next-number">{nextNumber}</span>
             </button>
           )}
         </header>
@@ -494,27 +568,14 @@ function Watch({
           </label>
         </EpisodePicker>
       )}
-      {(film.desc || film.type_name || film.remarks || film.directors || film.actors) && (
-        <section className="cinema-about">
-          <h2>{t("影片信息", "About this title")}</h2>
-          {(film.type_name || film.remarks) && (
-            <p>{[film.type_name, film.remarks].filter(Boolean).join(" · ")}</p>
-          )}
-          {film.directors && (
-            <p className="cinema-credits">
-              <span>{t("导演", "Director")}</span>
-              <CreditLinks value={film.directors} role="director" t={t} />
-            </p>
-          )}
-          {film.actors && (
-            <p className="cinema-credits">
-              <span>{t("演员", "Cast")}</span>
-              <CreditLinks value={film.actors} role="actor" t={t} />
-            </p>
-          )}
-          {film.desc && <p>{film.desc.replace(/<[^>]+>/g, " ")}</p>}
-        </section>
-      )}
+      {about && (compact ? (
+        <details className="cinema-about">
+          <summary>{aboutLabel}</summary>
+          {about}
+        </details>
+      ) : (
+        <section className="cinema-about"><h2>{aboutLabel}</h2>{about}</section>
+      ))}
     </article>
   );
 }

@@ -36,7 +36,7 @@ type Change = { plugin: Release; remove?: boolean };
 function pluginInfo(plugin: Release, t: ReturnType<typeof useText>) {
   if (plugin.id === "hls-ad-filter") return {
     name: t("HLS 去广告", "HLS ad filter"),
-    description: t("跳过受支持的 HLS 点播中的插播广告。", "Skip ad breaks in supported HLS video-on-demand streams."),
+    description: t("自动跳过受支持的 HLS 插播，也可为片源设置分片匹配规则。", "Skip supported HLS ad breaks automatically or add matching rules per source."),
     Icon: Tv,
   };
   if (plugin.id === "parental-control") return {

@@ -55,6 +55,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/bangumi/calendar", get(catalogues::bangumi))
         .route("/api/douban", get(catalogues::douban_list))
         .route("/api/douban/categories", get(catalogues::douban_categories))
+        .route("/api/douban/top250", get(catalogues::douban_top250))
         .route("/api/douban/person", get(catalogues::douban_person))
         .route(
             "/api/parental-control/movies",
@@ -63,6 +64,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/douban/recommends", get(catalogues::douban_recommends))
         .route("/api/tmdb/actor", get(tmdb::actor))
         .route("/api/tmdb/releases", get(tmdb::releases))
+        .route("/api/tmdb/top-rated", get(tmdb::top_rated))
         .route("/api/release-calendar", get(tmdb::calendar))
         .route("/api/netdisk/search", get(services::netdisk))
         .route("/api/ai-recommend", post(ai::recommend))
@@ -123,6 +125,7 @@ struct Search {
 }
 
 const PAGE_SIZE: u32 = 20;
+const TOP_LIST_LIMIT: u32 = 250;
 const MAX_PAGE: u32 = 500;
 fn page(v: Option<u32>) -> Result<u32> {
     let v = v.unwrap_or(1);

@@ -1,7 +1,7 @@
 import { useEnabledSourceKeys } from "./plugins";
 import { useProviderPoster } from "./useProviderPoster";
-import { useState } from "react";
-import { Bell, BellRing, CalendarDays, Clapperboard, Play } from "lucide-react";
+import { useRef, useState } from "react";
+import { Bell, BellRing, CalendarDays, Check, Clapperboard, Play, Search } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -34,6 +34,7 @@ type Notice = {
   date?: string;
   previous?: number;
   latest?: number;
+  episode?: number;
   time: number;
   read: boolean;
   revision: string;
@@ -45,14 +46,16 @@ type Dashboard = {
 };
 type ReleaseItem = { id: string; title: string; date?: string; image?: string };
 const tracking = "/api/tracking";
-export function useTracking() {
+export function useTracking(enabled = true) {
   return useQuery({
     queryKey: [tracking],
     queryFn: ({ signal }) => api<Dashboard>(tracking, { signal }),
+    enabled,
     refetchInterval: 60_000,
     networkMode: "always",
   });
 }
+
 type Change =
   | { removeHistory: string }
   | { url: string; method: "PUT" | "DELETE"; body?: object };
@@ -79,6 +82,31 @@ function useAction() {
     },
   });
 }
+export function useSeriesFollow(source: string, id: string, user: string, enabled: boolean) {
+  const saved = useTracking(enabled);
+  const action = useAction();
+  const key = `${source}+${id}`;
+  const followed = !!saved.data?.series?.[key];
+  return {
+    followed,
+    saving: action.isPending,
+    loading: saved.isPending && saved.isFetching,
+    needsRetry: !saved.data && saved.isError,
+    error: action.isError || (action.isSuccess && saved.isRefetchError),
+    success: action.isSuccess && !saved.isRefetchError,
+    toggle: () => {
+      if (action.isPending) return;
+      if (!saved.data) {
+        if (!saved.isFetching) void saved.refetch();
+        return;
+      }
+      action.mutate({
+        url: query(`${tracking}/series`, { key, expectedUser: user }),
+        method: followed ? "DELETE" : "PUT",
+      });
+    },
+  };
+}
 function friendlyDate(date: string | undefined | null, lang: string) {
   if (!date) return "";
   const instant = new Date(`${date}T00:00:00Z`);
@@ -91,9 +119,14 @@ function friendlyDate(date: string | undefined | null, lang: string) {
         timeZone: "UTC",
       });
 }
-function play(key: string) {
+function play(key: string, episode?: number) {
   const split = key.indexOf("+");
-  return filmLink({ source: key.slice(0, split), id: key.slice(split + 1) });
+  const film = { source: key.slice(0, split), id: key.slice(split + 1) };
+  return episode ? query("/play", { ...film, episode }) : filmLink(film);
+}
+function canPlay(key: string, allowed?: ReadonlySet<string>) {
+  const split = key.indexOf("+");
+  return split > 0 && split < key.length - 1 && !!allowed?.has(key.slice(0, split));
 }
 function ActionFeedback({ action }: { action: ReturnType<typeof useAction> }) {
   const t = useText();
@@ -564,8 +597,10 @@ export default function Tracking() {
   const t = useText(),
     lang = useLang(),
     saved = useTracking(),
-    action = useAction();
+    read = useAction(),
+    unfollow = useAction();
   const [picker, setPicker] = useState(false);
+  const followingHeading = useRef<HTMLHeadingElement>(null);
   if (saved.isPending) return <Loading paused={saved.isPaused} />;
   if (!saved.data)
     return (
@@ -574,7 +609,7 @@ export default function Tracking() {
       </Problem>
     );
   const notices = Object.entries(saved.data.notifications).sort(
-    (a, b) => Number(a[1].read) - Number(b[1].read) || b[1].time - a[1].time,
+    (a, b) => b[1].time - a[1].time,
   );
   const followed = [
     ...Object.entries(saved.data.releases).map(([key, item]) => ({
@@ -589,7 +624,7 @@ export default function Tracking() {
     })),
   ].sort((a, b) => b.item.save_time - a.item.save_time);
   return (
-    <div className="track-stack">
+    <div className="track-stack track-dashboard">
       {saved.isRefetchError && (
         <Problem retry={saved.refetch}>
           {t(
@@ -598,70 +633,96 @@ export default function Tracking() {
           )}
         </Problem>
       )}
-      <section className="track-panel">
-        <h2>
+      <section className="track-panel" aria-labelledby="track-updates">
+        <h2 id="track-updates">
           <Bell size={20} aria-hidden />
           {t("更新通知", "Updates")}
         </h2>
+        <ActionFeedback action={read} />
         {notices.length ? (
-          <ul className="track-list">
+          <ul className="track-list track-dashboard-list">
             {notices.map(([key, n]) => {
+              const series = n.type === "episodes";
+              const playable = series && canPlay(n.titleKey, allowed);
+              const eventDate = new Date(n.time);
               const what =
-                n.type === "episodes"
+                series
                   ? t(
-                      `更新至 ${n.latest} 集（新增 ${(n.latest ?? 0) - (n.previous ?? 0)} 集）`,
-                      `Now ${n.latest} ${n.latest === 1 ? "episode" : "episodes"} (${(n.latest ?? 0) - (n.previous ?? 0)} new)`,
+                      `新增 ${(n.latest ?? 0) - (n.previous ?? 0)} 集 · 共 ${n.latest} 集`,
+                      `${(n.latest ?? 0) - (n.previous ?? 0)} new · ${n.latest} ${n.latest === 1 ? "episode" : "episodes"}`,
                     )
                   : n.type === "release"
                     ? t("已上映", "Released")
                     : t("日历提醒", "Calendar reminder");
+              const playLabel = n.episode
+                ? t(`播放第 ${n.episode} 集`, `Play episode ${n.episode}`)
+                : t("查看剧集", "View series");
+              const markLabel = n.read ? t("已读", "Read") : t("标为已读", "Mark as read");
               return (
                 <li key={key} className={n.read ? undefined : "track-unread"}>
                   <div className="track-info">
-                    {n.type === "episodes" && allowed?.has(n.titleKey.split("+")[0]) ? (
-                      <Link className="track-title" to={play(n.titleKey)}>
-                        {n.title}
-                      </Link>
-                    ) : (
-                      <strong>{n.title}</strong>
-                    )}
+                    <strong dir="auto">{n.title}</strong>
                     <small>
-                      {[what, n.source_name, friendlyDate(n.date, lang)]
+                      {[
+                        what,
+                        n.source_name,
+                        friendlyDate(n.date, lang),
+                        series && allowed && !playable && t("片源不可用", "Source unavailable"),
+                      ]
                         .filter(Boolean)
                         .join(" · ")}
                     </small>
-                    {n.time > 0 && (
-                      <time dateTime={new Date(n.time).toISOString()}>
-                        {new Date(n.time).toLocaleString(
-                          lang === "zh" ? "zh-CN" : "en",
-                          {
-                            month: "short",
-                            day: "numeric",
-                            hour: "numeric",
-                            minute: "2-digit",
-                          },
-                        )}
+                    {n.time > 0 && !Number.isNaN(eventDate.valueOf()) && (
+                      <time dateTime={eventDate.toISOString()}>
+                        {eventDate.toLocaleString(lang === "zh" ? "zh-CN" : "en", {
+                          month: "short",
+                          day: "numeric",
+                          hour: "numeric",
+                          minute: "2-digit",
+                        })}
                       </time>
                     )}
                   </div>
-                  {n.read ? (
-                    <small>{t("已读", "Read")}</small>
-                  ) : (
+                  <div className="track-actions">
+                    {playable ? (
+                      <Link
+                        className="secondary"
+                        to={play(n.titleKey, n.episode)}
+                        aria-label={`${playLabel} · ${n.title}`}
+                      >
+                        <Play size={15} aria-hidden />
+                        {playLabel}
+                      </Link>
+                    ) : !series && (
+                      <Link
+                        className="secondary"
+                        to={query("/search", { q: n.title })}
+                        aria-label={`${t("搜索片库", "Search library")} · ${n.title}`}
+                      >
+                        <Search size={15} aria-hidden />
+                        {t("搜索片库", "Search library")}
+                      </Link>
+                    )}
                     <button
-                      className="secondary"
-                      disabled={action.isPending}
-                      aria-label={`${t("标为已读", "Mark as read")} · ${n.title}`}
-                      onClick={() =>
-                        action.mutate({
+                      type="button"
+                      className="text-action track-read"
+                      data-read={n.read || undefined}
+                      aria-disabled={n.read || read.isPending}
+                      tabIndex={n.read ? -1 : undefined}
+                      aria-label={`${markLabel} · ${n.title}`}
+                      onClick={() => {
+                        if (n.read || read.isPending) return;
+                        read.mutate({
                           url: `${tracking}/read`,
                           method: "PUT",
                           body: { key, revision: n.revision },
-                        })
-                      }
+                        });
+                      }}
                     >
-                      {t("标为已读", "Mark as read")}
+                      {n.read && <Check size={15} aria-hidden />}
+                      {markLabel}
                     </button>
-                  )}
+                  </div>
                 </li>
               );
             })}
@@ -669,29 +730,31 @@ export default function Tracking() {
         ) : (
           <p>
             {t(
-              "暂无更新。每 30 分钟检查一次已关注的片名。",
-              "No updates yet. Followed titles are checked every 30 minutes.",
+              "暂无更新。关注剧集或添加上映提醒后，有新动态会显示在这里。",
+              "Updates appear here when a series you follow adds episodes or a title you track is released.",
             )}
           </p>
         )}
       </section>
-      <section className="track-panel">
+      <section className="track-panel" aria-labelledby="track-following">
         <div className="track-head">
-          <h2>
+          <h2 id="track-following" tabIndex={-1} ref={followingHeading}>
             <CalendarDays size={20} aria-hidden />
             {t("已关注", "Following")}
           </h2>
           <button
+            type="button"
             className="secondary"
             aria-expanded={picker}
             aria-controls="release-picker"
-            onClick={() => setPicker(!picker)}
+            onClick={() => setPicker((open) => !open)}
           >
             {picker
               ? t("收起日历", "Close calendar")
               : t("从日历添加", "Add from calendar")}
           </button>
         </div>
+        <ActionFeedback action={unfollow} />
         {picker && (
           <section id="release-picker" className="track-stack">
             <h3>{t("发行日历", "Release calendar")}</h3>
@@ -699,11 +762,11 @@ export default function Tracking() {
           </section>
         )}
         {followed.length ? (
-          <ul className="track-list">
+          <ul className="track-list track-dashboard-list">
             {followed.map(({ key, item, type }) => (
               <li key={`${type}:${key}`}>
                 <div className="track-info">
-                  <strong>{item.title}</strong>
+                  <strong dir="auto">{item.title}</strong>
                   <small>
                     {[
                       item.source_name,
@@ -714,37 +777,55 @@ export default function Tracking() {
                           )
                         : friendlyDate(item.releaseDate, lang) ||
                           t("日期待定", "Date to be announced"),
+                      type === "series" && allowed && !canPlay(key, allowed) &&
+                        t("片源不可用", "Source unavailable"),
                     ]
                       .filter(Boolean)
                       .join(" · ")}
                   </small>
                 </div>
-                <button
-                  className="text-action"
-                  disabled={action.isPending}
-                  aria-label={`${t("取消关注", "Unfollow")} · ${item.title}`}
-                  onClick={() =>
-                    action.mutate({
-                      url: query(`${tracking}/${type}`, { key }),
-                      method: "DELETE",
-                    })
-                  }
-                >
-                  {t("取消关注", "Unfollow")}
-                </button>
+                <div className="track-actions">
+                  {type === "series" && canPlay(key, allowed) && (
+                    <Link
+                      className="secondary"
+                      to={play(key)}
+                      aria-label={`${t("查看剧集", "View series")} · ${item.title}`}
+                    >
+                      {t("查看剧集", "View series")}
+                    </Link>
+                  )}
+                  <button
+                    type="button"
+                    className="text-action"
+                    aria-disabled={unfollow.isPending}
+                    aria-label={`${t("取消关注", "Unfollow")} · ${item.title}`}
+                    onClick={(event) => {
+                      if (unfollow.isPending) return;
+                      const control = event.currentTarget;
+                      unfollow.mutate(
+                        { url: query(`${tracking}/${type}`, { key }), method: "DELETE" },
+                        { onSuccess: () => {
+                          if (document.activeElement === control || document.activeElement === document.body)
+                            followingHeading.current?.focus();
+                        } },
+                      );
+                    }}
+                  >
+                    {t("取消关注", "Unfollow")}
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
         ) : (
           <p>
             {t(
-              "从发行日历添加上映提醒，或在观看记录中追踪新集。",
-              "Add a premiere from the calendar or follow new episodes from watch history.",
+              "在播放页关注剧集，或从日历添加上映提醒。",
+              "Follow a series from its player or add a premiere from the calendar.",
             )}
           </p>
         )}
       </section>
-      <ActionFeedback action={action} />
     </div>
   );
 }

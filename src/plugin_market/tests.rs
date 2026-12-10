@@ -893,6 +893,125 @@ async fn hls_filters_first_play_and_learns_from_real_cms_works() {
     } else {
         (base, raw)
     };
+    let settings_path = "/api/hls-ad-filter/settings?expectedUser=root";
+    let (settings, _) = request(
+        &app,
+        Method::GET,
+        settings_path,
+        &cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let settings: Value = serde_json::from_str(&settings).unwrap();
+    assert_eq!(settings["automatic"], true);
+    assert_eq!(settings["keywordPreset"], false);
+    assert_eq!(settings["rules"], json!([]));
+    if settings["keywordPresetSupported"] == true {
+        request(
+            &app,
+            Method::PUT,
+            settings_path,
+            &cookie,
+            json!({"automatic":false,"keywordPreset":true,"rules":[]}),
+            StatusCode::OK,
+        )
+        .await;
+        let fixture = concat!(
+            "#EXTM3U\n#EXTINF:4,\nmain.ts\n",
+            "#EXT-X-DISCONTINUITY\n#EXTINF:4,\n/ADS/second.ts?signature=abc%2B\n",
+            "#EXT-X-DISCONTINUITY\n#EXTINF:4,\nnext.ts?signature=def%2B\n#EXT-X-ENDLIST\n"
+        );
+        let filter = hls::Filter::load(&state, "root").await.unwrap();
+        let (filtered, _) = filter
+            .clean(
+                &state,
+                hls::Media {
+                    user: "root",
+                    source: &asset.source,
+                    source_revision: &asset.source_revision,
+                    episode: None,
+                },
+                fixture,
+                &base,
+            )
+            .await;
+        let filtered = filtered.unwrap();
+        assert_eq!(filtered.matches("#EXTINF:").count(), 2);
+        assert!(filtered.contains("#EXT-X-DISCONTINUITY\n#EXTINF:4,\nnext.ts?signature=def%2B"));
+        let (body, headers) = hls(&app, &cookie, original).await;
+        assert_eq!(body.matches("#EXTINF:").count(), 800);
+        assert!(!headers.contains_key("x-lune-hls-ad-skipped"));
+        eprintln!(
+            "PASS built-in keywords: removed /ADS/ in the fixture and kept all 800 segments in the unmatched real sample"
+        );
+    }
+    if settings["manualSupported"] == true {
+        let urls: Vec<_> = raw
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect();
+        // Match one ad segment by its URL path regex and the next by a literal.
+        let regex = regex::escape(base.join(urls[89]).unwrap().path());
+        let literal = base.join(urls[90]).unwrap().path().to_owned();
+        let save = |automatic, source: &str| {
+            request(
+                &app,
+                Method::PUT,
+                settings_path,
+                &cookie,
+                json!({"automatic":automatic,"rules":[
+                    {"source":source,"kind":"regex","pattern":format!("{regex}(?:[?#]|$)")},
+                    {"source":source,"kind":"contains","pattern":literal},
+                ]}),
+                StatusCode::OK,
+            )
+        };
+        save(false, "different-source").await;
+        let (body, headers) = hls(&app, &cookie, original).await;
+        assert_eq!(body.matches("#EXTINF:").count(), 800);
+        assert!(!headers.contains_key("x-lune-hls-ad-skipped"));
+
+        save(false, "ffzyapi.com").await;
+        let (body, headers) = hls(&app, &cookie, original).await;
+        assert_eq!(body.matches("#EXTINF:").count(), 798);
+        assert_eq!(headers["x-lune-hls-ad-skipped"], "1");
+        toggle(HLS, false).await;
+        let (body, headers) = hls(&app, &cookie, original).await;
+        assert_eq!(body.matches("#EXTINF:").count(), 800);
+        assert!(!headers.contains_key("x-lune-hls-ad-skipped"));
+        toggle(HLS, true).await;
+
+        save(true, "ffzyapi.com").await;
+        let (body, headers) = hls(&app, &cookie, original).await;
+        assert_eq!(body.matches("#EXTINF:").count(), 791);
+        assert_eq!(headers["x-lune-hls-ad-skipped"], "1");
+        let extra = base.join(urls[10]).unwrap().path().to_owned();
+        request(
+            &app,
+            Method::PUT,
+            settings_path,
+            &cookie,
+            json!({"automatic":true,"rules":[{"source":"ffzyapi.com","kind":"contains","pattern":extra}]}),
+            StatusCode::OK,
+        )
+        .await;
+        let (body, headers) = hls(&app, &cookie, original).await;
+        assert_eq!(body.matches("#EXTINF:").count(), 790);
+        assert_eq!(headers["x-lune-hls-ad-skipped"], "1");
+        request(
+            &app,
+            Method::PUT,
+            settings_path,
+            &cookie,
+            json!({"automatic":true,"rules":[]}),
+            StatusCode::OK,
+        )
+        .await;
+        eprintln!(
+            "PASS manual rules: 800 on another source, 798 in manual-only mode, 800 with plugin off, 791 with overlapping results and 790 with one additional match"
+        );
+    }
     let mut position = 0;
     let single = raw
         .lines()

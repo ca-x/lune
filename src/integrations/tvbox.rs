@@ -278,8 +278,7 @@ async fn cms(sites: Vec<Site>, source: &str, query: CmsQuery) -> Result<Json<Val
         response["class"] = json!(
             classes
                 .iter()
-                .filter(|c| site.include_adult_categories
-                    || !c["type_name"].as_str().is_some_and(catalog::adult_category))
+                .filter(|c| site.include_adult_categories || !catalog::adult_item(c))
                 .map(|c| project(c, &["type_id", "type_pid", "type_name"]))
                 .collect::<Vec<_>>()
         );
@@ -289,8 +288,7 @@ async fn cms(sites: Vec<Site>, source: &str, query: CmsQuery) -> Result<Json<Val
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|v| site.include_adult_categories
-                || !v["type_name"].as_str().is_some_and(catalog::adult_category))
+            .filter(|v| site.include_adult_categories || !catalog::adult_item(v))
             .map(|v| project(
                 v,
                 &[

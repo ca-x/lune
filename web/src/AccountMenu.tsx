@@ -10,6 +10,7 @@ import { usePluginEnabled } from "./plugins";
 import { Link, useLocation } from "react-router-dom";
 import {
   ArrowLeft,
+  Bell,
   Check,
   ChevronRight,
   Clapperboard,
@@ -40,11 +41,14 @@ import {
 import { Button, Problem } from "./ui";
 import { useApi, type Session } from "./api";
 import { ProfileAvatar, ProfileName } from "./ProfileIdentity";
+import { useViewPreferences } from "./viewPreferences";
+import { useTracking } from "./Tracking";
 
 function AppearanceChoices() {
   const t = useText(),
     mode = useMode(),
     palette = usePalette(),
+    views = useViewPreferences(),
     id = useId();
   const modes: [ThemeMode, string][] = [
     ["system", t("跟随系统", "System")],
@@ -55,6 +59,24 @@ function AppearanceChoices() {
     ["moon", t("月光", "Moonlight")],
     ["tide", t("潮汐", "Tide")],
     ["amber", t("琥珀", "Amber")],
+  ];
+  const layouts = [
+    {
+      name: "catalogView",
+      label: t("片库视图", "Library view"),
+      alternate: t("海报墙", "Poster wall"),
+      active: views?.overrides.catalogView ?? null,
+      mode: "posters",
+      choose: (enabled: boolean | null) => views?.choose({ setting: "catalogView", mode: enabled === null ? null : enabled ? "posters" : "standard" }),
+    },
+    {
+      name: "playerView",
+      label: t("播放页布局", "Player layout"),
+      alternate: t("简洁", "Compact"),
+      active: views?.overrides.playerView ?? null,
+      mode: "compact",
+      choose: (enabled: boolean | null) => views?.choose({ setting: "playerView", mode: enabled === null ? null : enabled ? "compact" : "standard" }),
+    },
   ];
   return (
     <>
@@ -92,6 +114,29 @@ function AppearanceChoices() {
           ))}
         </div>
       </fieldset>
+      {views && layouts.map(({ name, label, alternate, active, mode, choose }) => (
+        <fieldset key={name}>
+          <legend>{label}</legend>
+          <div className="mode-options">
+            {[
+              { value: null, name: t("跟随站点", "Follow site") },
+              { value: "standard", name: t("标准", "Standard") },
+              { value: mode, name: alternate },
+            ].map((option) => (
+              <label key={String(option.value)}>
+                <input
+                  type="radio"
+                  name={`${id}-${name}`}
+                  checked={active === option.value}
+                  disabled={views.disabled}
+                  onChange={() => choose(option.value === null ? null : option.value === mode)}
+                />
+                <span>{option.name}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      ))}
     </>
   );
 }
@@ -183,7 +228,9 @@ function AccountPanel({
   logout,
   error,
   pointer,
-}: AccountProps & { pointer: boolean }) {
+  unread,
+  unreadLabel,
+}: AccountProps & { pointer: boolean; unread: number; unreadLabel: string }) {
   const t = useText(),
     [appearance, setAppearance] = useState(false);
   const nas = usePluginEnabled("nas-library");
@@ -266,6 +313,21 @@ function AccountPanel({
                 className="account-trailing"
                 aria-hidden
               />
+            </Link>
+            <Link
+              className="account-action"
+              to="/play-stats?section=tracking"
+              aria-current={current("/play-stats", "tracking")}
+              onClick={close}
+            >
+              <Bell size={18} aria-hidden />
+              {t("追更与提醒", "Reminders")}
+              {unread > 0 && (
+                <>
+                  <span className="account-trailing account-unread-count" aria-hidden="true">{unread}</span>
+                  <span className="sr-only"> {unreadLabel}</span>
+                </>
+              )}
             </Link>
             <AccountGroup title={t("偏好设置", "Preferences")}>
               <Link
@@ -384,11 +446,16 @@ function AccountPanel({
 export function AccountMenu(props: AccountProps) {
   const t = useText(),
     [pointer, setPointer] = useState(false);
+  const inbox = useTracking();
+  const unread = Object.values(inbox.data?.notifications ?? {}).filter((notice) => !notice.read).length;
+  const description = useId();
+  const unreadLabel = t(`${unread} 条未读提醒`, `${unread} unread ${unread === 1 ? "reminder" : "reminders"}`);
   return (
     <DialogTrigger>
       <Button
-        className="icon-btn"
+        className="icon-btn account-menu-trigger"
         aria-label={t("账户菜单", "Account menu")}
+        aria-describedby={unread > 0 ? description : undefined}
         onPress={(event) =>
           setPointer(
             event.pointerType !== "keyboard" && event.pointerType !== "virtual",
@@ -396,9 +463,15 @@ export function AccountMenu(props: AccountProps) {
         }
       >
         <ProfileAvatar user={props.user} size={24} />
+        {unread > 0 && (
+          <>
+            <span className="account-unread-dot" aria-hidden="true" />
+            <span id={description} className="sr-only">{unreadLabel}</span>
+          </>
+        )}
       </Button>
       <Popover className="settings-popover" placement="bottom end" offset={6}>
-        <AccountPanel {...props} pointer={pointer} />
+        <AccountPanel {...props} pointer={pointer} unread={unread} unreadLabel={unreadLabel} />
       </Popover>
     </DialogTrigger>
   );

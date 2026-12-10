@@ -14,6 +14,7 @@ import { setParallelSources, setStreamStrategy, useParallelSources } from "./par
 import { streamStrategy, type BufferStatus, type StreamStrategy } from "./streamPolicy";
 import { audioChoices, selectAudio, watchAudio } from "./audio";
 import { PictureFit } from "./PlayerStage";
+import { IosDeviceControls } from "./IosDeviceControls";
 export function PlaybackPanel({
   video,
   mirror,
@@ -124,6 +125,7 @@ export function PlaybackPanel({
               </select>
             </label>
           )}
+          <IosDeviceControls t={t} />
         </div>
       </section>
       <section className="pt-group" aria-labelledby={`${hints}-network`}>

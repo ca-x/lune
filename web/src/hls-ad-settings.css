@@ -1,0 +1,161 @@
+.hls-settings {
+  display: grid;
+  gap: clamp(1.25rem, 3vw, 2rem);
+  max-inline-size: 53rem;
+  margin-inline: auto;
+}
+.hls-settings-header {
+  display: grid;
+  justify-items: start;
+  gap: 0.3rem;
+}
+.hls-back {
+  min-block-size: 44px;
+  padding-inline: 0;
+}
+.hls-option-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.85rem;
+}
+.hls-option + .hls-option {
+  border-block-start: 1px solid var(--line);
+}
+.hls-option .plugin-toggle {
+  min-block-size: 4rem;
+}
+.hls-option .plugin-label small {
+  font-size: 0.86rem;
+}
+.hls-option .plugin-toggle[data-disabled] {
+  cursor: default;
+}
+.hls-option .plugin-toggle[data-disabled] .plugin-switch {
+  opacity: 0.55;
+}
+.hls-settings-form,
+.hls-rules {
+  min-inline-size: 0;
+  display: grid;
+  gap: 0.85rem;
+}
+.hls-rules {
+  padding-block: 1.1rem 0.2rem;
+}
+.hls-rule-heading,
+.hls-save-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem 0.9rem;
+}
+.hls-rule-heading {
+  align-items: start;
+  justify-content: space-between;
+}
+.hls-rule-heading p {
+  margin-block-start: 0.35rem;
+  font-size: 0.9rem;
+}
+.hls-rule-heading button,
+.hls-save-actions button,
+.hls-rule-notice a {
+  min-block-size: 44px;
+}
+.hls-rule-notice,
+.hls-rule-empty {
+  background: var(--panel);
+  border: 1px dashed var(--line);
+  border-radius: 0.7rem;
+  padding: 1rem;
+  max-inline-size: none;
+}
+.hls-rule-notice .text-action {
+  margin-block-end: -0.35rem;
+  padding-inline: 0;
+}
+.hls-rule-list {
+  display: grid;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  gap: 0.7rem;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hls-rule-list > li {
+    transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+  }
+  @starting-style {
+    .hls-rule-list > li { opacity: 0.72; transform: translateY(4px); }
+  }
+}
+.hls-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1.35fr) auto;
+  align-items: end;
+  gap: 0.65rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+  background: var(--panel);
+}
+.hls-rule label {
+  display: grid;
+  gap: 0.3rem;
+  min-inline-size: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 560;
+}
+.hls-rule input,
+.hls-rule select {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 48px;
+  padding-inline: 0.65rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--muted) 73%, var(--bg));
+  border-radius: 0.55rem;
+  font-size: 1rem;
+  font-weight: 450;
+}
+.hls-rule input[aria-invalid="true"] {
+  border-color: var(--issue);
+}
+.hls-rule-remove.icon-btn {
+  inline-size: 48px;
+  block-size: 48px;
+}
+.hls-rule-error {
+  grid-column: 1 / -1;
+  color: var(--issue);
+  font-size: 0.85rem;
+}
+.hls-save-actions,
+.hls-save-hint {
+  margin-block-start: 0.35rem;
+}
+.hls-save-hint {
+  font-size: 0.88rem;
+}
+@media (max-width: 570px) {
+  .hls-rule {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .hls-rule label {
+    grid-column: span 2;
+  }
+  .hls-rule .hls-rule-pattern {
+    grid-column: span 3;
+  }
+  .hls-rule[disabled] .hls-rule-pattern:not(:has(+ button)) {
+    grid-column: 1 / -1;
+  }
+  .hls-rule-remove.icon-btn {
+    grid-column: 4;
+    justify-self: end;
+  }
+}

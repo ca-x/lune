@@ -637,4 +637,5 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/plugins/market", get(list).post(install))
         .route("/api/plugins/market/{id}", delete(remove))
+        .merge(hls::settings::routes())
 }

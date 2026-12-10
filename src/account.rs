@@ -1,6 +1,7 @@
 //! Account credentials, revocable browser sessions and authenticated personal data.
 
 mod admin;
+pub(crate) mod appearance;
 mod backup;
 mod credentials;
 mod deployment;
@@ -95,6 +96,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(profile::routes())
         .merge(home_douban::routes())
         .merge(home_layout::routes())
+        .merge(appearance::routes())
         .merge(live::routes())
         .merge(parental::routes())
         .merge(library::routes())

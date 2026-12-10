@@ -37,8 +37,11 @@ def make_clip(path):
     return path.read_bytes()
 
 
-def session(browser, origin, clip, hold_episode=None, locale="en-US"):
-    ctx = browser.new_context(locale=locale, service_workers="block")
+def session(browser, origin, clip, hold_episode=None, locale="en-US", site_defaults=None, view_preferences=None,
+            context_options=None, init_script=None, detail_patch=None, watch_together=False):
+    ctx = browser.new_context(locale=locale, service_workers="block", **(context_options or {}))
+    if init_script:
+        ctx.add_init_script(init_script)
     page = ctx.new_page()
     page.set_default_timeout(5000)
     errors = []
@@ -52,13 +55,16 @@ def session(browser, origin, clip, hold_episode=None, locale="en-US"):
     ]
     films[-1]["title"] = "Keyboard fixture"
     films.append({**films[-1], "source": "archive", "source_name": "Archive"})
+    if view_preferences is None:
+        view_preferences = {"catalogView": None, "playerView": None}
+    series = {}
 
     def serve_api(route):
         url = urlsplit(route.request.url)
         requested_source = parse_qs(url.query).get("source", [None])[0]
         values = {
             "/api/session": {"username": "browser-test", "role": "user"},
-            "/api/server-config": {"SiteName": "Lune", "FluidSearch": False},
+            "/api/server-config": {"SiteName": "Lune", "FluidSearch": False, "viewDefaults": site_defaults},
             "/api/plugins": {"plugins": [{"id": "cms:local", "kind":"playback", "name":"Fixture", "enabled":True}, {"id":"cms:archive", "kind":"playback", "name":"Archive", "enabled":True}, {"id":"smart-source", "kind":"tool", "enabled":True}]},
             "/api/sources": [{"key": "local", "name": "Fixture"}, {"key": "archive", "name": "Archive"}],
             "/api/search": {"results": [f for f in films if not requested_source or f["source"] == requested_source]},
@@ -69,11 +75,37 @@ def session(browser, origin, clip, hold_episode=None, locale="en-US"):
                 "episodes_titles": ["01", "02", "03"],
                 "id": "1",
                 "title": "Keyboard fixture",
+                "desc": "Playback layout test description.",
                 "episodes": [f"/clip-{i}.mp4" for i in range(1, 4)],
             },
             "/api/player-tools/capabilities": {"danmu": True, "download": True},
             "/api/skipconfigs": {"config": {"title": "Restored without segments"}},
+            "/api/video-cache": {"jobs": []},
+            "/api/user/view-preferences": view_preferences,
+            "/api/tracking": {"series": series, "releases": {}, "notifications": {}},
         }
+        if url.path == "/api/tracking/series":
+            fields = parse_qs(url.query)
+            assert fields.get("expectedUser") == ["browser-test"]
+            key = fields["key"][0]
+            assert key == "local+1"
+            if route.request.method == "PUT":
+                assert not route.request.post_data
+                series[key] = {"title": values["/api/detail"]["title"], "episodes": 3}
+            elif route.request.method == "DELETE":
+                del series[key]
+            else:
+                raise AssertionError(route.request.method)
+            values[url.path] = {"success": True}
+        if url.path == "/api/detail" and detail_patch:
+            values[url.path].update(detail_patch)
+        if url.path == "/api/plugins" and watch_together:
+            values[url.path]["plugins"].append({"id": "watch-together", "kind": "tool", "enabled": True})
+        if url.path == "/api/user/view-preferences":
+            assert parse_qs(url.query).get("expectedUser") == ["browser-test"]
+            if route.request.method == "PATCH":
+                change = route.request.post_data_json
+                view_preferences[change["setting"]] = change["mode"]
         if url.path == "/api/episode-skip-config":
             episode_id = parse_qs(url.query)["id"][0]
             values[url.path] = (
@@ -238,6 +270,187 @@ def change_episode(browser, origin, clip, start, key, end):
     ctx.close()
 
 
+def appearance_layouts(browser, origin, clip):
+    saved = {"catalogView": None, "playerView": None}
+    ctx, page, video, errors = session(browser, origin, clip, view_preferences=saved)
+    toggle = page.get_by_role("button", name="Compact playback", exact=True)
+    expect(toggle).to_have_attribute("aria-pressed", "false")
+    page.wait_for_function('document.querySelector("video").seekable.length > 0')
+    video.evaluate("v => { window.layoutTestVideo = v; v.currentTime = 20; v.pause(); }")
+    page.wait_for_function('!document.querySelector("video").seeking')
+    toggle.press("Space")
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    assert video.evaluate("v => v === window.layoutTestVideo && v.paused && Math.abs(v.currentTime - 20) < 0.2")
+    description = page.get_by_text("Playback layout test description.")
+    expect(description).to_be_hidden()
+    page.locator(".cinema-about summary").press("Enter")
+    expect(description).to_be_visible()
+    expect(page.get_by_role("button", name="Episode 2", exact=True)).to_be_visible()
+
+    page.goto(f"{origin}/search?q=Keyboard&source=local")
+    posters = page.get_by_role("button", name="Poster wall", exact=True)
+    expect(posters).to_have_attribute("aria-pressed", "false")
+    grid = page.locator(".search-results .poster-grid").first
+    before = grid.evaluate("grid => getComputedStyle(grid).gridTemplateColumns")
+    posters.press("Space")
+    expect(posters).to_have_attribute("aria-pressed", "true")
+    assert grid.evaluate("grid => getComputedStyle(grid).gridTemplateColumns") != before
+    page.reload()
+    expect(posters).to_have_attribute("aria-pressed", "true")
+
+    page.goto(f"{origin}/play?source=local&id=1")
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    toggle.click()
+    expect(description).to_be_visible()
+    assert saved == {"catalogView": "posters", "playerView": "standard"}
+    assert not errors, errors
+    ctx.close()
+
+    ctx, page, _, errors = session(browser, origin, clip, site_defaults={"catalogView": "standard", "playerView": "compact"}, view_preferences=saved)
+    expect(page.get_by_role("button", name="Compact playback", exact=True)).to_have_attribute("aria-pressed", "false")
+    page.get_by_role("button", name="Account menu", exact=True).click()
+    page.get_by_role("button", name="Appearance", exact=True).click()
+    layout = page.get_by_role("group", name="Player layout", exact=True)
+    expect(layout.get_by_role("radio", name="Standard", exact=True)).to_be_checked()
+    layout.get_by_role("radio", name="Follow site", exact=True).press("Space")
+    expect(layout.get_by_role("radio", name="Follow site", exact=True)).to_be_checked()
+    assert saved == {"catalogView": "posters", "playerView": None}
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("button", name="Compact playback", exact=True)).to_have_attribute("aria-pressed", "true")
+    assert not errors, errors
+    ctx.close()
+
+
+def lazycat_device_levels(browser, origin, clip):
+    bridge = """
+        window.levelCalls = [];
+        window.nativeVolume = .42;
+        window.nativeBrightness = .35;
+        window.webkit = {messageHandlers: {
+          GetDeviceVolume: {postMessage: async () => {
+            levelCalls.push(['read volume']);
+            return nativeVolume;
+          }},
+          SetDeviceVolume: {postMessage: ({params: [next]}) => {
+            levelCalls.push(['write volume', next]);
+            nativeVolume = next;
+          }},
+          GetScreenBrightness: {postMessage: ({funcUniqueID}) => {
+            levelCalls.push(['read brightness']);
+            setTimeout(() => window.lzcAppSdk_sendCallBackFunc(funcUniqueID, nativeBrightness), 0);
+          }},
+          SetScreenBrightness: {postMessage: async ({params: [next]}) => {
+            levelCalls.push(['write brightness', next]);
+            throw new Error('Host rejected brightness change');
+          }},
+        }};
+    """
+    for suffix in ("Lazycat_103", "Lazycat_101", ""):
+        ctx, page, video, errors = session(browser, origin, clip, context_options={
+            "user_agent": f"Mozilla/5.0 {suffix}", "is_mobile": True, "has_touch": True,
+            "viewport": {"width": 390, "height": 844},
+        }, init_script=bridge)
+        assert page.evaluate("levelCalls") == []
+        settings = page.get_by_role("button", name="Player settings", exact=True)
+        settings.click()
+        picture = page.get_by_role("region", name="Picture and sound", exact=True)
+        expect(picture).to_be_visible()
+        volume = picture.get_by_role("group", name="System volume", exact=True)
+        brightness = picture.get_by_role("group", name="Screen brightness", exact=True)
+        if suffix == "Lazycat_103":
+            expect(volume.locator("output")).to_have_text("42%")
+            expect(brightness.locator("output")).to_have_text("35%")
+            assert sorted(page.evaluate("levelCalls")) == [["read brightness"], ["read volume"]]
+            video_volume = video.evaluate("v => v.volume")
+            increase = volume.get_by_role("button", name="Increase system volume")
+            assert increase.bounding_box()["width"] >= 44
+            assert increase.bounding_box()["height"] >= 44
+            increase.press("Space")
+            expect(volume.locator("output")).to_have_text("47%")
+            assert page.evaluate("nativeVolume") == 0.47
+            assert video.evaluate("v => v.volume") == video_volume
+            brightness.get_by_role("button", name="Decrease screen brightness").click()
+            expect(brightness.get_by_role("status").filter(has_text="Could not confirm")).to_be_visible()
+            expect(brightness.locator("output")).to_have_text("35%")
+            page.get_by_role("button", name="Close settings", exact=True).click()
+            page.evaluate("nativeVolume = 1; delete window.webkit.messageHandlers.SetScreenBrightness")
+            settings.click()
+            expect(volume.locator("output")).to_have_text("100%")
+            expect(increase).to_be_disabled()
+            expect(brightness).to_have_count(0)
+            assert page.evaluate("levelCalls.filter(([name]) => name.startsWith('write'))") == [
+                ["write volume", 0.47], ["write brightness", 0.3],
+            ]
+        else:
+            expect(volume).to_have_count(0)
+            expect(brightness).to_have_count(0)
+            assert page.evaluate("levelCalls") == []
+        assert not errors, errors
+        ctx.close()
+
+
+def phone_playback(browser, origin, clip):
+    title = "A very long film title stays inside the phone screen"
+    detail = {
+        "title": title,
+        "source_name": "A source with a long display name",
+        "episodes": [f"/clip-{n}.mp4" for n in range(1, 31)],
+        "episodes_titles": [f"A longer episode title with room to wrap {n}" for n in range(1, 31)],
+    }
+    ctx, page, video, errors = session(browser, origin, clip, detail_patch=detail, watch_together=True,
+                                      context_options={"viewport": {"width": 320, "height": 720},
+                                                       "is_mobile": True, "has_touch": True})
+    expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
+    for action in page.get_by_role("navigation", name="Title actions").locator("a, button").all():
+        bounds = action.bounding_box()
+        assert bounds and bounds["width"] >= 44 and bounds["height"] >= 44
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.locator(".cinema-episode-grid").evaluate("grid => getComputedStyle(grid).gridTemplateColumns.split(' ').length") == 1
+    switch = page.get_by_role("button", name="Switch source", exact=True)
+    switch.click()
+    expect(page.get_by_role("dialog")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(switch).to_be_focused()
+
+    page.wait_for_function('document.querySelector("video").seekable.length > 0')
+    video.evaluate("v => { window.phoneVideo = v; v.pause(); v.currentTime = 15; }")
+    page.wait_for_function('!document.querySelector("video").seeking')
+    compact = page.get_by_role("button", name="Compact playback", exact=True)
+    compact.click()
+    expect(compact).to_have_attribute("aria-pressed", "true")
+    assert video.evaluate("v => v === window.phoneVideo && v.paused && Math.abs(v.currentTime - 15) < 0.2")
+    follow = page.get_by_role("button", name="Follow episodes", exact=True)
+    expect(follow).to_have_attribute("aria-pressed", "false")
+    follow.press("Enter")
+    expect(follow).to_have_attribute("aria-pressed", "true")
+    expect(follow).to_have_attribute("aria-disabled", "false")
+    expect(follow).to_be_focused()
+    follow.press("Space")
+    expect(follow).to_have_attribute("aria-pressed", "false")
+    assert video.evaluate("v => v === window.phoneVideo && v.paused && Math.abs(v.currentTime - 15) < 0.2")
+
+    page.get_by_role("button", name="Player settings", exact=True).click()
+    tabs = page.get_by_role("group", name="Player settings", exact=True)
+    for tab in ("Skip", "Downloads", "Comments", "Playback"):
+        control = tabs.get_by_role("button", name=tab, exact=True)
+        control.click()
+        expect(control).to_have_attribute("aria-pressed", "true")
+        bounds = control.bounding_box()
+        assert bounds and bounds["width"] >= 44 and bounds["height"] >= 44
+    page.get_by_role("button", name="Close settings", exact=True).click()
+
+    page.get_by_role("button", name="Next episode 02", exact=True).click()
+    page.wait_for_url("**episode=2")
+    page.get_by_role("combobox", name="Episode range", exact=True).select_option("1")
+    later_episode = page.get_by_role("button", name="Episode 25 · A longer episode title with room to wrap 25", exact=True)
+    later_episode.click()
+    page.wait_for_url("**episode=25")
+    expect(later_episode).to_have_attribute("aria-current", "true")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert not errors, errors
+    ctx.close()
+
+
 def search_return(browser, origin, clip, zh=False):
     ctx, page, video, errors = session(browser, origin, clip, locale="zh-CN" if zh else "en-US")
     search = "/search?q=Keyboard&source=local"
@@ -288,7 +501,10 @@ if __name__ == "__main__":
         page_shortcuts(browser, origin, clip)
         change_episode(browser, origin, clip, 1, "Alt+ArrowRight", 2)
         change_episode(browser, origin, clip, 2, "Alt+ArrowLeft", 1)
+        appearance_layouts(browser, origin, clip)
+        lazycat_device_levels(browser, origin, clip)
+        phone_playback(browser, origin, clip)
         search_return(browser, origin, clip)
         search_return(browser, origin, clip, zh=True)
         browser.close()
-    print("Passed shortcuts, focus, restored presets, episodes, source switching and search POP.")
+    print("Passed playback shortcuts, focus, layouts, LazyCat device controls, episodes, source switching and search POP.")

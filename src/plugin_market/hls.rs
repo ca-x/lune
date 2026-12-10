@@ -1,4 +1,6 @@
 //! Site-scoped splice evidence. A snapshot is derived from committed observations.
+pub(crate) mod settings;
+
 use super::Module;
 use crate::{
     AppState, Error, account,
@@ -308,8 +310,8 @@ impl Stamp {
         self.mode.ends_with(":true")
     }
 
-    pub(crate) fn matches_mode(&self, filter: &Filter) -> bool {
-        self.mode == filter.mode() || (self.mode.is_empty() && !filter.probes())
+    pub(crate) fn matches_mode(&self, filter: &Filter, site: &str) -> bool {
+        self.mode == filter.mode(site) || (self.mode.is_empty() && filter.uses_legacy_mode(site))
     }
 }
 
@@ -318,18 +320,32 @@ pub(crate) struct Filter {
     module: Option<Arc<Module>>,
     advanced: bool,
     first_play: bool,
+    automatic_disabled: bool,
+    manual: BTreeMap<String, Vec<String>>,
+    keyword_preset: bool,
 }
 
 impl Filter {
     pub(crate) async fn load(state: &AppState, user: &str) -> Result<Self, Error> {
-        let module = super::hls_filter(state, user).await?;
-        let advanced = module.as_ref().is_some_and(|m| m.supports_learning())
-            && plugins::enabled(state, user, OPTION).await?;
-        let first_play = module.as_ref().is_some_and(|m| m.supports_first_play());
+        let Some(module) = super::hls_filter(state, user).await? else {
+            return Ok(Self::default());
+        };
+        let settings = settings::load(&state.db, user).await?;
+        let advanced = module.supports_learning() && plugins::enabled(state, user, OPTION).await?;
+        let first_play = module.supports_first_play();
+        let keyword_preset = settings.keyword_preset && module.supports_keyword_preset();
+        let manual = if module.supports_manual() {
+            settings.patterns()
+        } else {
+            BTreeMap::new()
+        };
         Ok(Self {
-            module,
+            module: Some(module),
             advanced,
             first_play,
+            automatic_disabled: !settings.automatic,
+            manual,
+            keyword_preset,
         })
     }
 
@@ -341,15 +357,40 @@ impl Filter {
         self.module.is_some()
     }
 
-    pub(crate) fn mode(&self) -> String {
+    fn uses_legacy_mode(&self, site: &str) -> bool {
+        !self.probes()
+            && !self.automatic_disabled
+            && !self.manual.contains_key(site)
+            && !self.keyword_preset
+    }
+
+    fn mode(&self, site: &str) -> String {
         self.module.as_ref().map_or(String::new(), |m| {
-            format!("{}:{}", m.revision(), self.advanced)
+            let automatic = !self.automatic_disabled;
+            let patterns = self.manual.get(site);
+            if automatic && patterns.is_none() && !self.keyword_preset {
+                return format!("{}:{}", m.revision(), self.advanced);
+            }
+            let mut hash = Sha256::new();
+            for pattern in patterns.into_iter().flatten() {
+                hash.update((pattern.len() as u64).to_be_bytes());
+                hash.update(pattern);
+            }
+            if self.keyword_preset {
+                hash.update(b"built-in-keywords/v1\0");
+            }
+            let rules = hash.finalize();
+            format!(
+                "{}:manual-v1:{automatic}:{rules:x}:{}",
+                m.revision(),
+                self.advanced
+            )
         })
     }
 
-    pub(crate) fn pending(&self) -> Stamp {
+    pub(crate) fn pending(&self, site: &str) -> Stamp {
         Stamp {
-            mode: self.mode(),
+            mode: self.mode(site),
             ..Stamp::default()
         }
     }
@@ -363,11 +404,11 @@ impl Filter {
         site: &str,
         source_revision: &str,
     ) -> bool {
-        if stamp.mode.is_empty() && enabled && !self.probes() {
+        if stamp.mode.is_empty() && enabled && self.uses_legacy_mode(site) {
             // The prior release stored only a boolean for basic mode.
             return self.enabled();
         }
-        if stamp.mode != self.mode() || enabled != self.enabled() {
+        if stamp.mode != self.mode(site) || enabled != self.enabled() {
             return false;
         }
         if !self.advanced || stamp.shapes.is_empty() {
@@ -385,16 +426,45 @@ impl Filter {
         input: &str,
         base: &Url,
     ) -> (Option<String>, Stamp) {
+        let site = &context.source.key;
+        let Some(module) = &self.module else {
+            return (None, self.pending(site));
+        };
+        let (automatic, stamp) = if self.automatic_disabled {
+            (None, self.pending(site))
+        } else {
+            self.clean_automatic(state, context, input, base, module)
+                .await
+        };
+        let patterns = self.manual.get(site).map(Vec::as_slice).unwrap_or_default();
+        let matched = if self.keyword_preset || !patterns.is_empty() {
+            module.clean_rules(
+                automatic.as_deref().unwrap_or(input),
+                base.as_str(),
+                patterns,
+                self.keyword_preset,
+            )
+        } else {
+            None
+        };
+        (matched.or(automatic), stamp)
+    }
+
+    async fn clean_automatic(
+        &self,
+        state: &AppState,
+        context: Media<'_>,
+        input: &str,
+        base: &Url,
+        module: &Module,
+    ) -> (Option<String>, Stamp) {
         let Media {
             user,
             source,
             source_revision,
             episode,
         } = context;
-        let mut stamp = self.pending();
-        let Some(module) = &self.module else {
-            return (None, stamp);
-        };
+        let mut stamp = self.pending(&source.key);
         let basic = || module.clean(input, base.as_str());
         let episode = episode.filter(|e| self.advanced && valid_work(&e.work) && e.number > 0);
         if !self.first_play && episode.is_none() {

@@ -260,10 +260,14 @@ async fn configured_services_call_only_the_configured_operations() {
             Json(json!({"choices":[{"message":{"content":"A recommendation"}}]}))
         }))
         .route("/cms",get(async |Query(q):Query<HashMap<String,String>>| {
-            if q["ac"]=="list" {return Json(json!({"class":[{"type_id":"8","type_name":"短剧精选"},{"type_id":2,"type_name":"电影"}]}));}
+            if q["ac"]=="list" {return Json(json!({"class":[{"type_id":"8","type_name":"短剧精选"},{"type_id":2,"type_name":"电影"},{"type_id":9,"type_name":"短剧·黑丝诱惑"}]}));}
             assert_eq!(q["ac"],"detail");assert_eq!(q["pg"],"1");
             assert!(q.get("wd").is_some_and(|w|w=="show")||q.get("t").is_some_and(|id|id=="8"));
-            Json(json!({"pagecount":"2","list":[{"type_id":8,"vod_name":"Drama","vod_id":"3"},{"type_id":2,"vod_name":"Other","vod_id":"4"}]}))
+            Json(json!({"pagecount":"2","list":[
+                {"type_id":8,"vod_name":"Drama","vod_id":"3","vod_class":"电影解说"},
+                {"type_id":2,"vod_name":"Other","vod_id":"4"},
+                {"type_id":8,"vod_name":"Restricted drama","vod_id":"5","certification":"Ｒ－１８"}
+            ]}))
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -443,6 +447,28 @@ fn tmdb_maps_tv_and_movie_dates_and_stops_at_the_last_page() {
     assert!(page.next.is_none());
     assert_eq!(page.items[0].date, "2026-09-16");
     assert_eq!(page.items[0].title, "Premiere");
+}
+
+#[test]
+fn top_charts_preserve_upstream_order_and_stop_at_250() {
+    let douban = json!({"total":250,"subject_collection_items":[
+        {"id":"323","title":"First","rating":{"value":9.4},"pic":{"normal":"https://img.doubanio.com/cover.jpg"}},
+        {"id":"123","title":"Second","rating":{"value":9.5}}
+    ]});
+    let first = catalogues::douban_page(&douban, 1, catalogues::DoubanList::Top250).unwrap();
+    assert_eq!(first.items[0].id, "323");
+    assert_eq!(first.items[0].rating, "9.4");
+    assert_eq!(first.next.as_deref(), Some("2"));
+    let douban_last = json!({"total":500,"subject_collection_items":(1..=20).map(|id| json!({"id":id,"title":"Film"})).collect::<Vec<_>>()});
+    let last = catalogues::douban_page(&douban_last, 13, catalogues::DoubanList::Top250).unwrap();
+    assert_eq!(last.items.len(), 10);
+    assert!(last.next.is_none());
+
+    let tmdb = json!({"total_pages":200,"results":(1..=20).map(|id| json!({"id": id, "name": "TV", "vote_average": 8.2})).collect::<Vec<_>>()});
+    let last = tmdb::title_results(&tmdb, catalogues::Media::Tv, 13, Some(10)).unwrap();
+    assert_eq!(last.items.len(), 10);
+    assert_eq!(last.items[9].url, "https://www.themoviedb.org/tv/10");
+    assert!(last.next.is_none());
 }
 
 #[test]

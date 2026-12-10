@@ -146,18 +146,29 @@
   .top .primary-nav:has(> a:nth-of-type(6)) a { padding-inline: 8px; }
 }
 @media (max-width: 690px) {
-  .bottom-nav {
-    gap: 3px;
-    padding: 5px max(5px, env(safe-area-inset-right)) max(5px, env(safe-area-inset-bottom)) max(5px, env(safe-area-inset-left));
+  :root {
+    scroll-padding-top: 62px;
+    scroll-padding-bottom: calc(59px + env(safe-area-inset-bottom, 0px));
   }
-  .bottom-nav a { border-radius: 12px; }
-  /* Optional destinations share the strip according to their translated label widths. */
-  .bottom-nav:has(> a:nth-child(6)) {
+  .bottom-nav {
     display: grid;
     grid-auto-flow: column;
-    grid-auto-columns: minmax(max-content, 1fr);
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 4px;
+    padding: 5px max(5px, env(safe-area-inset-right)) max(5px, env(safe-area-inset-bottom)) max(5px, env(safe-area-inset-left));
   }
-  .bottom-nav:has(> a:nth-child(6)) a { padding-inline: 2px; }
+  .bottom-nav a {
+    min-block-size: 48px;
+    gap: 3px;
+    padding-inline: 0;
+    border-radius: 10px;
+    font-size: clamp(0.75rem, 3.35vw, 0.8125rem);
+    line-height: 1.2;
+  }
+  .bottom-nav a[aria-current="page"] {
+    background: var(--soft);
+    box-shadow: none;
+  }
   .bottom-nav a[aria-current="page"] svg { stroke-width: 2.35; }
 }
 :is(.primary-nav, .bottom-nav, .toolbar, .account-panel, .profile-nav, .discovery-nav, .category-links, .admin-tabs) :is(a, button, [role="tab"]):focus-visible {

@@ -16,13 +16,13 @@ use crate::Error;
 
 type Transform = unsafe extern "C" fn(*const c_char) -> *mut c_char;
 type Clean = unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_char;
-type CleanObserved =
+type CleanWithData =
     unsafe extern "C" fn(*const c_char, *const c_char, *const c_char) -> *mut c_char;
 
 struct Learning {
     plan: Transform,
     observe: Clean,
-    clean: CleanObserved,
+    clean: CleanWithData,
     first_play: bool,
 }
 
@@ -41,6 +41,8 @@ pub(crate) struct Module {
     free: Free,
     revision: String,
     learning: Option<Learning>,
+    manual: Option<CleanWithData>,
+    rules: Option<CleanWithData>,
 }
 
 impl Module {
@@ -88,12 +90,32 @@ impl Module {
                 _ => None,
             };
             let free = *library.get(b"plugin_free\0").map_err(|_| invalid())?;
+            let manual = if matches!(capability, Capability::Hls) {
+                library
+                    .get(b"plugin_hls_clean_manual\0")
+                    .ok()
+                    .as_deref()
+                    .copied()
+            } else {
+                None
+            };
+            let rules = if matches!(capability, Capability::Hls) {
+                library
+                    .get(b"plugin_hls_clean_rules\0")
+                    .ok()
+                    .as_deref()
+                    .copied()
+            } else {
+                None
+            };
             Ok(Self {
                 _library: Some(library),
                 function,
                 free,
                 revision: format!("{:x}", Sha256::digest(bytes)),
                 learning,
+                manual,
+                rules,
             })
         }
     }
@@ -128,6 +150,14 @@ impl Module {
         self.learning.is_some()
     }
 
+    pub(super) fn supports_manual(&self) -> bool {
+        self.manual.is_some() || self.rules.is_some()
+    }
+
+    pub(super) fn supports_keyword_preset(&self) -> bool {
+        self.rules.is_some()
+    }
+
     pub(super) fn supports_first_play(&self) -> bool {
         self.learning
             .as_ref()
@@ -155,12 +185,39 @@ impl Module {
         base: &str,
         ranges: &[(usize, usize)],
     ) -> Option<String> {
+        self.clean_with_data(self.learning.as_ref()?.clean, raw, base, ranges)
+    }
+
+    pub(super) fn clean_rules(
+        &self,
+        raw: &str,
+        base: &str,
+        patterns: &[String],
+        keywords: bool,
+    ) -> Option<String> {
+        if let Some(clean) = self.rules {
+            #[derive(serde::Serialize)]
+            struct Rules<'a> {
+                patterns: &'a [String],
+                keywords: bool,
+            }
+            return self.clean_with_data(clean, raw, base, &Rules { patterns, keywords });
+        }
+        self.clean_with_data(self.manual?, raw, base, patterns)
+    }
+
+    fn clean_with_data(
+        &self,
+        clean: CleanWithData,
+        raw: &str,
+        base: &str,
+        data: &(impl serde::Serialize + ?Sized),
+    ) -> Option<String> {
         let input = CString::new(raw).ok()?;
         let base = CString::new(base).ok()?;
-        let data = CString::new(serde_json::to_vec(ranges).ok()?).ok()?;
-        let f = self.learning.as_ref()?.clean;
+        let data = CString::new(serde_json::to_vec(data).ok()?).ok()?;
         // SAFETY: All C strings remain valid until the call returns.
-        self.output(unsafe { f(input.as_ptr(), base.as_ptr(), data.as_ptr()) })
+        self.output(unsafe { clean(input.as_ptr(), base.as_ptr(), data.as_ptr()) })
     }
 
     pub(crate) fn normalize(&self, value: &str) -> Option<String> {
@@ -379,6 +436,8 @@ impl Runtime {
             free: unused_free,
             revision: String::new(),
             learning: None,
+            manual: None,
+            rules: None,
         });
         let row = Listing {
             id: PARENTAL.into(),

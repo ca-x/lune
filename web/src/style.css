@@ -667,6 +667,29 @@ html:lang(en) .brand {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--wall-column)), 1fr));
   gap: var(--wall-row-gap) var(--wall-column-gap);
 }
+:root[data-catalog-view="posters"] .workspace :is(.poster-grid, .discovery-grid-portrait) {
+  --wall-column: clamp(8rem, 16vw, 12.5rem);
+  --wall-column-gap: clamp(0.6rem, 1.4vw, 1.25rem);
+  --wall-row-gap: clamp(1rem, 2.5vw, 2rem);
+}
+:root[data-catalog-view="posters"] .workspace :is(.poster-grid .poster, .discovery-grid-portrait .discovery-art) {
+  border-radius: 0.45rem;
+  outline: 1px solid color-mix(in srgb, var(--line), transparent 25%);
+  outline-offset: -1px;
+}
+.workspace .poster-view-button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--soft);
+  border: 1px solid var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.poster-view-button, .cinema-view-button) > svg {
+    transition: transform 140ms var(--ease-out);
+  }
+  :is(.poster-view-button, .cinema-view-button):active > svg {
+    transform: scale(0.9);
+  }
+}
 .film-card {
   min-width: 0;
   display: flex;

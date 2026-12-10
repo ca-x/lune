@@ -148,7 +148,7 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
             </h2>
             <div className="art-lune-settings-nav" role="group" aria-label={settingsLabel}>
               {nav.map(({ id: page, short, Icon }) => (
-                <button key={page} type="button" aria-pressed={open === page} onClick={() => setOpen(page)}>
+                <button key={page} type="button" title={short} aria-pressed={open === page} onClick={() => setOpen(page)}>
                   <Icon size={16} aria-hidden />
                   <span>{short}</span>
                 </button>

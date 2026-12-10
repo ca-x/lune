@@ -9,10 +9,12 @@ import {
   ArrowRight,
   Clapperboard,
   CircleAlert,
+  GalleryHorizontalEnd,
   Play,
 } from "lucide-react";
 import { filmLink, safeMedia, type Film } from "./api";
 import { useLang, useText } from "./preferences";
+import { useViewPreferences } from "./viewPreferences";
 import { localizedSiteName, retranslateKnownMessage } from "./messages";
 import LoadingMascot from "./LoadingMascot";
 export function Button({
@@ -94,6 +96,20 @@ export function More({ to, children }: { to: string; children: ReactNode }) {
       {children}
       <ArrowRight size={16} />
     </Link>
+  );
+}
+export function PosterViewButton() {
+  const t = useText();
+  const views = useViewPreferences();
+  const posters = views?.views.catalogView === "posters";
+  const label = t("海报墙", "Poster wall");
+  if (!views) return null;
+  return (
+    <button type="button" className="icon-btn poster-view-button" aria-label={label} title={label}
+      aria-pressed={posters} disabled={views.disabled}
+      onClick={() => views.choose({ setting: "catalogView", mode: posters ? "standard" : "posters" })}>
+      <GalleryHorizontalEnd size={18} aria-hidden />
+    </button>
   );
 }
 export function Grid({

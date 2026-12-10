@@ -6,6 +6,7 @@ import { clearVideoTasks } from "./player-tools/videoDownloadTasks";
 export type Source = { key: string; name: string };
 export type Site = {
   providerRoutes?: Partial<import("./providerRoutes").SiteRoutes>;
+  viewDefaults?: Partial<import("./viewPreferences").ViewModes>;
   SiteName?: string;
   Version?: string;
   Announcement?: string;

@@ -21,12 +21,58 @@ fn keeps_longest_playable_route_and_first_tie() {
 
 #[test]
 fn reads_legacy_aliases_and_preserves_category_id_type() {
-    let payload =
-        json!({"class":[{"typeid":6,"typename":"国产剧"},{"id":"42","name":"日韩剧"},{"id":2}]});
+    let payload = json!({"class":[
+        {"typeid":6,"typename":"国产剧"}, {"id":"42","name":"日韩剧"}, {"id":2},
+        {"id":"27","name":"黑絲誘惑"}
+    ]});
     assert_eq!(
         cms::categories(&payload),
-        json!([{"type_id":6,"type_name":"国产剧"},{"type_id":"42","type_name":"日韩剧"}])
+        json!([
+            {"type_id":6,"type_name":"国产剧"}, {"type_id":"42","type_name":"日韩剧"},
+            {"type_id":"27","type_name":"黑絲誘惑","is_adult":true}
+        ])
     );
+}
+
+#[test]
+fn adult_categories_normalize_explicit_labels_and_preserve_ordinary_genres() {
+    for label in [
+        "黑絲誘惑",
+        "制服誘惑",
+        "韓國倫理",
+        "理論片",
+        "裏番動畫",
+        "港澳臺三級",
+        "電影／１８＋",
+        "18&#43;",
+        "１８\u{200b}禁专区",
+        "Ｒ－１８",
+        "影视（ＮＣ－１７）",
+        "R18G",
+        "国内、【ＳＷＡＧ】",
+        "「ＮＳＦＷ」",
+        "独家 / TV–MA",
+    ] {
+        assert!(adult_category(label), "{label}");
+    }
+    for label in [
+        "家庭伦理剧",
+        "社会福利纪录片",
+        "影片会员福利",
+        "理论教学片",
+        "电影解说",
+        "同性片",
+        "Cosplay",
+        "门事件",
+        "国产传媒",
+        "Young Adult",
+        "Swagger",
+        "2018+",
+        "118+",
+        "movies-xxxiv",
+    ] {
+        assert!(!adult_category(label), "{label}");
+    }
 }
 
 #[test]
@@ -44,11 +90,15 @@ fn mixed_source_search_preserves_adult_classification() {
         ("喜剧片", "喜剧,爱情,情色", true),
         ("写真热舞", "", true),
         ("寫真熱舞", "", true),
+        ("惊悚片", "剧情、Ｒ－１８", true),
         ("喜剧片", "喜剧,爱情", false),
+        ("家庭倫理劇", "喜剧,电影解说", false),
     ] {
         let row = json!({
             "vod_id": 1,
-            "vod_name": "Fixture",
+            "vod_name": "Fixture · 情色与家庭伦理",
+            "vod_remarks": "电影解说",
+            "vod_content": "黑丝诱惑只出现在剧情简介中",
             "vod_play_url": "https://media.test/feature.m3u8",
             "type_name": category,
             "vod_class": class,
@@ -385,18 +435,16 @@ async fn tracking_uses_exact_id_and_warm_cache_but_rechecks_current_viewer_permi
     let mut cfg = json!({"api_site":{"a":{"api":format!("http://{addr}/cms")}}, "UserConfig":{"Users":[{"username":"viewer", "tags":["family"]}], "Tags":[{"name":"family", "enabledApis":["a"]}]}});
     crate::storage::save_config(&state.db, &cfg).await.unwrap();
     for _ in 0..2 {
-        assert_eq!(
-            tracked_episode_count(&state, "viewer", "a", "42")
-                .await
-                .unwrap(),
-            2
-        );
+        let series = tracked_series(&state, "viewer", "a", "42").await.unwrap();
+        assert_eq!(series.episodes, 2);
+        assert_eq!(series.title, "Series");
+        assert_eq!(series.latest_episode, Some(2));
     }
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     cfg["UserConfig"]["Tags"][0]["enabledApis"] = json!(["other"]);
     crate::storage::save_config(&state.db, &cfg).await.unwrap();
     assert_eq!(
-        tracked_episode_count(&state, "viewer", "a", "42")
+        tracked_series(&state, "viewer", "a", "42")
             .await
             .unwrap_err()
             .0,
@@ -404,11 +452,29 @@ async fn tracking_uses_exact_id_and_warm_cache_but_rechecks_current_viewer_permi
     );
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert_eq!(
-        tracked_episode_count(&state, "owner", "a", "unknown")
+        tracked_series(&state, "owner", "a", "unknown")
             .await
             .unwrap_err()
             .0,
         StatusCode::NOT_FOUND
     );
     server.abort();
+}
+
+#[test]
+fn tracking_links_only_numbered_and_ordered_episode_lists() {
+    let labels = json!(["第１集", "02", "EP03"]);
+    assert_eq!(
+        numbered_latest_episode(labels.as_array().unwrap(), 3),
+        Some(3)
+    );
+    for labels in [
+        json!(["01", "预告", "02"]),
+        json!(["03", "02", "01"]),
+        json!(["01", "01", "02"]),
+        json!(["01", "03", "04"]),
+        json!(["01", "02"]),
+    ] {
+        assert_eq!(numbered_latest_episode(labels.as_array().unwrap(), 3), None);
+    }
 }

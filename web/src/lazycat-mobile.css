@@ -1,0 +1,89 @@
+:root[data-lazycat-mobile] {
+  --lazycat-inset-top: env(safe-area-inset-top, 0px);
+  --lazycat-inset-right: env(safe-area-inset-right, 0px);
+  --lazycat-inset-bottom: env(safe-area-inset-bottom, 0px);
+  --lazycat-inset-left: env(safe-area-inset-left, 0px);
+  --lazycat-header-top: var(--lazycat-inset-top);
+  --lazycat-header-right: var(--lazycat-inset-right);
+  --lazycat-dialog-top: var(--lazycat-inset-top);
+  --lazycat-page-gutter: clamp(20px, 4.3vw, 66px);
+  scroll-padding-top: calc(66px + var(--lazycat-header-top));
+}
+
+:root[data-lazycat-mobile="ios"] {
+  /* In sink mode, the close button floats above the app's own header. */
+  --lazycat-header-top: max(var(--lazycat-inset-top), var(--lzc-client-safearea-view-top, 0px));
+  --lazycat-header-right: max(var(--lazycat-inset-right), calc(
+    var(--lzc-client-safearea-view-right, 0px) + var(--lzc-client-safearea-view-width, 0px) + 8px
+  ));
+  --lazycat-dialog-top: max(var(--lazycat-inset-top), calc(
+    var(--lzc-client-safearea-view-top, 0px) + var(--lzc-client-safearea-view-height, 0px) + 8px
+  ));
+}
+
+[data-lazycat-mobile] .top {
+  height: auto;
+  padding-top: var(--lazycat-header-top);
+}
+
+[data-lazycat-mobile] .top .nav-wrap {
+  min-height: 65px;
+  padding-left: max(clamp(20px, 4.3vw, 66px), var(--lazycat-inset-left));
+  padding-right: max(clamp(20px, 4.3vw, 66px), var(--lazycat-header-right));
+}
+
+[data-lazycat-mobile] .workspace {
+  padding-left: max(var(--lazycat-page-gutter), var(--lazycat-inset-left));
+  padding-right: max(var(--lazycat-page-gutter), var(--lazycat-inset-right));
+}
+
+[data-lazycat-mobile] .auth {
+  padding-top: var(--lazycat-header-top);
+  padding-left: max(clamp(20px, 5vw, 76px), var(--lazycat-inset-left));
+  padding-right: max(clamp(20px, 5vw, 76px), var(--lazycat-inset-right));
+}
+
+[data-lazycat-mobile] .auth > header {
+  padding-right: max(0px, calc(var(--lazycat-header-right) - max(clamp(20px, 5vw, 76px), var(--lazycat-inset-right))));
+}
+
+[data-lazycat-mobile] .kids-space {
+  padding-top: var(--lazycat-header-top);
+  padding-left: var(--lazycat-inset-left);
+  padding-right: var(--lazycat-inset-right);
+}
+
+[data-lazycat-mobile] .kids-top {
+  padding-right: max(0px, calc(var(--lazycat-header-right) - var(--lazycat-inset-right) - 1rem));
+}
+
+[data-lazycat-mobile] .quick-search-dialog {
+  --lazycat-search-top: max(clamp(24px, 14dvh, 140px), var(--lazycat-dialog-top));
+  inset-block-start: var(--lazycat-search-top);
+  inset-inline: var(--lazycat-inset-left) var(--lazycat-inset-right);
+  inline-size: min(38rem, calc(100% - var(--lazycat-inset-left) - var(--lazycat-inset-right) - 24px));
+  max-block-size: calc(100% - var(--lazycat-search-top) - max(16px, var(--lazycat-inset-bottom)));
+}
+
+[data-lazycat-mobile] .cinema-stage[data-web-fullscreen] .cinema-heading {
+  inset-block-start: var(--lazycat-header-top);
+  inset-inline: var(--lazycat-inset-left) var(--lazycat-header-right);
+}
+
+@media (max-width: 690px) {
+  :root[data-lazycat-mobile] {
+    --lazycat-page-gutter: 16px;
+    scroll-padding-top: calc(62px + var(--lazycat-header-top));
+    scroll-padding-bottom: calc(59px + var(--lazycat-inset-bottom));
+  }
+
+  [data-lazycat-mobile] .top .nav-wrap { min-height: 61px; }
+  [data-lazycat-mobile] .workspace { padding-bottom: calc(95px + var(--lazycat-inset-bottom)); }
+  [data-lazycat-mobile] .bottom-nav { padding-bottom: calc(5px + var(--lazycat-inset-bottom)); }
+}
+
+@media (max-width: 480px) {
+  [data-lazycat-mobile] .quick-search-dialog {
+    --lazycat-search-top: max(24px, var(--lazycat-dialog-top));
+  }
+}

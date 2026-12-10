@@ -111,6 +111,7 @@ pub(crate) fn validate(config: &Value) -> Result<(), Error> {
             return Err(Error::bad(format!("{key} must be an object")));
         }
     }
+    crate::account::appearance::SiteViews::from_config(config)?;
     if let Some(sub) = config.get("ConfigSubscribtion") {
         if !sub.is_object() {
             return Err(Error::bad("ConfigSubscribtion must be an object"));
@@ -193,9 +194,11 @@ pub(super) async fn public(State(state): State<AppState>) -> Reply {
     let require = users["RequireInviteCode"].as_bool().unwrap_or(false);
     let setup = crate::account::setup_pending(&state.db).await?;
     let cache_eligible = state.licenses.progressive_video_cache();
+    let views = crate::account::appearance::SiteViews::from_config(&value).unwrap_or_default();
     Ok(Json(
         json!({"providerRoutes":crate::discovery::provider_defaults(&value),"SiteName":site["SiteName"].as_str().unwrap_or("月白"),"Announcement":site["Announcement"].as_str().unwrap_or_default(),
         "videoCache": {"playbackEligible":cache_eligible,"autoCache":cache_eligible && crate::player_tools::playback_cache(&value),"taskLimit":state.licenses.video_cache_task_limit()},
+        "viewDefaults":views.public(),
         "StorageType":match state.db.get_database_backend() {sea_orm::DbBackend::Sqlite => "sqlite", sea_orm::DbBackend::Postgres => "postgres", _ => "unknown"},"Version":env!("CARGO_PKG_VERSION"),"SetupPending":setup,"AllowRegister":!setup && users["AllowRegister"].as_bool().unwrap_or(true),"RequireInviteCode":require,"requireInviteCode":require,
         "FluidSearch":site["FluidSearch"].as_bool().unwrap_or(true),"DiscoveryDirectSearch":site["DiscoveryDirectSearch"].as_bool().unwrap_or(false),"custom_category":category_rows(&value).iter().filter(|c| c["disabled"] != true).map(|c|json!({"name":c["name"].as_str().filter(|s| !s.is_empty()).or_else(|| c["query"].as_str()),"type":c["type"].as_str(),"query":c["query"].as_str()})).collect::<Vec<_>>() }),
     ))

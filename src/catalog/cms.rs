@@ -129,11 +129,12 @@ fn poster_url(value: &str, base: &Url) -> Option<String> {
     (matches!(url.scheme(), "http" | "https") && url.has_host() && !url.authority().contains('@'))
         .then(|| url.into())
 }
-pub(super) fn adult_item(item: &Value) -> bool {
+pub(crate) fn adult_item(item: &Value) -> bool {
     item["adult"] == true
         || item["is_adult"] == true
         || [
             "type_name",
+            "typename",
             "class",
             "vod_class",
             "content_rating",
@@ -450,7 +451,7 @@ pub(super) fn categories(data: &Value) -> Value {
                 return None;
             }
             let mut entry = json!({"type_id":id,"type_name":name});
-            if adult_item(v) {
+            if adult_item(v) || super::adult_category(&name) {
                 entry["is_adult"] = json!(true);
             }
             Some(entry)

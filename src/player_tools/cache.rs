@@ -1137,6 +1137,7 @@ async fn start(
             && job.source_revision == asset.source_revision
             && job.quality == quality
     });
+    let ad_rules = filter.pending(&selection.source);
     let job = Job {
         selection,
         title: asset.title.clone(),
@@ -1146,7 +1147,7 @@ async fn start(
         media_revision: asset.media_revision(),
         quality,
         filter_ads: filter.enabled(),
-        ad_rules: filter.pending(),
+        ad_rules,
         ad_skipped: false,
         assets: preserve
             .as_ref()
@@ -1289,7 +1290,9 @@ impl Runner {
     async fn copy(&self, job: &mut Job) -> Result<()> {
         self.permitted(job).await?;
         let filter = ad_filter::Filter::load(&self.state, &self.user).await?;
-        if filter.enabled() != job.filter_ads || !job.ad_rules.matches_mode(&filter) {
+        if filter.enabled() != job.filter_ads
+            || !job.ad_rules.matches_mode(&filter, &job.selection.source)
+        {
             return Err(Error(
                 StatusCode::CONFLICT,
                 "cache_filter_unavailable".into(),

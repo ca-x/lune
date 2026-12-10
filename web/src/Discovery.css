@@ -21,7 +21,7 @@
 .discovery-media-heading h2 {
   scroll-margin-block-start: 6rem;
 }
-.discovery-heading > button {
+.discovery-heading .inline-actions > button {
   min-block-size: 44px;
 }
 .discovery-home {

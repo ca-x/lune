@@ -431,6 +431,7 @@ async fn restore_checked(
             }
             super::home_douban::KIND => super::home_douban::valid_backup(&item.key, &item.value),
             super::home_layout::KIND => super::home_layout::valid_backup(&item.key, &item.value),
+            super::appearance::KIND => super::appearance::valid_backup(&item.key, &item.value),
             super::live::FAVORITES_KIND => {
                 super::live::valid_favorite_backup(&item.key, &item.value)
             }
@@ -440,6 +441,9 @@ async fn restore_checked(
             }
             crate::plugin_market::hls::KIND => {
                 crate::plugin_market::hls::valid_backup(&item.key, &item.value)
+            }
+            crate::plugin_market::hls::settings::KIND => {
+                crate::plugin_market::hls::settings::valid_backup(&item.key, &item.value)
             }
             crate::resource_search::settings::KIND => {
                 crate::resource_search::settings::valid_backup(&item.key, &item.value)

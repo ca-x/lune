@@ -76,3 +76,11 @@ test("legacy movie tag links preserve their genre in tagged lists", () => {
   });
   assert.deepEqual(doubanFilters(new URL(doubanFilterPath(filters), "https://example.test").searchParams), filters);
 });
+
+test("Top 250 uses the ranked movie collection and drops unsupported filters", () => {
+  const filters = from("kind=movie&chart=top250&region=日本&year=2024&tagGenre=科幻");
+  assert.deepEqual(filters.filter, { region: undefined, year: undefined, genre: undefined });
+  assert.equal(doubanFilterPath(filters), "/discover?provider=douban&kind=movie&chart=top250");
+  assert.equal(doubanListingPath(filters, "13"), "/api/douban/top250?page=13");
+  assert.ok(!options(from("kind=tv")).charts.some(([key]) => key === "top250"));
+});

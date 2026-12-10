@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { acquireLazyCatFullscreen } from "../lazycatMobile";
 
 export function useWebFullscreen() {
   const stage = useRef<HTMLDivElement>(null);
@@ -8,6 +9,7 @@ export function useWebFullscreen() {
   useEffect(() => {
     const player = stage.current;
     if (!webFullscreen || !player) return;
+    const releaseHostFullscreen = acquireLazyCatFullscreen();
     const siblings: HTMLElement[] = [];
     // Keep the underlying page outside the tab order while the player fills the viewport.
     for (let node: HTMLElement | null = player; node?.parentElement; node = node.parentElement) {
@@ -28,6 +30,7 @@ export function useWebFullscreen() {
     }
     player.addEventListener("keydown", escape);
     return () => {
+      releaseHostFullscreen?.();
       player.removeEventListener("keydown", escape);
       siblings.forEach((sibling) => { sibling.inert = false; });
     };

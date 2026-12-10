@@ -1,8 +1,13 @@
 import { useSyncExternalStore } from "react";
+import { syncLazyCatMobile } from "./lazycatMobile";
 export type Lang = "zh" | "en";
 export type ThemeMode = "light" | "dark" | "system";
 export type Palette = "moon" | "tide" | "amber";
-type Settings = { language: Lang; theme: ThemeMode; palette: Palette };
+type Settings = {
+  language: Lang;
+  theme: ThemeMode;
+  palette: Palette;
+};
 const listeners = new Set<() => void>();
 const temporary: Partial<Settings> = {};
 function get(key: keyof Settings) {
@@ -54,6 +59,7 @@ function update() {
     document
       .querySelectorAll('meta[name="theme-color"]')
       .forEach((m) => m.setAttribute("content", surface));
+  syncLazyCatMobile(surface);
   listeners.forEach((fn) => fn());
 }
 function subscribe(fn: () => void) {

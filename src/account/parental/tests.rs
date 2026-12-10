@@ -121,7 +121,7 @@ async fn contract(url: &str) {
                 {"vod_id":"safe","vod_name":"Space rabbits","type_name":"电影","vod_play_url":format!("One${media}")},
                 {"vod_id":"blocked","vod_name":"Bad Movie","type_name":"剧情片","vod_play_url":format!("One${media}")},
                 {"vod_id":"adult","vod_name":"Unrated video","type_name":"限制級","vod_play_url":format!("One${media}")},
-                {"vod_id":"adult2","vod_name":"Unrated video 2","type_name":"电影","vod_class":"18＋","vod_play_url":format!("One${media}")},
+                {"vod_id":"adult2","vod_name":"Unrated video 2","type_name":"电影","vod_class":"１８＋","vod_play_url":format!("One${media}")},
                 {"vod_id":"adult3","vod_name":"Unrated video 3","type_name":"电影","is_adult":true,"vod_play_url":format!("One${media}")},
                 {"vod_id":"series","vod_name":"Forest series","type_name":"国产剧","vod_play_url":format!("One${media}")},
                 {"vod_id":"animation","vod_name":"Forest animation","type_name":"電影","vod_class":"動畫","vod_play_url":format!("One${media}")},
@@ -163,7 +163,7 @@ async fn contract(url: &str) {
             "api_site": {
                 "family":{"api":format!("{base}/cms"), "name":"Family"},
                 "adult":{"api":format!("{base}/cms"), "name":"Explicit", "is_adult":true},
-                "by-name":{"api":format!("{base}/cms"), "name":"18＋专区"},
+                "by-name":{"api":format!("{base}/cms"), "name":"１８＋專區"},
             }
         }),
     )

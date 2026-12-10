@@ -86,6 +86,7 @@
   font-size: 0.86rem;
 }
 .track-filters :is(input, select) {
+  min-height: 44px;
   min-width: 0;
   font-size: 1rem;
 }
@@ -129,15 +130,32 @@
 .track-title:hover {
   text-decoration: underline;
 }
-.track-unread {
+.track-dashboard-list li {
+  padding-inline-start: 0.75rem;
   position: relative;
-  padding-inline-start: 1rem !important;
+}
+.track-dashboard-list .track-info {
+  flex-basis: 13rem;
+}
+.track-dashboard-list .track-info small,
+.track-dashboard > .track-panel > p {
+  font-size: 0.875rem;
+}
+.track-dashboard-list .track-actions .text-action {
+  min-width: 44px;
+  padding-inline: 0.6rem;
+}
+.track-read[data-read] {
+  color: var(--muted);
+}
+.track-read[aria-disabled="true"]:hover {
+  text-decoration: none;
 }
 .track-unread::before {
   content: "";
   position: absolute;
-  inset-inline-start: 0.06rem;
-  top: 1.35rem;
+  inset-inline-start: 0;
+  top: 1.5rem;
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -253,8 +271,16 @@
   font-size: 1rem;
 }
 @media (max-width: 640px) {
-  .track-history .track-actions {
+  .track-history .track-actions,
+  .track-dashboard-list .track-info {
     flex-basis: 100%;
+  }
+  .track-dashboard-list li {
+    align-items: start;
+    gap: 0.45rem;
+  }
+  .track-dashboard-list .track-actions .text-action:first-child {
+    padding-inline-start: 0;
   }
   .profile-nav a {
     font-size: 0.92rem;

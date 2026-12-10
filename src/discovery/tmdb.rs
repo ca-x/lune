@@ -1,5 +1,5 @@
 use super::{
-    AppState, Error, Item, Listing, Listings, PAGE_SIZE, Provider, Result,
+    AppState, Error, Item, Listing, Listings, PAGE_SIZE, Provider, Result, TOP_LIST_LIMIT,
     catalogues::Media,
     input, invalid_response, json, next_page, page, rows,
     settings::{actor_enabled, releases_enabled, string},
@@ -24,7 +24,7 @@ pub(super) struct ActorQuery {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ReleaseQuery {
+pub(super) struct TitleListQuery {
     #[serde(default, rename = "type")]
     kind: Media,
     page: Option<u32>,
@@ -125,7 +125,7 @@ async fn release_site(state: &AppState) -> Result<Value> {
 }
 pub(super) async fn releases(
     State(state): State<AppState>,
-    Query(params): Query<ReleaseQuery>,
+    Query(params): Query<TitleListQuery>,
 ) -> Listings {
     let page = page(params.page)?;
     let cfg = release_site(&state).await?;
@@ -134,6 +134,25 @@ pub(super) async fn releases(
         Media::Tv => "tv/on_the_air",
     };
     release_page(request(&cfg["SiteConfig"], path)?, params.kind, page).await
+}
+pub(super) async fn top_rated(
+    State(state): State<AppState>,
+    Query(params): Query<TitleListQuery>,
+) -> Listings {
+    let config = Provider::Tmdb.config(&state).await?;
+    let page = page(params.page)?;
+    let remaining = TOP_LIST_LIMIT.saturating_sub((page - 1) * PAGE_SIZE);
+    if remaining == 0 {
+        return Ok(Json(Listing::default()));
+    }
+    let path = format!("{}/top_rated", params.kind.as_str());
+    let data = json(request(&config["SiteConfig"], &path)?.query(&[("page", page)])).await?;
+    Ok(Json(title_results(
+        &data,
+        params.kind,
+        page,
+        Some(remaining),
+    )?))
 }
 pub(super) async fn calendar(
     State(state): State<AppState>,
@@ -165,15 +184,26 @@ async fn release_page(request: RequestBuilder, kind: Media, page: u32) -> Listin
     Ok(Json(release_results(&data, kind, page)?))
 }
 pub(super) fn release_results(data: &Value, kind: Media, page: u32) -> Result<Listing> {
-    let items = rows(data, "/results")?
+    title_results(data, kind, page, None)
+}
+pub(super) fn title_results(
+    data: &Value,
+    kind: Media,
+    page: u32,
+    remaining: Option<u32>,
+) -> Result<Listing> {
+    let entries = rows(data, "/results")?;
+    let items = entries
         .iter()
+        .take(remaining.map_or(entries.len(), |limit| limit as usize))
         .filter_map(|v| item(v, kind))
         .collect();
     Ok(Listing {
         items,
         next: next_page(
             page,
-            data["total_pages"].as_u64().unwrap_or(0) > u64::from(page),
+            remaining.is_none_or(|limit| limit > PAGE_SIZE)
+                && data["total_pages"].as_u64().unwrap_or(0) > u64::from(page),
         ),
     })
 }

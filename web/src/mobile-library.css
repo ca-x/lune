@@ -1,0 +1,82 @@
+.spotlight-actions,
+.spotlight-steps { display: contents; }
+
+@media (max-width: 690px) {
+  .library-home-header {
+    position: relative;
+    margin-block-end: 1rem;
+  }
+  .library-home-header .library-intro {
+    margin-block-end: 0;
+    gap: 0.65rem;
+  }
+  .library-home-header .library-intro > :first-child {
+    display: grid;
+    align-content: center;
+    min-block-size: 44px;
+    padding-inline-end: 3.25rem;
+  }
+  .library-intro .search-box { min-block-size: 50px; }
+  .library-intro .search-box :is(.search-submit, .search-clear) {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+  .library-home-header .library-layout-toolbar { margin: 0; }
+  .library-home-header .library-destinations { margin-block-start: 0.65rem; }
+  .library-home-header .library-layout-button {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    inline-size: 44px;
+    padding: 0;
+    border-radius: 50%;
+  }
+  .library-layout-label { display: none; }
+
+  .workspace .spotlight {
+    min-block-size: clamp(15rem, 64vw, 19rem);
+    border-radius: 1rem;
+  }
+  .workspace .spotlight::before {
+    background: linear-gradient(0deg, #111214 0%, #111214eb 23%, #11121499 48%, #1112141a 80%, transparent 100%);
+  }
+  .workspace .spotlight:has(.spotlight-steps) .spotlight-copy,
+  .workspace .spotlight-copy { padding: 1rem; }
+  .workspace .spotlight h2 {
+    font-size: clamp(1.6rem, 6vw, 2.15rem);
+    margin-block: 0 0.3rem;
+  }
+  .workspace .spotlight-label { display: none; }
+  .workspace .spotlight-meta { font-size: 0.8125rem; }
+  .spotlight .spotlight-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-block-start: 0.75rem;
+  }
+  .workspace .spotlight-play { min-block-size: 44px; margin: 0; }
+  .spotlight-steps {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .spotlight-steps .media-steps {
+    position: static;
+    gap: 0.5rem;
+    transform: none;
+  }
+  .spotlight-steps .spotlight-count {
+    position: static;
+    order: -1;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .catalog-section .section-head { flex-wrap: wrap; }
+  .catalog-section .browse-options { margin-inline-start: auto; }
+  .catalog-section .browse-options select { min-block-size: 44px; }
+}

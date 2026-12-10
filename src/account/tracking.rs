@@ -4,7 +4,7 @@ use std::time::Duration;
 use axum::{
     Extension, Json, Router,
     extract::{Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, put},
 };
 use chrono::{NaiveDate, Utc};
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::{Reply, User, now};
 use crate::{
     AppState, Error, catalog,
+    plugins::ViewerCheck,
     storage::{
         self,
         entities::{entry, viewer},
@@ -90,6 +91,8 @@ async fn index(State(state): State<AppState>, Extension(user): Extension<User>) 
 #[derive(Deserialize)]
 struct TitleKey {
     key: String,
+    #[serde(flatten)]
+    viewer: ViewerCheck,
 }
 fn parts(key: &str) -> Result<(&str, &str), Error> {
     key.split_once('+')
@@ -101,22 +104,36 @@ async fn add_series(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Query(q): Query<TitleKey>,
+    headers: HeaderMap,
 ) -> Reply {
+    q.viewer.verify(&user)?;
     let (source, id) = parts(&q.key)?;
-    let record = storage::item(&state.db, &user.username, "record", &q.key)
-        .await?
-        .ok_or_else(|| Error::bad("Watch this title before following it"))?;
-    let count = catalog::tracked_episode_count(&state, &user.username, source, id).await?;
-    if count == 0 {
-        return Err(unavailable());
-    }
-    let value = json!({"title":record["title"],"source_name":record["source_name"],"episodes":count,"save_time":now()});
-    subscribe(&state, &user.username, SERIES, &q.key, value).await
+    let item = catalog::tracked_series(&state, &user.username, source, id).await?;
+    let value = json!({"title":item.title,"source_name":item.source_name,"episodes":item.episodes,"save_time":now()});
+    subscribe(
+        &state,
+        &user.username,
+        SERIES,
+        &q.key,
+        value,
+        Some(&headers),
+    )
+    .await
 }
 
-async fn subscribe(state: &AppState, user: &str, kind: &str, key: &str, value: Value) -> Reply {
+async fn subscribe(
+    state: &AppState,
+    user: &str,
+    kind: &str,
+    key: &str,
+    value: Value,
+    headers: Option<&HeaderMap>,
+) -> Reply {
     let tx = state.db.begin().await?;
     storage::lock_viewer(&tx, user).await?;
+    if let Some(headers) = headers {
+        super::lock_live_session(&tx, user, headers).await?;
+    }
     if storage::item(&tx, user, kind, key).await?.is_none() {
         // The legacy reminder API can have removed the subscription while leaving an old notice.
         storage::remove(&tx, user, NOTICE, Some(&notice_key(kind, key))).await?;
@@ -129,20 +146,31 @@ async fn remove_series(
     State(s): State<AppState>,
     Extension(u): Extension<User>,
     Query(q): Query<TitleKey>,
+    headers: HeaderMap,
 ) -> Reply {
-    unsubscribe(&s, &u.username, SERIES, &q.key).await
+    q.viewer.verify(&u)?;
+    unsubscribe(&s, &u.username, SERIES, &q.key, Some(&headers)).await
 }
 async fn remove_release(
     State(s): State<AppState>,
     Extension(u): Extension<User>,
     Query(q): Query<TitleKey>,
 ) -> Reply {
-    unsubscribe(&s, &u.username, REMINDER, &q.key).await
+    unsubscribe(&s, &u.username, REMINDER, &q.key, None).await
 }
-async fn unsubscribe(s: &AppState, user: &str, kind: &str, key: &str) -> Reply {
+async fn unsubscribe(
+    s: &AppState,
+    user: &str,
+    kind: &str,
+    key: &str,
+    headers: Option<&HeaderMap>,
+) -> Reply {
     parts(key)?;
     let tx = s.db.begin().await?;
     storage::lock_viewer(&tx, user).await?;
+    if let Some(headers) = headers {
+        super::lock_live_session(&tx, user, headers).await?;
+    }
     if kind == REMINDER && storage::item(&tx, user, kind, key).await?.is_some() {
         // Invalidate legacy drafts and versioned writes from before this deletion.
         let revision = super::library_revision::load(&tx, user, kind, key).await?;
@@ -286,11 +314,11 @@ async fn add_release(
     let release = tmdb(&s.config().await?, TMDB, &q.kind, q.id).await?;
     let key = format!("tmdb-{}+{}", q.kind.path(), q.id);
     let value = json!({"title":release.title,"source_name":"TMDB","releaseDate":release.date.map(|d|d.to_string()),"save_time":now()});
-    subscribe(&s, &u.username, REMINDER, &key, value).await
+    subscribe(&s, &u.username, REMINDER, &key, value, None).await
 }
 
 enum Observation {
-    Episodes(usize),
+    Episodes(catalog::TrackedSeries),
     Release(Release),
     Scheduled(NaiveDate),
 }
@@ -298,15 +326,18 @@ enum Observation {
 // Produce a notification only on a new milestone. A smaller upstream playlist or a failed poll never resets it.
 fn reconcile(item: &mut Value, observation: Observation, today: NaiveDate) -> Option<Value> {
     match observation {
-        Observation::Episodes(latest) => {
+        Observation::Episodes(series) => {
             let last = item["episodes"].as_u64()?;
+            let latest = series.episodes;
             if latest as u64 <= last {
                 return None;
             }
             item["episodes"] = json!(latest);
-            Some(
-                json!({"type":"episodes","previous":last,"latest":latest,"revision":format!("episodes:{latest}")}),
-            )
+            let mut event = json!({"type":"episodes","previous":last,"latest":latest,"revision":format!("episodes:{latest}")});
+            if let Some(episode) = series.latest_episode {
+                event["episode"] = json!(episode);
+            }
+            Some(event)
         }
         Observation::Release(r) => {
             item["title"] = json!(r.title);
@@ -389,8 +420,7 @@ async fn inspect(
     }
     let (source, id) = parts(&row.key)?;
     let observation = if row.kind == SERIES {
-        let count = catalog::tracked_episode_count(state, &row.username, source, id).await?;
-        Observation::Episodes(count)
+        Observation::Episodes(catalog::tracked_series(state, &row.username, source, id).await?)
     } else if let Some(media) = Media::from_source(source) {
         let id = id.parse().map_err(|_| Error::bad("Invalid TMDB ID"))?;
         Observation::Release(tmdb(config, base, &media, id).await?)
@@ -630,7 +660,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(prior["record"]["title"], "Orbit");
-        let _ = unsubscribe(&s, "alice", REMINDER, key).await.unwrap();
+        let _ = unsubscribe(&s, "alice", REMINDER, key, None).await.unwrap();
         let mut draft = json!({"key":key,"reminder":{"save_time":1,"title":"Orbit","source_name":"TMDB","releaseDate":"2001-01-01"}});
         assert_eq!(
             mounted(&s, "POST", "/api/reminders", &cookie, draft.clone())
@@ -726,6 +756,12 @@ mod tests {
         let detail = move |Query(q): Query<std::collections::HashMap<String, String>>| {
             let requests = requests.clone();
             async move {
+                if q["ids"] == "42" {
+                    return Json(json!({"list":[{
+                        "vod_id":42,"vod_name":"Hidden title","is_adult":true,
+                        "vod_play_url":"1$https://media.example/hidden.mp4"
+                    }]}));
+                }
                 assert_eq!(q["ids"], "41");
                 let (reply, count) = oneshot::channel();
                 requests.send(reply).await.unwrap();
@@ -776,7 +812,7 @@ mod tests {
         let s = open(&url).await;
         seed(&s).await;
         let (cms, mut requests) = cms_fixture().await;
-        let mut config = json!({"api_site":{"fixture":{"api":format!("{cms}/cms"),"name":"Test"}},"cache_time":0});
+        let mut config = json!({"api_site":{"fixture":{"api":format!("{cms}/cms"),"name":"Test"}},"cache_time":0,"SiteConfig":{"DisableYellowFilter":false}});
         storage::save_config(&s.db, &config).await.unwrap();
         let cookie = format!(
             "user_auth={}",
@@ -796,18 +832,58 @@ mod tests {
                 .0,
             401
         );
-        let record = json!({"key":key,"record":{"title":"Seasons","source_name":"Test","index":1,"total_episodes":2}});
+        let scoped_series_path = format!("{series_path}&expectedUser=alice");
         assert_eq!(
-            mounted(&s, "POST", "/api/playrecords", &cookie, record)
+            mounted(&s, "PUT", &scoped_series_path, &bob, blank.clone())
                 .await
                 .0,
-            200
+            StatusCode::CONFLICT,
         );
-        let follow = mounted(&s, "PUT", series_path, &cookie, blank.clone());
+        assert_eq!(
+            mounted(
+                &s,
+                "PUT",
+                "/api/tracking/series?key=fixture%2B42",
+                &cookie,
+                blank.clone()
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND,
+        );
+        let follow = mounted(&s, "PUT", &scoped_series_path, &cookie, blank.clone());
         let (result, ()) = tokio::join!(follow, async {
-            next_request(&mut requests).await.send(2).unwrap();
+            next_request(&mut requests).await.send(1).unwrap();
         });
         assert_eq!(result.0, 200);
+        assert_eq!(
+            mounted(&s, "GET", "/api/playrecords", &cookie, blank.clone())
+                .await
+                .1,
+            json!({}),
+        );
+        let initial = mounted(&s, "GET", "/api/tracking", &cookie, blank.clone())
+            .await
+            .1;
+        assert_eq!(initial["series"][key]["title"], "Seasons");
+        assert_eq!(initial["series"][key]["source_name"], "Test");
+        assert_eq!(initial["series"][key]["episodes"], 1);
+        assert_eq!(initial["series"].as_object().unwrap().len(), 1);
+        assert_eq!(initial["notifications"], json!({}));
+
+        // Requests from older clients may omit expectedUser. A retry must not consume unseen updates.
+        let retry = mounted(&s, "PUT", series_path, &cookie, blank.clone());
+        let (result, ()) = tokio::join!(retry, async {
+            next_request(&mut requests).await.send(4).unwrap();
+        });
+        assert_eq!(result.0, 200);
+        assert_eq!(
+            mounted(&s, "GET", "/api/tracking", &cookie, blank.clone())
+                .await
+                .1,
+            initial
+        );
+
         worker_observation(&s, &mut requests, 4).await;
         let read_request = json!({"key":notice,"revision":"episodes:4"});
         assert_eq!(
@@ -826,8 +902,9 @@ mod tests {
             .await
             .1;
         let read = &first["notifications"][&notice];
-        assert_eq!(read["previous"], 2);
+        assert_eq!(read["previous"], 1);
         assert_eq!(read["latest"], 4);
+        assert_eq!(read["episode"], 4);
         assert_eq!(read["read"], true);
         s.db.close().await.unwrap();
 
@@ -860,6 +937,7 @@ mod tests {
         assert_eq!(event["read"], false);
         assert_eq!(event["previous"], 4);
         assert_eq!(event["latest"], 6);
+        assert_eq!(event["episode"], 6);
         assert_eq!(event["titleKey"], key);
         assert_eq!(
             mounted(&s, "GET", "/api/tracking", &bob, blank.clone())
@@ -869,6 +947,12 @@ mod tests {
         );
         config["api_site"]["fixture"]["disabled"] = json!(true);
         storage::save_config(&s.db, &config).await.unwrap();
+        assert_eq!(
+            mounted(&s, "PUT", series_path, &cookie, blank.clone())
+                .await
+                .0,
+            StatusCode::FORBIDDEN,
+        );
         full_pass(&s, TMDB).await.unwrap();
         assert!(matches!(
             requests.try_recv(),
@@ -881,7 +965,13 @@ mod tests {
             dashboard
         );
         assert_eq!(
-            mounted(&s, "DELETE", series_path, &cookie, blank.clone())
+            mounted(&s, "DELETE", &scoped_series_path, &bob, blank.clone())
+                .await
+                .0,
+            StatusCode::CONFLICT,
+        );
+        assert_eq!(
+            mounted(&s, "DELETE", &scoped_series_path, &cookie, blank.clone())
                 .await
                 .0,
             200

@@ -50,6 +50,7 @@ import {
   useText,
 } from "./preferences";
 import { localizedSiteName } from "./messages";
+import { useViewPreferences, ViewPreferencesProvider } from "./viewPreferences";
 import { flush } from "./progress";
 import { CustomCollection } from "./collections";
 import { Browse, Personal, SearchView } from "./library";
@@ -67,6 +68,7 @@ import "./settings.css";
 import "./navigation.css";
 import { DailyArtwork, Startup, useLoginArtwork, useRememberLoginArtwork } from "./DailyArtwork";
 const Plugins = lazy(() => import("./PluginsPage"));
+const HlsAdSettings = lazy(() => import("./HlsAdSettings"));
 const ParentalControl = lazy(() => import("./ParentalControl"));
 const KidsArea = lazy(() => import("./KidsArea"));
 const KidsLogin = lazy(() => import("./KidsLogin"));
@@ -251,6 +253,11 @@ function WatchTogetherRoute() {
   return enabled ? <Rooms /> : <Navigate to="/" replace />;
 }
 
+function ViewPreferenceProblem() {
+  const views = useViewPreferences();
+  return views?.error != null ? <Problem retry={views.retry}>{message(views.error)}</Problem> : null;
+}
+
 function Shell({
   user,
   site,
@@ -311,7 +318,7 @@ function Shell({
     }
   }
   return (
-    <>
+    <ViewPreferencesProvider username={user.username} site={site.viewDefaults}>
       <a className="skip" href="#content">
         {t("跳至内容", "Skip to content")}
       </a>
@@ -355,6 +362,7 @@ function Shell({
         key={loc.pathname}
         ref={progress.main}
       >
+        <ViewPreferenceProblem />
         {user.needsLocalPassword && <aside className="owner-recovery-notice" aria-label={t("站长密码提醒", "Owner password reminder")}>
           <AlertTriangle size={19} aria-hidden />
           <div>
@@ -376,7 +384,7 @@ function Shell({
           </Link>
         ))}
       </nav>
-    </>
+    </ViewPreferencesProvider>
   );
 }
 class ScreenBoundary extends Component<
@@ -573,6 +581,7 @@ function App() {
               />
               <Route path="/play" element={<Player />} />
               <Route path="/plugins" element={<Plugins />} />
+              <Route path="/hls-ad-filter" element={<HlsAdSettings />} />
               <Route path="/parental-control" element={session.data.role === "owner" ? <ParentalControl /> : (
                 <Problem>{t("仅站长可以管理家长控制。", "Only the site owner can manage parental controls.")}</Problem>
               )} />

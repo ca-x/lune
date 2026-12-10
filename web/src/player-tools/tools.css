@@ -234,6 +234,44 @@
 .pt-slider input[type="range"] {
   width: 100%;
 }
+.pt-device-level,
+.pt-device-adjust {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.pt-device-level {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  font-size: 0.88rem;
+}
+.pt-device-adjust button {
+  display: grid;
+  place-items: center;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--line) 62%, var(--muted));
+  border-radius: 0.55rem;
+  background: var(--bg);
+  color: var(--text);
+}
+.pt-device-adjust button:not([aria-disabled="true"]):is(:hover, :active) {
+  background: color-mix(in srgb, var(--bg) 88%, var(--text));
+}
+.pt-device-adjust button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+.pt-device-adjust output {
+  min-inline-size: 3.15rem;
+  text-align: center;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.pt-device-error {
+  flex-basis: 100%;
+}
 .player-tools .pt-link {
   justify-self: start;
   min-height: 36px;

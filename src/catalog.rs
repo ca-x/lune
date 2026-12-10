@@ -14,6 +14,7 @@ mod tests;
 
 pub(crate) use self::cache::RedisCache;
 use self::cache::{CacheKind, CatalogCache};
+pub(crate) use self::cms::adult_item;
 pub(crate) use self::diagnostics::playback_options;
 pub(crate) use self::plugins::{
     CmsProviders, IptvProviders, cms_for_user, device_sites, plugin_entries, smart_weights,
@@ -26,15 +27,17 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use regex::Regex;
 #[cfg(test)]
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 use tokio::sync::{Mutex, Semaphore};
+use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
 type Params = HashMap<String, String>;
@@ -171,47 +174,78 @@ impl Source {
 }
 /// Classify explicit upstream category labels. Titles and summaries are not category labels.
 pub(crate) fn adult_category(name: &str) -> bool {
-    const LABELS: &[&str] = &[
-        "伦理",
-        "倫理",
-        "福利",
+    const EXPLICIT_PHRASES: &[&str] = &[
+        "伦理片",
+        "日本伦理",
+        "韩国伦理",
+        "国产伦理",
+        "港台伦理",
+        "福利视频",
+        "福利片",
+        "午夜福利",
         "里番动漫",
-        "裡番動漫",
+        "里番动画",
         "擦边短剧",
-        "擦邊短劇",
-        "无码",
-        "無碼",
-        "有码",
-        "有碼",
+        "日本无码",
+        "日本有码",
+        "无码专区",
+        "有码专区",
         "色情片",
-        "情色",
+        "色情电影",
+        "情色片",
+        "情色电影",
         "写真热舞",
-        "寫真熱舞",
+        "制服诱惑",
+        "黑丝诱惑",
         "成人片",
         "成人电影",
-        "成人電影",
         "成人影视",
-        "成人影視",
+        "成人动漫",
+        "成人动画",
         "成人专区",
-        "成人專區",
+        "成人向",
         "港台三级",
-        "港台三級",
+        "港澳台三级",
+        "三级片",
         "自拍偷拍",
-        "swag",
-        "18+",
-        "18＋",
-        "18禁",
+        "swag专区",
         "限制级",
-        "限制級",
     ];
-    let label = name.to_ascii_lowercase();
-    LABELS.iter().any(|keyword| label.contains(keyword))
-        || label.split([',', '，', '/', '、', '|']).any(|part| {
-            matches!(
-                part.trim(),
-                "adult" | "xxx" | "nsfw" | "成人" | "r18" | "r-18" | "nc-17" | "tv-ma"
-            )
-        })
+    static RATINGS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:^|[^a-z0-9])(?:18\s*(?:\+|禁)|r\s*[-‐–]?\s*18g?|nc\s*[-‐–]\s*17|tv\s*[-‐–]\s*ma)(?:$|[^a-z0-9])")
+            .expect("adult rating pattern")
+    });
+    let decoded = html_escape::decode_html_entities(name);
+    let normalized: String = decoded
+        .nfkc()
+        .filter(|c| !matches!(c, '\u{200b}'..='\u{200d}' | '\u{feff}'))
+        .collect();
+    let label = fast2s::convert(&normalized).to_ascii_lowercase();
+    label.contains('🔞')
+        || EXPLICIT_PHRASES.iter().any(|phrase| label.contains(phrase))
+        || label
+            .split([
+                ',', '/', '、', '|', ';', ':', '(', ')', '[', ']', '【', '】', '「', '」', '『',
+                '』',
+            ])
+            .any(|part| {
+                matches!(
+                    part.trim(),
+                    "伦理"
+                        | "理论片"
+                        | "福利"
+                        | "里番"
+                        | "无码"
+                        | "有码"
+                        | "情色"
+                        | "成人"
+                        | "adult"
+                        | "xxx"
+                        | "nsfw"
+                        | "swag"
+                )
+            })
+        || RATINGS.is_match(&label)
 }
 
 pub(crate) fn explicit_non_movie_label(name: &str) -> bool {
@@ -783,24 +817,68 @@ async fn sites(cfg: Sources) -> Result<Json<Value>> {
     ))
 }
 
-pub(crate) async fn tracked_episode_count(
+#[derive(Debug)]
+pub(crate) struct TrackedSeries {
+    pub(crate) title: String,
+    pub(crate) source_name: String,
+    pub(crate) episodes: usize,
+    pub(crate) latest_episode: Option<usize>,
+}
+
+pub(crate) async fn tracked_series(
     state: &AppState,
     user: &str,
     source: &str,
     id: &str,
-) -> std::result::Result<usize, crate::Error> {
+) -> std::result::Result<TrackedSeries, crate::Error> {
     cms::validate_id(id)?;
     let cfg = Sources::for_user(state, &state.config().await?, user).await?;
     let site = cfg.site(source)?;
     let detail = cms::lookup_detail(state, site, &cfg, id).await?;
-    if !cfg.include_adult_categories(site) && cms::adult_item(&detail) {
-        return Err(crate::Error(StatusCode::NOT_FOUND, "暂无可播放剧集".into()));
+    let unavailable = || crate::Error(StatusCode::NOT_FOUND, "暂无可播放剧集".into());
+    if !cfg.permits_item(site, &detail) {
+        return Err(unavailable());
     }
-    detail["episodes"]
+    let episodes = detail["episodes"]
         .as_array()
         .map(Vec::len)
         .filter(|&count| count > 0)
-        .ok_or_else(|| crate::Error(StatusCode::NOT_FOUND, "暂无可播放剧集".into()))
+        .ok_or_else(unavailable)?;
+    let title = detail["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .ok_or_else(unavailable)?;
+    let latest_episode = detail["episodes_titles"]
+        .as_array()
+        .and_then(|labels| numbered_latest_episode(labels, episodes));
+    Ok(TrackedSeries {
+        title: title.to_owned(),
+        source_name: site.name.clone(),
+        episodes,
+        latest_episode,
+    })
+}
+
+fn numbered_latest_episode(labels: &[Value], count: usize) -> Option<usize> {
+    static NUMBERED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:(?:第|e(?:p(?:isode)?)?)[\s.-]*)?([0-9]+)\s*[集话話期]?$")
+            .expect("valid numbered episode pattern")
+    });
+    // Specials, missing labels and providers that reverse the playlist can break count-to-index mapping.
+    (count > 0
+        && labels.len() == count
+        && labels.iter().enumerate().all(|(index, label)| {
+            let Some(label) = label.as_str() else {
+                return false;
+            };
+            let label: String = label.nfkc().collect();
+            NUMBERED
+                .captures(label.trim())
+                .and_then(|captures| captures[1].parse::<usize>().ok())
+                == Some(index + 1)
+        }))
+    .then_some(count)
 }
 
 pub(crate) async fn smart_detail(

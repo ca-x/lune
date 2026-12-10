@@ -337,11 +337,12 @@ function SourceList({
 export function SwitchSource({ onOpenChange, ...props }: SwitchProps & { onOpenChange?: (open: boolean) => void }) {
   const smart = usePluginEnabled("smart-source") === true;
   const t = useText();
+  const label = t("切换片源", "Switch source");
   return (
     <DialogTrigger onOpenChange={onOpenChange}>
-      <Button className="text-action source-trigger">
+      <Button className="text-action source-trigger" aria-label={label}>
         <ListVideo size={17} aria-hidden />
-        {t("切换片源", "Switch source")}
+        <span>{label}</span>
       </Button>
       <ModalOverlay className="source-scrim" isDismissable>
         <Modal className="source-sheet">

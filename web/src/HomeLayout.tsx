@@ -94,12 +94,13 @@ export function HomeLayoutControls({
         </nav>}
         <Button
           className="secondary library-layout-button"
+          aria-label={title}
           aria-haspopup="dialog"
           disabled={!layout}
           onPress={() => setDraft(layout?.sections)}
         >
           <Settings2 size={16} aria-hidden />
-          {title}
+          <span className="library-layout-label">{title}</span>
         </Button>
       </div>
       {retry && (
