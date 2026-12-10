@@ -22,6 +22,43 @@ const MARKET: &str = "/api/plugins/market";
 const FIXTURE: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXTINF:12,\nbefore.ts\n#EXT-X-CUE-OUT:4\n#EXTINF:4,\nad.ts\n#EXT-X-CUE-IN\n#EXTINF:12,\nafter.ts\n#EXT-X-ENDLIST\n";
 const CLEAN: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXTINF:12,\nbefore.ts\n#EXT-X-ENDLIST\n";
 
+#[tokio::test]
+async fn catalog_retries_failures_and_retains_verified_listings() {
+    let cache = CatalogCache::<Vec<&str>>::default();
+    let offline = |_| async { Err(Error::upstream("GitHub unavailable")) };
+    let online = |_| async { Ok((vec![HLS], false)) };
+
+    assert_eq!(cache.get(false, offline).await, (vec![], true));
+    assert_eq!(cache.get(false, online).await, (vec![], true));
+
+    cache.0.lock().await.checked_at = Some(Instant::now() - RETRY_AFTER);
+    assert_eq!(cache.get(false, online).await, (vec![HLS], false));
+    cache.0.lock().await.checked_at = Some(Instant::now() - MANUAL_REFRESH_AFTER);
+    assert_eq!(cache.get(false, offline).await, (vec![HLS], false));
+    assert_eq!(cache.get(true, offline).await, (vec![HLS], true));
+
+    cache.0.lock().await.checked_at = Some(Instant::now() - RETRY_AFTER);
+    let updated = |_| async { Ok((vec![HLS, PARENTAL], false)) };
+    assert_eq!(
+        cache.get(false, updated).await,
+        (vec![HLS, PARENTAL], false)
+    );
+}
+
+#[tokio::test]
+async fn concurrent_manual_catalog_requests_share_one_refresh() {
+    let cache = CatalogCache::<Vec<&str>>::default();
+    let requests = AtomicUsize::new(0);
+    let load = |_| async {
+        requests.fetch_add(1, Ordering::Relaxed);
+        tokio::task::yield_now().await;
+        Ok((vec![HLS], false))
+    };
+    let (first, second) = tokio::join!(cache.get(true, load), cache.get(true, load));
+    assert_eq!(first, second);
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+}
+
 struct CacheFixture {
     ads_requested: AtomicUsize,
     block_tail: AtomicBool,

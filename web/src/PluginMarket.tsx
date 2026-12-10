@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button, Dialog, DialogTrigger, Popover, Tooltip, TooltipTrigger } from "react-aria-components";
 import { ArrowDownToLine, ArrowUpCircle, Check, LockKeyhole, LockKeyholeOpen, RefreshCw, Search, ShieldCheck, Trash2, Tv } from "lucide-react";
-import { api, client, message, query } from "./api";
+import { ApiError, api, client, message, query } from "./api";
 import { useText } from "./preferences";
 import { refreshPluginCatalog } from "./plugins";
 import { parentalLogin } from "./sessionScope";
@@ -10,6 +10,8 @@ import { ListSkeleton } from "./ListSkeleton";
 import { Empty, Problem } from "./ui";
 
 const endpoint = "/api/plugins/market";
+const retryInterval = 15_000;
+const refreshInterval = 5 * 60_000;
 
 type Release = {
   id: string;
@@ -64,11 +66,27 @@ function LicenseTip({ paid, name }: { paid: boolean; name: string }) {
 export default function PluginMarket({ user, owner }: { user: string; owner: boolean }) {
   const t = useText();
   const [search, setSearch] = useState("");
+  const refreshRequested = useRef(false);
   const market = useQuery({
     queryKey: [endpoint, user],
-    queryFn: ({ signal }) => api<Market>(query(endpoint, { expectedUser: user }), { signal, cache: "no-store" }),
+    queryFn: ({ signal }) => {
+      const refresh = refreshRequested.current ? "true" : undefined;
+      refreshRequested.current = false;
+      return api<Market>(query(endpoint, { expectedUser: user, refresh }), { signal, cache: "no-store" });
+    },
     retry: false,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: "always",
+    refetchInterval: ({ state: { data, error } }) => {
+      if (error instanceof ApiError && error.status < 500) return false;
+      return error || data?.unavailable || data?.topicUnavailable ? retryInterval : refreshInterval;
+    },
   });
+  const refreshMarket = () => {
+    if (market.isFetching) return;
+    refreshRequested.current = true;
+    void market.refetch({ cancelRefetch: false });
+  };
   const change = useMutation({
     mutationFn: async ({ plugin, remove }: Change) => {
       if (remove) {
@@ -85,7 +103,7 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
     ]),
   });
   if (market.isPending) return <ListSkeleton count={2} label={t("正在读取插件市场…", "Loading plugin market…")} />;
-  if (market.isError && !market.data) return <Problem retry={market.refetch}>{message(market.error)}</Problem>;
+  if (market.isError && !market.data) return <Problem retry={refreshMarket}>{message(market.error)}</Problem>;
   const data = market.data;
   if (!data) return null;
   const remote = data.plugins;
@@ -94,6 +112,7 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
     ...data.installed.filter((plugin) => !remote.some((listing) => listing.id === plugin.id && listing.repository === plugin.repository)),
     ...remote,
   ];
+  const unavailable = data.unavailable || data.topicUnavailable || market.isError;
   const words = search.trim().toLocaleLowerCase().split(/\s+/);
   const results = rows.filter((plugin) => {
     const info = pluginInfo(plugin, t);
@@ -109,13 +128,15 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
           <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("搜索插件", "Search plugins")} />
         </label>
         <TooltipTrigger delay={350}>
-          <Button type="button" className="icon-btn plugin-action" aria-label={t("刷新市场", "Refresh market")} isPending={market.isFetching} onPress={() => void market.refetch()}>
+          <Button type="button" className="icon-btn plugin-action" aria-label={t("刷新市场", "Refresh market")} isPending={market.isFetching} onPress={refreshMarket}>
             <RefreshCw size={17} aria-hidden />
           </Button>
           <Tooltip className="plugin-tip" offset={5}>{t("刷新市场", "Refresh market")}</Tooltip>
         </TooltipTrigger>
       </div>
-      {(data.unavailable || data.topicUnavailable || market.isError) && <p className="plugin-market-notice" role="status">{t("部分插件目录暂时无法读取。", "Some listings are temporarily unavailable.")}</p>}
+      <p className={unavailable ? "plugin-market-notice" : "sr-only"} role="status">
+        {unavailable ? t("插件目录暂时无法完整刷新，稍后会自动重试。", "The plugin catalog could not fully refresh. Retrying automatically.") : ""}
+      </p>
       {results.length ? <ul className="plugin-market-list">
         {results.map((plugin) => {
           const { name, description, Icon } = pluginInfo(plugin, t);
@@ -165,7 +186,7 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
             </li>
           );
         })}
-      </ul> : <Empty title={search.trim() ? t("没有匹配的插件", "No matching plugins") : t("暂无可用插件", "No plugins available")} />}
+      </ul> : (!unavailable || rows.length > 0) && <Empty title={search.trim() ? t("没有匹配的插件", "No matching plugins") : t("暂无可用插件", "No plugins available")} />}
       <p className="sr-only" role="status">{change.isPending ? t("正在处理插件…", "Updating plugins…") : change.isSuccess ? t("插件变更已保存", "Plugin change saved") : ""}</p>
     </section>
   );

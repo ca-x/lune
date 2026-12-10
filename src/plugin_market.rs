@@ -15,6 +15,10 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
+use tokio::{
+    sync::Mutex,
+    time::{Instant, timeout, timeout_at},
+};
 
 use crate::{
     AppState, Error,
@@ -31,6 +35,10 @@ const CERT_SIGNATURE: &str = "plugin-key.json.sig";
 const MANIFEST_LIMIT: usize = 256 * 1024;
 const BINARY_LIMIT: usize = 16 * 1024 * 1024;
 const MAX_PLUGINS: usize = 64;
+const CATALOG_TTL: Duration = Duration::from_secs(5 * 60);
+const RETRY_AFTER: Duration = Duration::from_secs(15);
+const MANUAL_REFRESH_AFTER: Duration = Duration::from_secs(10);
+const CATALOG_TIMEOUT: Duration = Duration::from_secs(12);
 const CERT_CONTEXT: &[u8] = b"LUNE plugin repository signing key v1\0";
 const CATALOG_CONTEXT: &[u8] = b"LUNE plugin release catalog v1\0";
 pub(crate) const HLS: &str = "hls-ad-filter";
@@ -346,6 +354,7 @@ async fn discover() -> Result<Vec<String>, Error> {
     #[derive(Deserialize)]
     struct Repositories {
         items: Vec<Repository>,
+        incomplete_results: bool,
     }
     #[derive(Deserialize)]
     struct Repository {
@@ -357,6 +366,9 @@ async fn discover() -> Result<Vec<String>, Error> {
     )
     .await?;
     let found: Repositories = serde_json::from_slice(&data).map_err(|_| invalid())?;
+    if found.incomplete_results {
+        return Err(Error::upstream("Plugin repository search is incomplete"));
+    }
     Ok(found
         .items
         .into_iter()
@@ -373,42 +385,84 @@ fn manage(user: &User, check: &ViewerCheck) -> Result<(), Error> {
     Ok(())
 }
 
-#[derive(Clone)]
-struct Index {
-    plugins: Vec<Listing>,
+#[derive(Default)]
+struct CatalogSnapshot<T> {
+    listings: T,
+    checked_at: Option<Instant>,
     unavailable: bool,
-    topic_unavailable: bool,
 }
 
-static INDEX: LazyLock<moka::future::Cache<(), Index>> = LazyLock::new(|| {
-    moka::future::Cache::builder()
-        .max_capacity(1)
-        .time_to_live(Duration::from_secs(45))
-        .build()
-});
+#[derive(Default)]
+struct CatalogCache<T>(Mutex<CatalogSnapshot<T>>);
 
-async fn discover_index() -> Index {
-    let (official, topic) = tokio::join!(latest(REPOSITORY), discover());
-    let mut listings = Vec::new();
-    let unavailable = official.is_err();
-    let topic_unavailable = topic.is_err();
-    if let Ok((catalog, _)) = official {
-        listings.extend(catalog.plugins.iter().map(|plugin| catalog.listing(plugin)));
+impl<T: Clone> CatalogCache<T> {
+    async fn get<F>(&self, refresh: bool, load: impl FnOnce(T) -> F) -> (T, bool)
+    where
+        F: Future<Output = Result<(T, bool), Error>>,
+    {
+        // One upstream refresh per source, even when multiple viewers request it.
+        let mut snapshot = self.0.lock().await;
+        let ttl = if refresh {
+            MANUAL_REFRESH_AFTER
+        } else if snapshot.unavailable {
+            RETRY_AFTER
+        } else {
+            CATALOG_TTL
+        };
+        if snapshot.checked_at.is_none_or(|last| last.elapsed() >= ttl) {
+            match timeout(CATALOG_TIMEOUT, load(snapshot.listings.clone())).await {
+                Ok(Ok((listings, unavailable))) => {
+                    snapshot.listings = listings;
+                    snapshot.unavailable = unavailable;
+                }
+                Ok(Err(_)) | Err(_) => snapshot.unavailable = true,
+            }
+            snapshot.checked_at = Some(Instant::now());
+        }
+        (snapshot.listings.clone(), snapshot.unavailable)
     }
-    let others = stream::iter(topic.unwrap_or_default())
-        .map(|repo| async move { latest(&repo).await })
-        .buffer_unordered(4)
-        .filter_map(|result| async move { result.ok() })
-        .collect::<Vec<_>>()
-        .await;
-    for (catalog, _) in others {
-        listings.extend(catalog.plugins.iter().map(|plugin| catalog.listing(plugin)));
+
+    async fn expire(&self) {
+        self.0.lock().await.checked_at = None;
     }
-    listings.sort_by(|a, b| (&a.id, &a.repository).cmp(&(&b.id, &b.repository)));
-    Index {
-        plugins: listings,
-        unavailable,
-        topic_unavailable,
+}
+
+type TopicCatalog = BTreeMap<String, Vec<Listing>>;
+static OFFICIAL_INDEX: LazyLock<CatalogCache<Vec<Listing>>> = LazyLock::new(CatalogCache::default);
+static TOPIC_INDEX: LazyLock<CatalogCache<TopicCatalog>> = LazyLock::new(CatalogCache::default);
+
+async fn repository_listings(repository: &str) -> Result<Vec<Listing>, Error> {
+    let (catalog, _) = latest(repository).await?;
+    Ok(catalog
+        .plugins
+        .iter()
+        .map(|plugin| catalog.listing(plugin))
+        .collect())
+}
+
+async fn topic_listings(mut prior: TopicCatalog) -> Result<(TopicCatalog, bool), Error> {
+    // Commit the repositories that finish even when another repository is slow.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let repos = discover().await?;
+    prior.retain(|repo, _| repos.contains(repo));
+    let mut releases = stream::iter(repos)
+        .map(|repo| async move {
+            let listings = repository_listings(&repo).await;
+            (repo, listings)
+        })
+        .buffer_unordered(4);
+    let mut unavailable = false;
+    loop {
+        match timeout_at(deadline, releases.next()).await {
+            Ok(Some((repo, Ok(listings)))) => {
+                prior.insert(repo, listings);
+            }
+            // Anyone can apply the topic. Only report a failed repository if
+            // we have previously verified a catalog from it.
+            Ok(Some((repo, Err(_)))) => unavailable |= prior.contains_key(&repo),
+            Ok(None) => return Ok((prior, unavailable)),
+            Err(_) => return Ok((prior, true)),
+        }
     }
 }
 
@@ -422,15 +476,30 @@ struct Market {
     topic_unavailable: bool,
 }
 
+#[derive(Deserialize)]
+struct MarketQuery {
+    #[serde(flatten)]
+    viewer: ViewerCheck,
+    #[serde(default)]
+    refresh: bool,
+}
+
 async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Query(check): Query<ViewerCheck>,
+    Query(query): Query<MarketQuery>,
 ) -> Result<Json<Market>, Error> {
-    check.verify(&user)?;
-    let mut index = INDEX.get_with((), discover_index()).await;
+    query.viewer.verify(&user)?;
+    let ((mut plugins, unavailable), (topic, topic_unavailable)) = tokio::join!(
+        OFFICIAL_INDEX.get(query.refresh, |_| async {
+            Ok((repository_listings(REPOSITORY).await?, false))
+        }),
+        TOPIC_INDEX.get(query.refresh, topic_listings),
+    );
+    plugins.extend(topic.into_values().flatten());
+    plugins.sort_by(|a, b| (&a.id, &a.repository).cmp(&(&b.id, &b.repository)));
     let installed = state.plugins.market().list();
-    for listing in &mut index.plugins {
+    for listing in &mut plugins {
         listing.update_available = installed.iter().any(|entry| {
             entry.id == listing.id
                 && entry.repository == listing.repository
@@ -438,11 +507,11 @@ async fn list(
         });
     }
     Ok(Json(Market {
-        plugins: index.plugins,
+        plugins,
         installed,
         licensed: state.licenses.professional_plugins(),
-        unavailable: index.unavailable,
-        topic_unavailable: index.topic_unavailable,
+        unavailable,
+        topic_unavailable,
     }))
 }
 
@@ -464,7 +533,11 @@ async fn install(
         .ok_or_else(|| Error::bad("Plugin is unsupported by this LUNE version"))?;
     let (catalog, proof) = latest(&input.repository).await?;
     if input.release != catalog.tag {
-        INDEX.invalidate(&()).await;
+        if input.repository.eq_ignore_ascii_case(REPOSITORY) {
+            OFFICIAL_INDEX.expire().await;
+        } else {
+            TOPIC_INDEX.expire().await;
+        }
         return Err(Error::bad("Plugin release changed. Refresh the catalog."));
     }
     let plugin = catalog
