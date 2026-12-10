@@ -39,6 +39,19 @@
   gap: 0.75rem;
   margin-block: 0 0.65rem;
 }
+.nas-toolbar-actions { display: flex; align-items: center; gap: 0.45rem; }
+.nas-directory-button {
+  display: grid;
+  place-items: center;
+  inline-size: 48px;
+  block-size: 48px;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--panel);
+  color: var(--muted);
+}
+.nas-directory-button[aria-pressed="true"] { background: var(--soft); color: var(--accent); border-color: var(--accent); }
+.nas-browse-filters { margin-block: 0.85rem; }
 .nas-source-select,
 .nas-toolbar form {
   min-block-size: 48px;
@@ -318,8 +331,8 @@
 }
 .nas-poster-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.5rem), 1fr));
-  gap: clamp(0.85rem, 2vw, 1.65rem);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--wall-column)), 1fr));
+  gap: var(--wall-row-gap) var(--wall-column-gap);
   padding: 0;
   margin: 0;
   list-style: none;
@@ -525,20 +538,35 @@
 
 .nas-browse-layout {
   display: grid;
-  grid-template-columns: minmax(12.5rem, 17rem) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: clamp(1rem, 2.5vw, 2rem);
 }
+@media (width > 53rem) {
+  .nas-browse-layout[data-directory] { grid-template-columns: minmax(12.5rem, 17rem) minmax(0, 1fr); }
+}
 .nas-directory {
+  --directory-surface: color-mix(in srgb, var(--panel) 92%, var(--bg));
+  --directory-scroll-thumb: color-mix(in srgb, var(--muted) 87%, var(--directory-surface));
   position: sticky;
   inset-block-start: 5.25rem;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   max-block-size: min(70dvh, 42rem);
-  overflow: auto;
   min-inline-size: 0;
+  color: var(--text);
   border: 1px solid var(--line);
   border-radius: 0.85rem;
-  background: var(--panel);
+  background: var(--directory-surface);
   padding: 0.8rem 0.55rem 0.55rem;
+}
+.nas-directory-nav {
+  min-block-size: 0;
+  overflow: auto;
+  scrollbar-color: var(--directory-scroll-thumb) var(--directory-surface);
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  padding-inline-end: 0.2rem;
 }
 .nas-directory h2 {
   margin-block-end: 0.45rem;
@@ -547,7 +575,6 @@
   font-weight: 675;
   color: var(--muted);
 }
-.nas-directory-disclosure { display: none; }
 .nas-directory-list {
   list-style: none;
   padding: 0;
@@ -567,6 +594,7 @@
 .nas-directory-row[data-current] {
   background: var(--soft);
   color: var(--accent);
+  box-shadow: inset 2px 0 var(--accent);
   font-weight: 680;
 }
 .nas-directory-root { display: block; }
@@ -597,33 +625,41 @@
   color: var(--muted);
 }
 .nas-directory-status:is(button) { min-block-size: 44px; }
+.nas-directory-nav :is(button, a):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
 @media (hover: hover) {
-  .nas-directory-row:hover { background: var(--soft); }
+  .nas-directory-row:not([data-current]):hover {
+    background: color-mix(in srgb, var(--soft) 65%, var(--directory-surface));
+  }
+}
+@media (prefers-contrast: more) {
+  .nas-directory { --directory-scroll-thumb: var(--text); }
+}
+@supports not (scrollbar-color: auto) {
+  .nas-directory-nav { scrollbar-width: auto; }
+  .nas-directory-nav::-webkit-scrollbar { width: 8px; height: 8px; }
+  .nas-directory-nav::-webkit-scrollbar-track { background: var(--directory-surface); }
+  .nas-directory-nav::-webkit-scrollbar-thumb {
+    background: var(--directory-scroll-thumb);
+    border: 1px solid var(--directory-surface);
+    border-radius: 8px;
+  }
+}
+@media (forced-colors: active) {
+  .nas-directory {
+    --directory-surface: Canvas;
+    --directory-scroll-thumb: CanvasText;
+  }
+  .nas-directory-nav { scrollbar-color: auto; }
+  .nas-directory-row[data-current] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 @media (max-width: 53rem) {
-  .nas-browse-layout { grid-template-columns: minmax(0, 1fr); }
-  .nas-directory { position: static; max-block-size: none; padding: 0.25rem; }
-  .nas-directory h2 { display: none; }
-  .nas-directory-disclosure {
-    display: flex;
-    align-items: center;
-    gap: 0.55rem;
-    width: 100%;
-    min-block-size: 44px;
-    padding-inline: 0.65rem;
-    border-radius: 0.55rem;
-    font-size: 0.875rem;
-    font-weight: 650;
-    text-align: start;
-  }
-  .nas-directory-disclosure > svg:last-child { margin-inline-start: auto; }
-  .nas-directory-disclosure[aria-expanded="true"] > svg:last-child { rotate: 180deg; }
-  .nas-directory[data-expanded="false"] .nas-directory-nav { display: none; }
-  .nas-directory-nav {
-    max-block-size: min(42dvh, 22rem);
-    overflow: auto;
-    border-block-start: 1px solid var(--line);
-    padding-block-start: 0.25rem;
-  }
+  .nas-directory { position: static; max-block-size: none; }
+  .nas-directory-nav { max-block-size: min(42dvh, 22rem); }
   .nas-directory-toggle { min-inline-size: 44px; }
+}
+@media (min-width: 23rem) and (max-width: 37rem) {
+  .nas-browse-filters .discovery-filter-row { grid-template-columns: 3.25rem minmax(0, 1fr); }
 }

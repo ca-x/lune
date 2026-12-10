@@ -1,0 +1,33 @@
+.art-lune-audio-panel {
+  position: absolute;
+  inset-inline-end: calc(0.75rem + var(--cinema-safe-right, 0px));
+  inset-block-end: calc(5.6rem + var(--cinema-safe-bottom, 0px));
+  inline-size: min(19rem, calc(100% - 1.5rem - var(--cinema-safe-left, 0px) - var(--cinema-safe-right, 0px)));
+  max-block-size: calc(100% - 6.25rem - var(--cinema-safe-top, 0px) - var(--cinema-safe-bottom, 0px));
+  overflow: auto;
+  gap: 0.5rem;
+  padding: 0.85rem;
+  border: 1px solid #3b4a5a;
+  border-radius: 0.75rem;
+  background: #171e27;
+  color: #f4f7fb;
+  color-scheme: dark;
+  pointer-events: auto;
+  box-shadow: 0 12px 30px rgb(0 0 0 / 32%);
+  text-shadow: none;
+}
+.art-lune-audio-panel:not([hidden]) { display: grid; }
+.art-lune-audio-panel select {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #6b727c;
+  border-radius: 0.55rem;
+  background: #22262c;
+  color: inherit;
+}
+.art-lune-audio-panel select:focus-visible { outline: 2px solid #bee0ff; outline-offset: 2px; }
+.art-lune-audio-status { color: #bbc8d6; font-size: 0.875rem; }
+.art-lune-audio-status:empty { display: none; }
+.art-lock-on .art-lune-audio-panel { display: none; }

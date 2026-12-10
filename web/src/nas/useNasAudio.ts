@@ -1,14 +1,10 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, query } from "../api";
-import Media from "../media";
-import NasMetadata from "../NasMetadata";
-import PlayerStage from "../player-tools/PlayerStage";
-import { audioChoices, selectAudio, watchMediaChoices } from "../player-tools/mediaChoices";
+import { audioChoices, watchMediaChoices, type PlayerAudioTracks } from "../player-tools/mediaChoices";
 import { usePlugins } from "../plugins";
 import { useText } from "../preferences";
 import type { Item } from "./api";
-import "./audio.css";
 
 type Track = {
   index: number;
@@ -16,21 +12,13 @@ type Track = {
   tags?: { title?: string; language?: string };
 };
 type Graph = { context: AudioContext; video: HTMLVideoElement; gain: GainNode };
+const AUDIO_START_LIMIT_MS = 22_000;
 
-export default function NasVideo({ item, path, owner, changed }: {
-  item: Item;
-  path: string;
-  owner: boolean;
-  changed: () => void;
-}) {
+export function useNasAudio(item: Item, video: HTMLVideoElement | null): PlayerAudioTracks | undefined {
   const t = useText();
-  const title = item.displayTitle || item.name;
-  const id = useId();
   const { user } = usePlugins();
   const base = `/api/nas/items/${encodeURIComponent(item.id)}`;
-  const [video, setVideo] = useState<HTMLVideoElement | null>(null);
-  const [native, setNative] = useState<ReturnType<typeof audioChoices>>();
-  const nativeSelection = native && native.labels.length > 1 ? native : undefined;
+  const [nativeSelection, setNativeSelection] = useState(false);
   const { data: tracks = [] } = useQuery({
     queryKey: ["nas-library", user, "audio", item.sourceId, item.id],
     queryFn: ({ signal }) => api<Track[]>(query(`${base}/audio-tracks`, { source: item.sourceId }), { signal }),
@@ -43,20 +31,14 @@ export default function NasVideo({ item, path, owner, changed }: {
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const graph = useRef<Graph>(null);
-  const receiveVideo = useCallback((element: HTMLVideoElement | null) => setVideo(element), []);
 
   useEffect(() => () => { void graph.current?.context.close().catch(() => {}); }, []);
   useEffect(() => {
-    if (video) return watchMediaChoices(video, () => setNative(audioChoices(video)));
+    if (video) return watchMediaChoices(video, () => setNativeSelection(audioChoices(video).labels.length > 1));
   }, [video]);
 
   function choose(value: string) {
     setFailed(false);
-    if (video && nativeSelection) {
-      selectAudio(video, Number(value));
-      setTrack(undefined);
-      return;
-    }
     if (value === "original") {
       setLoading(false);
       setTrack(undefined);
@@ -103,6 +85,12 @@ export default function NasVideo({ item, path, owner, changed }: {
     let open = false;
     let play: Promise<void> | undefined;
     let align = true;
+    let started = false;
+    let startupTimer: number | undefined;
+    const clearStartupTimer = () => {
+      window.clearTimeout(startupTimer);
+      startupTimer = undefined;
+    };
     const restore = () => { gain.gain.value = 1; };
     const failure = () => {
       if (!active) return;
@@ -112,8 +100,9 @@ export default function NasVideo({ item, path, owner, changed }: {
       setFailed(true);
     };
     const load = () => {
+      clearStartupTimer();
       start = video.currentTime;
-      ready = false;
+      ready = started = false;
       align = open = true;
       lastRestart = performance.now();
       setLoading(true);
@@ -127,9 +116,17 @@ export default function NasVideo({ item, path, owner, changed }: {
     const sync = () => {
       if (video.paused || video.seeking || stalled || video.ended) {
         audio.pause();
+        if (video.paused || video.seeking || video.ended) {
+          clearStartupTimer();
+          if (!started) setLoading(false);
+        }
         return;
       }
       if (!open) load();
+      if (!started && startupTimer === undefined) {
+        setLoading(true);
+        startupTimer = window.setTimeout(failure, AUDIO_START_LIMIT_MS);
+      }
       if (!ready) return;
       const desired = video.currentTime - start;
       if (align || Math.abs(desired - audio.currentTime) > 0.4) {
@@ -141,9 +138,14 @@ export default function NasVideo({ item, path, owner, changed }: {
         }
       }
       const drift = desired - audio.currentTime;
-      if (Math.abs(drift) > 1.25 && performance.now() - lastRestart > 5000) {
-        load();
-        return;
+      if (Math.abs(drift) > 1.25) {
+        // Let the first response build a seekable buffer before considering another request.
+        if (!started) return;
+        if (performance.now() - lastRestart > 5000) {
+          load();
+          startupTimer = window.setTimeout(failure, AUDIO_START_LIMIT_MS);
+          return;
+        }
       }
       audio.playbackRate = Math.min(4, video.playbackRate * (Math.abs(drift) < 0.1 ? 1 : drift > 0 ? 1.08 : 0.92));
       if (audio.paused && !play) {
@@ -159,10 +161,14 @@ export default function NasVideo({ item, path, owner, changed }: {
     const seeked = () => {
       audio.pause();
       open = false;
+      clearStartupTimer();
+      setLoading(false);
       stalled = video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
       sync();
     };
     const audioPlaying = () => {
+      started = true;
+      clearStartupTimer();
       gain.gain.value = 0;
       setLoading(false);
     };
@@ -173,9 +179,10 @@ export default function NasVideo({ item, path, owner, changed }: {
     audio.addEventListener("error", failure);
     audio.addEventListener("ended", restore);
     volume();
-    if (!video.paused) load();
+    sync();
     return () => {
       active = false;
+      clearStartupTimer();
       restore();
       for (const [name, listener] of Object.entries(events)) video.removeEventListener(name, listener);
       audio.removeEventListener("canplay", available);
@@ -188,35 +195,23 @@ export default function NasVideo({ item, path, owner, changed }: {
     };
   }, [video, track, nativeSelection, base, item.sourceId]);
 
-  const browserTracks = nativeSelection?.labels;
-  const audioControl = browserTracks || (tracks.length > 1 && typeof AudioContext === "function") ? (
-    <div className="nas-audio-controls">
-      <label htmlFor={id}>{t("音轨", "Audio track")}</label>
-      <select id={id} value={nativeSelection?.selected ?? track ?? "original"} onChange={(event) => choose(event.target.value)} disabled={!video}>
-        {browserTracks ? (
-          <>
-            {nativeSelection?.selected === -1 && <option value={-1} disabled>{t("原始音轨", "Original audio")}</option>}
-            {browserTracks.map((label, index) => <option value={index} key={index}>{label || t(`音轨 ${index + 1}`, `Track ${index + 1}`)}</option>)}
-          </>
-        ) : (
-          <>
-            <option value="original">{t("原始音轨", "Original audio")}</option>
-            {tracks.map((stream, index) => <option value={stream.index} key={stream.index}>
-              {[stream.tags?.title || t(`音轨 ${index + 1}`, `Track ${index + 1}`), stream.tags?.language, stream.codecName?.toUpperCase()].filter(Boolean).join(" · ")}
-            </option>)}
-          </>
-        )}
-      </select>
-      <span role="status">{failed ? t("音轨切换失败，已恢复原始音轨。", "Could not switch tracks. Original audio restored.") : loading && track !== undefined && !nativeSelection ? t("正在加载音轨…", "Loading audio track…") : null}</span>
-    </div>
-  ) : null;
-
-  return (
-    <>
-      <PlayerStage title={title} viewModes overlay={audioControl}>
-        <Media url={path} title={title} onElement={receiveVideo} />
-      </PlayerStage>
-      <NasMetadata item={item} owner={owner} onMatchChanged={changed} />
-    </>
-  );
+  if (tracks.length < 2 || typeof AudioContext !== "function") return;
+  return {
+    options: [
+      { id: "original", label: t("原始音轨", "Original audio") },
+      ...tracks.map((stream, index) => ({
+        id: String(stream.index),
+        label: [
+          stream.tags?.title || t(`音轨 ${index + 1}`, `Track ${index + 1}`),
+          stream.tags?.language,
+          stream.codecName?.toUpperCase(),
+        ].filter(Boolean).join(" · "),
+      })),
+    ],
+    selected: track === undefined ? "original" : String(track),
+    select: choose,
+    status: failed
+      ? t("音轨切换失败，已恢复原始音轨。", "Could not switch tracks. Original audio restored.")
+      : loading && track !== undefined ? t("正在加载音轨…", "Loading audio track…") : undefined,
+  };
 }

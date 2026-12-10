@@ -378,6 +378,8 @@ mod tests {
             is_dir: false,
             parent_id: None,
             size: 10,
+            local_year: None,
+            series_id: None,
             douban_id: None,
             match_overridden: false,
         };

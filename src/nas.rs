@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 mod audio;
 pub(crate) mod index;
 mod metadata;
+pub(crate) mod series;
 pub(crate) mod transport;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -29,6 +30,7 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/nas/sources", get(sources))
         .route("/api/nas/items", get(items))
+        .route("/api/nas/items/{id}", get(item_detail))
         .route("/api/nas/items/{id}/path", get(folder_path))
         .route("/api/nas/items/{id}/stream", get(stream))
         .route("/api/nas/admin/sources", get(admin_sources).post(create))
@@ -207,6 +209,12 @@ struct Browse {
     limit: Option<u64>,
     #[serde(default)]
     folders: bool,
+    #[serde(default)]
+    grouped: bool,
+    kind: Option<index::BrowseMode>,
+    decade: Option<i32>,
+    #[serde(default)]
+    sort: index::BrowseSort,
 }
 async fn items(
     State(s): State<AppState>,
@@ -214,46 +222,122 @@ async fn items(
     Query(q): Query<Browse>,
 ) -> Reply {
     access(&s, &u, false).await?;
-    let limit = q.limit.unwrap_or(60);
-    if !(1..=200).contains(&limit) || q.q.len() > 512 || q.offset > i64::MAX as u64 {
-        return Err(Error::bad("Invalid NAS page"));
-    }
+    let show_metadata = !q.folders && can_read_metadata(&s, &u).await?;
+    let browse_snapshot = crate::account::read_snapshot(&s.db).await?;
     let page = index::page(
-        &s.db,
-        &q.source,
-        q.parent.as_deref(),
-        q.q.trim(),
-        q.offset,
-        limit,
-        if q.folders {
-            index::BrowseMode::Folders
-        } else {
-            index::BrowseMode::All
+        &browse_snapshot,
+        index::PageQuery {
+            id: &q.source,
+            parent: q.parent.as_deref(),
+            search: &q.q,
+            offset: q.offset,
+            limit: q.limit.unwrap_or(60),
+            mode: if q.folders {
+                index::BrowseMode::Folders
+            } else {
+                q.kind.unwrap_or(index::BrowseMode::All)
+            },
+            decade: if q.folders { None } else { q.decade },
+            sort: if q.folders {
+                index::BrowseSort::Name
+            } else {
+                q.sort
+            },
+            directory_tree: q.folders,
+            grouped: q.grouped && !q.folders,
         },
     )
     .await?;
-    let show_metadata = if q.folders {
-        false
+    let groups = if q.folders {
+        series::BrowseSeries::default()
     } else {
-        let catalog = s.plugins.service::<crate::discovery::DoubanCatalog>()?;
-        match catalog.require(&s, &u.username, &s.config().await?).await {
-            Ok(()) => true,
-            Err(e) if e.0 == StatusCode::FORBIDDEN => false,
-            Err(e) => return Err(e),
-        }
+        series::browse(
+            &browse_snapshot,
+            &q.source,
+            q.parent.as_deref(),
+            &page.items,
+        )
+        .await?
     };
-    let items = page.items.into_iter().map(|row| {
-        let display_title = metadata::display_title(&row);
-        let metadata = row.douban_id.filter(|_| show_metadata).map(|id| json!({"doubanId":id}));
-        json!({"id":row.id,"sourceId":row.source_id,"name":row.name,"displayTitle":display_title,"kind":row.kind,"parentId":row.parent_id,"size":(!row.is_dir && row.size >= 0).then_some(row.size),"metadata":metadata})
-    }).collect::<Vec<_>>();
-    Ok(Json(json!({"items":items,"total":page.total})))
+    browse_snapshot.commit().await?;
+    let items: Vec<_> = page
+        .items
+        .iter()
+        .map(|row| {
+            let mut value = item_row(row, show_metadata);
+            if let Some(group) = groups.entries.get(&row.id) {
+                value["series"] = json!(group);
+            }
+            value
+        })
+        .collect();
+    Ok(Json(json!({
+        "items": items, "total": page.total, "decades": page.decades,
+        "series": groups.current,
+    })))
 }
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowseMedia {
     source: String,
 }
+async fn item_detail(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Path(id): Path<String>,
+    Query(q): Query<BrowseMedia>,
+) -> Reply {
+    access(&s, &u, false).await?;
+    let show_metadata = can_read_metadata(&s, &u).await?;
+    let db = crate::account::read_snapshot(&s.db).await?;
+    let row = index::item(&db, &q.source, &id).await?;
+    let series = series::for_item(&db, &row).await?;
+    let row = if row.is_dir
+        && let Some(series) = &series
+    {
+        index::item(&db, &q.source, &series.episodes[0].id).await?
+    } else {
+        row
+    };
+    if row.kind != "video" {
+        return Err(Error(StatusCode::NOT_FOUND, "Video not found".into()));
+    }
+    db.commit().await?;
+    Ok(Json(
+        json!({"item": item_row(&row, show_metadata), "series": series}),
+    ))
+}
+
+async fn can_read_metadata(s: &AppState, u: &User) -> Result<bool> {
+    let catalog = s.plugins.service::<crate::discovery::DoubanCatalog>()?;
+    match catalog.require(s, &u.username, &s.config().await?).await {
+        Ok(()) => Ok(true),
+        Err(e) if e.0 == StatusCode::FORBIDDEN => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn item_row(row: &index::Item, show_metadata: bool) -> Value {
+    let display_title = metadata::display_title(row);
+    let metadata = row
+        .douban_id
+        .as_ref()
+        .filter(|_| show_metadata)
+        .map(|id| json!({"doubanId": id}));
+    json!({
+        "id": row.id,
+        "sourceId": row.source_id,
+        "name": row.name,
+        "displayTitle": display_title,
+        "year": row.local_year,
+        "kind": row.kind,
+        "parentId": row.parent_id,
+        "size": (!row.is_dir && row.size >= 0).then_some(row.size),
+        "metadata": metadata,
+    })
+}
+
 async fn folder_path(
     State(s): State<AppState>,
     Extension(u): Extension<User>,

@@ -18,6 +18,7 @@ const pageSize = 24;
 export function EpisodePicker({
   count,
   titles,
+  labels,
   current,
   choose,
   t,
@@ -25,6 +26,7 @@ export function EpisodePicker({
 }: {
   count: number;
   titles?: string[];
+  labels?: { number: number; name: string; display?: string }[];
   current: number;
   choose: (n: number) => void;
   t: Text;
@@ -68,7 +70,7 @@ export function EpisodePicker({
       <div className={`cinema-episode-grid${named ? " cinema-named" : ""}`}>
         {numbers.map((n) => {
           const name = episodeName(titles?.[n - 1], n, t);
-          const label = t(`第 ${n} 集`, `Episode ${n}`);
+          const label = labels?.[n - 1]?.name ?? t(`第 ${n} 集`, `Episode ${n}`);
           return (
             <button
               key={n}
@@ -80,7 +82,7 @@ export function EpisodePicker({
               {n === current && (
                 <Play size={12} fill="currentColor" aria-hidden="true" />
               )}
-              <span>{String(n).padStart(2, "0")}</span>
+              <span>{labels?.[n - 1]?.display ?? String(labels?.[n - 1]?.number ?? n).padStart(2, "0")}</span>
               {name && <span className="cinema-episode-name">{name}</span>}
             </button>
           );

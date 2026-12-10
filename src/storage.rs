@@ -12,7 +12,7 @@ use sea_orm::{
 };
 use serde_json::{Map, Value};
 
-const SCHEMA_VERSION: u64 = 5;
+const SCHEMA_VERSION: u64 = 6;
 
 pub(crate) async fn connect(url: &str) -> anyhow::Result<DatabaseConnection> {
     let mut options = ConnectOptions::new(url);
@@ -58,12 +58,13 @@ async fn migrate(tx: &DatabaseTransaction) -> Result<(), DbErr> {
         .await?;
     match current.as_ref().map(|row| row.value.as_u64()) {
         Some(Some(SCHEMA_VERSION)) => return Ok(()),
-        Some(Some(2..=4)) => {}
+        Some(Some(2..=5)) => {}
         None | Some(Some(1)) => migrate_base(tx, &schema).await?,
         _ => return Err(DbErr::Custom("数据库版本不兼容".into())),
     }
     parental::migrate(tx, &schema).await?;
     migrate_login_names(tx).await?;
+    nas::migrate_browse_projection(tx).await?;
     save_setting(tx, "schema_version", &SCHEMA_VERSION.into()).await
 }
 

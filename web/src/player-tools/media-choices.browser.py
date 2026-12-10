@@ -1,4 +1,4 @@
-"""Verify HLS quality, WebVTT, and browser captions in the Lune player.
+"""Verify HLS quality, alternate audio, WebVTT, and browser captions in the Lune player.
 
 uv run --with playwright python web/src/player-tools/media-choices.browser.py BINARY --dist DIST --chromium CHROME
 """
@@ -7,7 +7,9 @@ import argparse
 import json
 import runpy
 import subprocess
+import time
 from pathlib import Path
+from threading import Event
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -29,8 +31,10 @@ class Streams(shared["FixtureHandler"]):
             self.reply(json.dumps({"list": [title], "page": 1, "pagecount": 1}).encode(), "application/json")
         elif path in {
             "/media/variants.m3u8", "/media/subtitles.m3u8", "/media/sharp.m3u8",
-        } or (path.startswith("/media/sharp-") and path.endswith(".ts")):
+        } or path.startswith("/media/sound-") or (path.startswith("/media/sharp-") and path.endswith(".ts")):
             self.media(self.server.media_dir / Path(path).name)
+            if path.startswith("/media/sound-fr-"):
+                self.server.french_audio_requested.set()
         elif path == "/media/english.vtt":
             self.reply(b"WEBVTT\n\n00:00:00.000 --> 00:00:12.000\nEnglish fixture subtitle\n", "text/vtt")
         else:
@@ -63,13 +67,23 @@ def selection_media(base):
         ],
         check=True,
     )
+    for language, frequency in [("en", 440), ("fr", 880)]:
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=frequency={frequency}",
+            "-t", "12", "-c:a", "aac", "-hls_time", "1", "-hls_list_size", "0",
+            "-hls_segment_filename", f"sound-{language}-%d.ts", f"sound-{language}.m3u8",
+        ], cwd=base, check=True)
     (base / "variants.m3u8").write_text(
         '#EXTM3U\n#EXT-X-VERSION:3\n'
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="English",LANGUAGE="en",'
+        'DEFAULT=YES,AUTOSELECT=YES,URI="sound-en.m3u8"\n'
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="French",LANGUAGE="fr",'
+        'DEFAULT=NO,AUTOSELECT=YES,URI="sound-fr.m3u8"\n'
         '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="text",NAME="English",LANGUAGE="en",'
         'DEFAULT=NO,AUTOSELECT=NO,URI="subtitles.m3u8"\n'
-        '#EXT-X-STREAM-INF:BANDWIDTH=180000,RESOLUTION=160x90,SUBTITLES="text"\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=340000,RESOLUTION=160x90,AUDIO="sound",SUBTITLES="text"\n'
         'live.m3u8\n'
-        '#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=320x180,SUBTITLES="text"\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=1060000,RESOLUTION=320x180,AUDIO="sound",SUBTITLES="text"\n'
         'sharp.m3u8\n'
     )
     (base / "subtitles.m3u8").write_text(
@@ -77,7 +91,7 @@ def selection_media(base):
     )
 
 
-def qualities_and_subtitles(app, browser, opts):
+def media_choices(app, browser, opts, french_audio_requested):
     ctx, page, errors, _ = shared["launch"](app, browser, opts, "en-US", 1280)
     ctx.grant_permissions(["local-network-access"], origin=app.client.origin)
     try:
@@ -86,6 +100,23 @@ def qualities_and_subtitles(app, browser, opts):
         video.press("Space")
         shared["frames"](page)
         page.locator(".art-video-player").hover()
+        audio = page.get_by_role("button", name="Audio track", exact=True)
+        choices = page.get_by_role("combobox", name="Audio track", exact=True)
+        audio.click()
+        expect(choices).to_be_focused()
+        expect(choices.locator("option")).to_have_text(["English · en", "French · fr"])
+        expect(choices).to_have_value("0")
+        assert not french_audio_requested.is_set(), "alternate segments loaded before selecting French"
+        choices.select_option("1")
+        deadline = time.monotonic() + 8
+        while not french_audio_requested.is_set() and time.monotonic() < deadline:
+            # The independently built frontend intercepts relay requests through Playwright.
+            page.wait_for_timeout(50)
+        assert french_audio_requested.is_set(), "the HLS switch did not request an alternate audio segment"
+        expect(choices).to_have_value("1")
+        page.keyboard.press("Escape")
+        expect(audio).to_be_focused()
+        expect(choices).to_be_hidden()
         settings = page.get_by_role("button", name="Playback and buffering", exact=True)
         settings.click()
         quality = page.get_by_role("combobox", name="Video quality", exact=True)
@@ -119,6 +150,7 @@ def qualities_and_subtitles(app, browser, opts):
             settings.click()
         expect(quality).to_have_count(0)
         expect(subtitles).to_have_count(0)
+        expect(audio).to_have_count(0)
         video.evaluate("""video => {
             const danmu = document.createElement('track');
             danmu.kind = 'captions';
@@ -140,9 +172,41 @@ def qualities_and_subtitles(app, browser, opts):
         subtitles.select_option(label="Native captions · en")
         assert video.evaluate(track_modes) == initial_modes
         assert not errors, errors
-        print("PASS multivariant HLS plays the selected quality, renders WebVTT, and restores automatic quality; MP4 only shows available captions", flush=True)
+        print("PASS multivariant HLS switches audio and quality, renders WebVTT and restores defaults; MP4 only shows available choices", flush=True)
     finally:
         ctx.close()
+
+
+def touch_fullscreen_audio(app, browser, opts):
+    context = browser.new_context(
+        locale="en-US", viewport={"width": 390, "height": 844},
+        is_mobile=True, has_touch=True, service_workers="block",
+    )
+    origin = app.client.origin
+    context.add_cookies([{"name": c.name, "value": c.value, "url": origin} for c in app.client.cookies])
+    context.grant_permissions(["local-network-access"], origin=origin)
+    shared["private_assets"](context, origin, opts.dist)
+    try:
+        page = context.new_page()
+        page.goto(origin + "/play?source=variants&id=71&episode=1")
+        video = page.locator("video")
+        video.press("Space")
+        shared["frames"](page)
+        video.tap()
+        fullscreen = page.get_by_role("button", name="Web fullscreen", exact=True)
+        fullscreen.tap()
+        expect(fullscreen).to_have_attribute("aria-pressed", "true")
+        audio = page.get_by_role("button", name="Audio track", exact=True)
+        audio.tap()
+        choices = page.get_by_role("combobox", name="Audio track", exact=True)
+        expect(choices).to_be_visible()
+        bounds = choices.bounding_box()
+        assert bounds and bounds["height"] >= 44 and 0 <= bounds["x"] <= 390 - bounds["width"], bounds
+        choices.select_option("1")
+        expect(choices).to_have_value("1")
+        print("PASS 390px touch web fullscreen has a visible 44px audio picker", flush=True)
+    finally:
+        context.close()
 
 
 if __name__ == "__main__":
@@ -153,6 +217,7 @@ if __name__ == "__main__":
     options = parser.parse_args()
     with shared["setup"](options.binary.resolve()) as (app, upstream), sync_playwright() as pw:
         upstream.RequestHandlerClass = Streams
+        upstream.french_audio_requested = Event()
         selection_media(upstream.media_dir)
         app.login().close()
         cfg = upstream.config()
@@ -160,6 +225,7 @@ if __name__ == "__main__":
         app.client.json(shared["CONFIG"], method="PUT", data=cfg)
         browser = pw.chromium.launch(executable_path=options.chromium)
         try:
-            qualities_and_subtitles(app, browser, options)
+            media_choices(app, browser, options, upstream.french_audio_requested)
+            touch_fullscreen_audio(app, browser, options)
         finally:
             browser.close()

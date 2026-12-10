@@ -4,6 +4,8 @@ import { createPortal } from "react-dom";
 import { useText } from "../preferences";
 import LoadingMascot from "../LoadingMascot";
 import { FullscreenActions, TogglePlayerFullscreen } from "./PlayerStage";
+import { AudioTrackControl } from "./AudioTrackControl";
+import type { PlayerAudioTracks } from "./mediaChoices";
 import PictureInPicture from "./PictureInPicture";
 import { ScreenLock } from "./ScreenLock";
 import { touchPlayback } from "./touchPlayback";
@@ -112,7 +114,7 @@ function volumeWheel(art: Artplayer, t: ReturnType<typeof useText>) {
   }, { passive: false });
 }
 
-export default function ArtMedia({ onVideo, togglePlayback, title, cover, preload, childStatus, live, renderTools, adjacent, localPlayback, serverCached }: {
+export default function ArtMedia({ onVideo, togglePlayback, title, cover, preload, childStatus, live, renderTools, audioTracks, adjacent, localPlayback, serverCached }: {
   onVideo: (element: HTMLVideoElement | null) => void;
   togglePlayback: TogglePlayback;
   title: string;
@@ -121,6 +123,7 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
   childStatus?: ReactNode;
   live: boolean;
   renderTools?: RenderPlayerTools;
+  audioTracks?: PlayerAudioTracks;
   adjacent?: AdjacentEpisode;
   localPlayback: LocalPlaybackInfo;
   serverCached: boolean;
@@ -268,6 +271,7 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
       {controls && childStatus && createPortal(childStatus, controls.art.template.$player)}
       {controls && !child && !live && <ScreenLock art={controls.art} />}
       {controls && createPortal(<>
+        <AudioTrackControl controls={controls} fallback={audioTracks} />
         {renderTools?.(controls, togglePlayback, localPlayback)}
         {!child && !live && <PictureInPicture art={controls.art} />}
         {fullscreen}

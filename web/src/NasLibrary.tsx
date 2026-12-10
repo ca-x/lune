@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ChevronLeft,
   ChevronRight,
@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   List,
   Music2,
+  PanelLeft,
   RefreshCw,
   Search,
   Settings,
@@ -22,7 +23,8 @@ import { useLang, useText } from "./preferences";
 import { Empty, Problem } from "./ui";
 import Connections from "./nas/Connections";
 import DirectoryTree, { type FolderLink } from "./nas/DirectoryTree";
-import NasVideo from "./nas/Video";
+import BrowseFilters, { defaultSelection, filterParams, readSelection, type Selection } from "./nas/BrowseFilters";
+import { nasPlaybackHref, nasPlaybackState } from "./nas/playbackLink";
 import Poster from "./nas/Poster";
 import { useNasError, useNasRead, type Item, type Source } from "./nas/api";
 import "./nas.css";
@@ -30,16 +32,18 @@ import "./nas.css";
 const pageSize = 60;
 type LibraryView = "list" | "posters";
 
+function posterEntry(item: Item): Item {
+  if (!item.series) return item;
+  const { id, title } = item.series;
+  return { ...item, id, name: title, kind: "folder", size: null };
+}
+
 function FileView({
   item,
-  owner,
   close,
-  changed,
 }: {
   item: Item;
-  owner: boolean;
   close: () => void;
-  changed: () => void;
 }) {
   const t = useText();
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -55,16 +59,7 @@ function FileView({
   return (
     <IdentityDialog title={item.displayTitle || item.name} onDismiss={close}>
       <div className="nas-file-view">
-        {item.kind === "audio" ? (
-          <audio
-            ref={audioRef}
-            aria-label={item.name}
-            controls
-            preload="metadata"
-          />
-        ) : (
-          <NasVideo item={item} owner={owner} path={path} changed={changed} />
-        )}
+        <audio ref={audioRef} aria-label={item.name} controls preload="metadata" />
         <div className="nas-actions">
           <a className="secondary" href={path} download={item.name}>
             <Download size={16} aria-hidden />
@@ -81,12 +76,15 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
     lang = useLang(),
     explain = useNasError(),
     { user } = usePlugins();
-  const [params, navigate] = useSearchParams(),
-    location = useLocation();
+  const [params, navigate] = useSearchParams();
+  const location = useLocation();
+  const navigateTo = useNavigate();
   const sourceId = params.get("source") ?? sources[0]?.id;
   const source = sources.find((s) => s.id === sourceId);
   const parent = params.get("parent") || "",
     term = params.get("q") || "";
+  const selected = readSelection(params);
+  const filtered = selected.kind !== "all" || !!selected.decade;
   const rawOffset = Number(params.get("offset") || 0);
   const offset =
     Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
@@ -99,6 +97,16 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
   const trail = savedTrail.at(-1)?.id === parent ? savedTrail : restored.data?.trail ?? [];
   const [opened, setOpened] = useState<Item>();
   const preferenceKey = `lune.nas.view.${user || "guest"}`;
+  const directoryKey = `lune.nas.directory.${user || "guest"}`;
+  const [directoryVisible, setDirectoryVisible] = useState(() => {
+    try { return window.localStorage.getItem(directoryKey) === "true"; }
+    catch { return false; }
+  });
+  function toggleDirectory() {
+    const next = !directoryVisible;
+    setDirectoryVisible(next);
+    try { window.localStorage.setItem(directoryKey, String(next)); } catch { /* The session still keeps the selection. */ }
+  }
   const [view, setView] = useState<LibraryView>(() => {
     try {
       return window.localStorage.getItem(preferenceKey) === "list" ? "list" : "posters";
@@ -107,6 +115,8 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
     }
   });
   function changeView(value: LibraryView) {
+    if (value === view) return;
+    if (source && offset) go(source.id, trail, { q: term, parentId: parent });
     setView(value);
     try { window.localStorage.setItem(preferenceKey, value); } catch { /* The session still keeps the selection. */ }
   }
@@ -119,8 +129,10 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
       q: term,
       offset,
       limit: pageSize,
+      grouped: view === "posters" ? "true" : undefined,
+      ...filterParams(selected),
     });
-  const list = useNasRead<{ items: Item[]; total: number }>(
+  const list = useNasRead<{ items: Item[]; total: number; decades: number[] }>(
     "items",
     path || "",
     douban,
@@ -136,14 +148,20 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
   function go(
     id: string,
     folders: FolderLink[],
-    q = "",
-    start = 0,
-    parentId = folders.at(-1)?.id,
+    { q = "", start = 0, parentId = folders.at(-1)?.id, selection = selected }: {
+      q?: string;
+      start?: number;
+      parentId?: string;
+      selection?: Selection;
+    } = {},
   ) {
     const next = new URLSearchParams({ source: id });
     if (parentId && !q) next.set("parent", parentId);
     if (q) next.set("q", q);
     if (start) next.set("offset", String(start));
+    for (const [key, value] of Object.entries(filterParams(selection))) {
+      if (value) next.set(key, value);
+    }
     setOpened(undefined);
     navigate(next, { state: { nasSource: id, nasTrail: folders } });
   }
@@ -153,7 +171,7 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
       go(
         source.id,
         [],
-        String(new FormData(event.currentTarget).get("q") || "").trim(),
+        { q: String(new FormData(event.currentTarget).get("q") || "").trim() },
       );
   }
   if (!sources.length)
@@ -163,7 +181,7 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
         hint={
           owner
             ? t(
-                "添加连接并扫描后，即可浏览 NAS 中的文件。",
+                "添加连接并扫描后，即可浏览本地片库。",
                 "Add a connection and scan it to browse your files.",
               )
             : t(
@@ -192,9 +210,15 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
       />
     );
   function openItem(item: Item) {
-    if (!source) return;
-    if (item.kind === "folder") go(source.id, [...(term ? [] : trail), { id: item.id, name: item.name }]);
-    else setOpened(item);
+    if (item.kind === "video" || (view === "posters" && item.series)) {
+      void navigateTo(nasPlaybackHref(item), { state: nasPlaybackState(location) });
+    } else if (item.kind === "folder") {
+      const visitingChild = !term && ((item.parentId || "") === parent) && (!parent || trail.length > 0);
+      const folders = visitingChild ? [...trail, { id: item.id, name: item.name }] : [];
+      go(item.sourceId, folders, { parentId: item.id });
+    } else {
+      setOpened(item);
+    }
   }
   const visibleItem = opened?.sourceId === source.id && !list.isError
     ? list.data ? list.data.items.find(item => item.id === opened.id) : opened
@@ -205,7 +229,7 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
         <label className="nas-source-select">
           <span className="sr-only">{t("存储来源", "Storage source")}</span>
           <Folder size={18} aria-hidden />
-          <select value={source.id} onChange={(e) => go(e.target.value, [])}>
+          <select value={source.id} onChange={(e) => go(e.target.value, [], { selection: defaultSelection })}>
             {sources.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
         </label>
@@ -226,6 +250,11 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
             {term && <button className="nas-search-action" type="button" aria-label={t("清除搜索", "Clear search")} onClick={() => go(source.id, [])}><X size={18} aria-hidden /></button>}
           </form>
         </div>
+        <div className="nas-toolbar-actions">
+        <button className="nas-directory-button" type="button" aria-pressed={directoryVisible}
+          aria-label={t("目录树", "Directory tree")} title={t("目录树", "Directory tree")} onClick={toggleDirectory}>
+          <PanelLeft size={18} aria-hidden />
+        </button>
         <div className="nas-view-switch" role="group" aria-label={t("片库视图", "Library view")}>
           <button type="button" aria-pressed={view === "posters"} aria-label={t("海报墙", "Poster wall")} title={t("海报墙", "Poster wall")} onClick={() => changeView("posters")}>
             <LayoutGrid size={18} aria-hidden />
@@ -234,7 +263,10 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
             <List size={18} aria-hidden />
           </button>
         </div>
+        </div>
       </div>
+      <BrowseFilters selected={selected} decades={list.data?.decades ?? []}
+        change={(selection) => go(source.id, trail, { q: term, parentId: parent, selection })} />
       <div className="nas-section-head nas-library-path">
         <nav className="nas-crumbs" aria-label={t("文件目录", "Folder path")}>
           {parent && <button type="button" className="nas-path-back" aria-label={t("上一级目录", "Parent folder")} title={t("上一级目录", "Parent folder")} onClick={() => go(source.id, trail.slice(0, -1))}><ChevronLeft size={18} aria-hidden /></button>}
@@ -251,8 +283,8 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
         {list.data && <span className="nas-entry-count">{t(`${list.data.total} 项`, `${list.data.total} ${list.data.total === 1 ? "item" : "items"}`)}</span>}
         <button className="icon-btn nas-refresh" disabled={list.isFetching} aria-label={t("刷新文件", "Refresh files")} title={t("刷新文件", "Refresh files")} onClick={() => void list.refetch()}><RefreshCw size={18} aria-hidden /></button>
       </div>
-      <div className="nas-browse-layout">
-        <DirectoryTree key={source.id} source={source} trail={trail} parent={parent} searching={!!term} navigate={(folders) => go(source.id, folders)} />
+      <div className="nas-browse-layout" data-directory={directoryVisible || undefined}>
+        {directoryVisible && <DirectoryTree key={source.id} source={source} trail={trail} parent={parent} searching={!!term} navigate={(folders) => go(source.id, folders)} />}
         <div className="nas-browse-content">
           {list.isPending ? (
             <ListSkeleton variant={view === "posters" ? "posters" : "rows"} className={view === "posters" ? "nas-poster-grid" : undefined} label={t("正在加载文件…", "Loading files…")} />
@@ -263,7 +295,10 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
               {list.data.items.length ? (
                 view === "posters" ? (
                   <ul className="nas-poster-grid">
-                    {list.data.items.map((item) => <Poster key={item.id} item={item} scrape={douban} open={() => openItem(item)} />)}
+                    {list.data.items.map((row) => {
+                      const item = posterEntry(row);
+                      return <Poster key={item.id} item={item} scrape={douban} open={() => openItem(item)} />;
+                    })}
                   </ul>
                 ) : <ul className="nas-files">
                   {list.data.items.map((item) => {
@@ -286,8 +321,9 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
                             {item.name}
                           </span>
                           <span className="nas-file-info">
-                            {folder
-                              ? t("文件夹", "Folder")
+                            {item.kind === "folder" && item.series
+                              ? t(`${item.series.count} 集`, `${item.series.count} episodes`)
+                              : folder ? t("文件夹", "Folder")
                               : item.size == null
                                 ? t("文件", "File")
                                 : fileSize(item.size)}
@@ -301,16 +337,13 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
               ) : (
                 <Empty
                   title={
-                    term
-                      ? t("没有找到文件", "No files found")
+                    term || filtered
+                      ? t("没有匹配的条目", "No matching items")
                       : t("目录为空", "This folder is empty")
                   }
                   hint={
-                    term
-                      ? t(
-                          "试试文件名的一部分。",
-                          "Try searching for part of a filename.",
-                        )
+                    term || filtered
+                      ? t("试试其他筛选条件或关键词。", "Try a different filter or search term.")
                       : owner
                         ? t(
                             "可在「片库设置」中扫描存储来源。",
@@ -318,6 +351,10 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
                           )
                         : undefined
                   }
+                  action={filtered && <button type="button" className="text-action"
+                    onClick={() => go(source.id, trail, { q: term, parentId: parent, selection: { ...selected, kind: "all", decade: "" } })}>
+                    {t("清除筛选", "Clear filters")}
+                  </button>}
                 />
               )}
               {(offset > 0 || offset + pageSize < list.data.total) && (
@@ -325,15 +362,7 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
                   <button
                     className="secondary"
                     disabled={!offset}
-                    onClick={() =>
-                      go(
-                        source.id,
-                        trail,
-                        term,
-                        Math.max(0, offset - pageSize),
-                        parent,
-                      )
-                    }
+                    onClick={() => go(source.id, trail, { q: term, start: Math.max(0, offset - pageSize), parentId: parent })}
                   >
                     {t("上一页", "Previous")}
                   </button>
@@ -345,7 +374,7 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
                     className="secondary"
                     disabled={offset + pageSize >= list.data.total}
                     onClick={() =>
-                      go(source.id, trail, term, offset + pageSize, parent)
+                      go(source.id, trail, { q: term, start: offset + pageSize, parentId: parent })
                     }
                   >
                     {t("下一页", "Next")}
@@ -360,13 +389,7 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
         <FileView
           key={visibleItem.id}
           item={visibleItem}
-          owner={owner}
           close={() => setOpened(undefined)}
-          changed={() => {
-            void client.invalidateQueries({
-              queryKey: ["nas-library", user, "items"],
-            });
-          }}
         />
       )}
     </>
@@ -411,7 +434,7 @@ export default function NasLibrary() {
     <section className="nas-page">
       <header className="page-intro">
         <div>
-          <h1>{settings ? t("片库设置", "Library settings") : t("NAS 片库", "NAS library")}</h1>
+          <h1>{settings ? t("片库设置", "Library settings") : t("本地片库", "Local library")}</h1>
         </div>
         {enabled && owner && (
           <Link
@@ -436,14 +459,14 @@ export default function NasLibrary() {
             {t("无法确认插件状态。", "Could not confirm plugin access.")}
           </Problem>
         ) : (
-          <ListSkeleton label={t("正在加载 NAS 片库…", "Loading NAS library…")} />
+          <ListSkeleton label={t("正在加载 本地片库…", "Loading local library…")} />
         )
       ) : !enabled ? (
         <Empty
-          title={t("NAS 片库未启用", "NAS library is off")}
+          title={t("本地片库未启用", "Local library is off")}
           hint={t(
             "在插件页启用后即可浏览。",
-            "Enable the NAS library in Plugins to browse files.",
+            "Enable the local library in Plugins to browse files.",
           )}
           action={
             <Link className="text-action" to="/plugins">

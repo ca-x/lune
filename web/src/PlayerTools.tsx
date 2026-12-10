@@ -35,6 +35,7 @@ export type Text = (zh: string, en: string) => string;
 type SettingsPage = "playback" | "skip" | "bookmarks" | "offline" | "danmu";
 type Props = PlayerToolsProps & {
   account: string;
+  nas?: boolean;
   controls: ArtControls;
   bookmarkEpisode?: string;
   togglePlayback: (video: HTMLVideoElement) => void;
@@ -45,7 +46,7 @@ type Props = PlayerToolsProps & {
   changeSpeed: (value: number) => void;
 };
 
-export default function PlayerTools({ account, controls, bookmarkEpisode, speed, changeSpeed, togglePlayback,
+export default function PlayerTools({ account, nas = false, controls, bookmarkEpisode, speed, changeSpeed, togglePlayback,
   strategy, systemSaving, bufferStatus, ...props }: Props) {
   const t = useText();
   const id = useId();
@@ -55,14 +56,15 @@ export default function PlayerTools({ account, controls, bookmarkEpisode, speed,
   const capabilities = useQuery({
     queryKey: [capabilitiesPath],
     queryFn: ({ signal }) => api<{ danmu: boolean; download: boolean }>(capabilitiesPath, { signal }),
+    enabled: !nas,
     refetchOnWindowFocus: "always",
     refetchOnMount: "always",
   });
   const lastTrigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const danmuEnabled = capabilities.data?.danmu === true;
-  const downloadEnabled = capabilities.data?.download === true;
+  const danmuEnabled = !nas && capabilities.data?.danmu === true;
+  const downloadEnabled = !nas && capabilities.data?.download === true;
   const panelOpen = open !== undefined && (open !== "danmu" || danmuEnabled) && (open !== "offline" || downloadEnabled);
   const close = useCallback(() => {
     setOpen(undefined);
@@ -91,9 +93,12 @@ export default function PlayerTools({ account, controls, bookmarkEpisode, speed,
       event.stopPropagation();
       close();
     }
+    const audioOpened = () => setOpen(undefined);
+    controls.art.template.$player.addEventListener("lune-audio-open", audioOpened);
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("keydown", escape, true);
     return () => {
+      controls.art.template.$player.removeEventListener("lune-audio-open", audioOpened);
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", escape, true);
     };
@@ -109,7 +114,7 @@ export default function PlayerTools({ account, controls, bookmarkEpisode, speed,
   };
   const nav: { id: SettingsPage; label: string; short: string; Icon: typeof Gauge }[] = [
     { id: "playback", label: t("播放与缓冲", "Playback and buffering"), short: t("播放设置", "Playback"), Icon: Gauge },
-    { id: "skip", label: t("片头片尾", "Intro & outro"), short: t("片头片尾", "Skip"), Icon: Clapperboard },
+    ...(!nas ? [{ id: "skip" as const, label: t("片头片尾", "Intro & outro"), short: t("片头片尾", "Skip"), Icon: Clapperboard }] : []),
     { id: "bookmarks", label: t("时间书签", "Playback bookmarks"), short: t("书签", "Bookmarks"), Icon: Bookmark },
     ...(downloadEnabled ? [{ id: "offline" as const, label: t("视频下载", "Video downloads"), short: t("下载", "Downloads"), Icon: Download }] : []),
     ...(danmuEnabled ? [{ id: "danmu" as const, label: t("弹幕", "Danmu"), short: t("弹幕", "Comments"), Icon: MessageSquareText }] : []),
@@ -166,7 +171,7 @@ export default function PlayerTools({ account, controls, bookmarkEpisode, speed,
             </button>
           </div>
           <div className="art-lune-panel-content" ref={content}>
-            <PlaybackPanel {...props} account={account} strategy={strategy} systemSaving={systemSaving}
+            <PlaybackPanel {...props} nas={nas} account={account} strategy={strategy} systemSaving={systemSaving}
               bufferStatus={bufferStatus} t={t} open={open === "playback"}
               general={open === "playback" && (
                 <div className="pt-fields">
@@ -178,7 +183,7 @@ export default function PlayerTools({ account, controls, bookmarkEpisode, speed,
                   </label>
                 </div>
               )} />
-            <SkipPanel {...props} t={t} art={controls.art} open={open === "skip"} />
+            {!nas && <SkipPanel {...props} t={t} art={controls.art} open={open === "skip"} />}
             {open === "bookmarks" && <BookmarkPanel key={bookmarkKey} storageKey={bookmarkKey} video={props.video} t={t} onJump={close} />}
             {danmuEnabled && <DanmuPanel key={account} {...props} account={account} t={t} art={controls.art} open={open === "danmu"} />}
             {downloadEnabled && <OfflinePanel key={JSON.stringify([account, props.source, props.id, props.episodes?.length])}

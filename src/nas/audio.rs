@@ -42,18 +42,18 @@ impl Drop for Input {
 }
 
 impl Input {
-    async fn open(source: index::Source, item: index::Item) -> Result<Self> {
+    async fn open(source: index::Source, path: String) -> Result<Self> {
+        let media = std::sync::Arc::new(transport::TranscodeInput::open(source, path).await?);
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(Error::internal)?;
         let port = listener.local_addr().map_err(Error::internal)?.port();
         let path = format!("/{:032x}", rand::random::<u128>());
-        let media = std::sync::Arc::new((source, item));
         let routes = Router::new().route(
             &path,
             get(move |method: Method, headers: HeaderMap| {
                 let media = media.clone();
-                async move { transport::stream(&media.0, &media.1.path, method, &headers).await }
+                async move { media.stream(method, &headers).await }
             }),
         );
         let server = tokio::spawn(async move {
@@ -115,13 +115,13 @@ fn command_error(error: std::io::Error) -> Error {
     }
 }
 
-async fn video(s: &AppState, u: &User, source: &str, id: &str) -> Result<Input> {
+async fn video(s: &AppState, u: &User, source: &str, id: &str) -> Result<(index::Source, String)> {
     access(s, u, false).await?;
     let (source, item) = index::media(&s.db, source, id).await?;
     if item.kind != "video" {
         return Err(Error::bad("Audio selection requires a video"));
     }
-    Input::open(source, item).await
+    Ok((source, item.path))
 }
 
 #[derive(Deserialize)]
@@ -155,16 +155,19 @@ async fn tracks(
     Path(id): Path<String>,
     Query(query): Query<BrowseMedia>,
 ) -> Result<impl IntoResponse> {
-    let input = video(&s, &u, &query.source, &id).await?;
+    let (source, path) = video(&s, &u, &query.source, &id).await?;
     let _permit = PROBES.try_acquire().map_err(|_| busy())?;
-    let probe = tokio::time::timeout(PROBE_TIMEOUT, probe(&input))
-        .await
-        .map_err(|_| {
-            Error(
-                StatusCode::GATEWAY_TIMEOUT,
-                "NAS audio probe timed out".into(),
-            )
-        })??;
+    let probe = tokio::time::timeout(PROBE_TIMEOUT, async {
+        let input = Input::open(source, path).await?;
+        probe(&input).await
+    })
+    .await
+    .map_err(|_| {
+        Error(
+            StatusCode::GATEWAY_TIMEOUT,
+            "NAS audio probe timed out".into(),
+        )
+    })??;
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
         Json(probe.streams),
@@ -217,11 +220,21 @@ async fn audio(
     Path(id): Path<String>,
     Query(query): Query<Selection>,
 ) -> Result<Response> {
-    let input = video(&s, &u, &query.source, &id).await?;
+    let (source, path) = video(&s, &u, &query.source, &id).await?;
     if !(0.0..=7.0 * 86400.0).contains(&query.start) || query.track > 1024 {
         return Err(Error::bad("Invalid NAS audio selection"));
     }
     let permit = STREAMS.try_acquire().map_err(|_| busy())?;
+    let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+    let timed_out = || {
+        Error(
+            StatusCode::GATEWAY_TIMEOUT,
+            "NAS audio stream timed out".into(),
+        )
+    };
+    let input = tokio::time::timeout_at(deadline, Input::open(source, path))
+        .await
+        .map_err(|_| timed_out())??;
     let start = format!("{:.3}", query.start);
     let track = format!("0:{}", query.track);
     let mut child = input
@@ -246,6 +259,9 @@ async fn audio(
             "160k",
             "-write_xing",
             "0",
+            // Wait for encoded audio on stdout instead of accepting an ID3 header.
+            "-id3v2_version",
+            "0",
             "-f",
             "mp3",
             "pipe:1",
@@ -254,14 +270,9 @@ async fn audio(
         .map_err(command_error)?;
     let stream = ReaderStream::new(child.stdout.take().ok_or_else(unavailable)?);
     let mut stream = Box::pin(stream);
-    let first = tokio::time::timeout(PROBE_TIMEOUT, stream.next())
+    let first = tokio::time::timeout_at(deadline, stream.next())
         .await
-        .map_err(|_| {
-            Error(
-                StatusCode::GATEWAY_TIMEOUT,
-                "NAS audio stream timed out".into(),
-            )
-        })?
+        .map_err(|_| timed_out())?
         .ok_or_else(unavailable)?
         .map_err(|_| unavailable())?;
     let resources = (input, child, permit);

@@ -48,7 +48,7 @@ const fixed: Record<string, readonly [string, string]> = {
   "douban-image": ["豆瓣图片加速", "Douban image acceleration"],
   "bangumi-data": ["番组计划资料加速", "Bangumi data acceleration"],
   "bangumi-image": ["番组计划图片加速", "Bangumi image acceleration"],
-  "nas-library": ["局域网媒体库", "NAS library"],
+  "nas-library": ["本地片库", "Local library"],
   "magnet-player": ["磁力播放", "Magnet player"],
   "watch-together": ["一起看", "Watch together"],
   "hls-ad-filter": ["HLS 去广告", "HLS ad filter"],

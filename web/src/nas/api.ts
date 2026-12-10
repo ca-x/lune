@@ -11,12 +11,15 @@ export type Connection = Source & {
   username: string;
   hasPassword: boolean;
 };
+export type SeriesSummary = { id: string; title: string; count: number; metadataId: string };
 export type Item = {
   id: string;
   sourceId: string;
   parentId: string | null;
   name: string;
   displayTitle?: string | null;
+  year?: number | null;
+  series?: SeriesSummary | null;
   kind: "folder" | "video" | "audio";
   size: number | null;
   metadata?: { doubanId: string } | null;

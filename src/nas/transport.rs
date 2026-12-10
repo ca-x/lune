@@ -9,7 +9,11 @@ use axum::{
 use futures_util::StreamExt;
 use percent_encoding::percent_decode_str;
 use reqwest::Client;
-use std::{io, sync::LazyLock, time::Duration};
+use std::{
+    io,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use url::Url;
 
@@ -625,22 +629,15 @@ pub(crate) fn unsatisfiable(size: Option<u64>) -> Result<Response> {
 }
 enum OpenFile {
     Mount(tokio::fs::File),
-    Smb(smb::Opened),
+    Smb(Arc<smb::Opened>),
 }
 async fn seekable_media(
-    src: &Source,
-    path: &str,
+    mut file: OpenFile,
+    size: u64,
     method: Method,
     headers: &HeaderMap,
     mime: &str,
 ) -> Result<Response> {
-    let (mut file, size) = if src.kind == "smb" {
-        let (file, size) = smb::file(src, path).await?;
-        (OpenFile::Smb(file), size)
-    } else {
-        let (file, size) = mount::file(src, path).await?;
-        (OpenFile::Mount(file), size)
-    };
     let range = if headers.contains_key(header::IF_RANGE) {
         None
     } else {
@@ -840,21 +837,73 @@ pub(crate) fn remote_media_response(
         .body(Body::from_stream(body.map(|r: io::Result<Bytes>| r)))
         .map_err(Error::internal)
 }
+fn validate_media(src: &Source, path: &str) -> Result<String> {
+    validate(src)?;
+    if !relative(path) {
+        return Err(missing());
+    }
+    media_type(path)
+}
+
 pub(super) async fn stream(
     src: &Source,
     path: &str,
     method: Method,
     headers: &HeaderMap,
 ) -> Result<Response> {
-    validate(src)?;
-    if !relative(path) {
-        return Err(missing());
+    let mime = validate_media(src, path)?;
+    match src.kind.as_str() {
+        "smb" => {
+            let (file, size) = smb::file(src, path).await?;
+            seekable_media(OpenFile::Smb(Arc::new(file)), size, method, headers, &mime).await
+        }
+        "mount" => {
+            let (file, size) = mount::file(src, path).await?;
+            seekable_media(OpenFile::Mount(file), size, method, headers, &mime).await
+        }
+        _ => dav_media(src, path, method, headers, &mime).await,
     }
-    let mime = media_type(path)?;
-    if matches!(src.kind.as_str(), "mount" | "smb") {
-        seekable_media(src, path, method, headers, &mime).await
-    } else {
-        dav_media(src, path, method, headers, &mime).await
+}
+
+/// FFmpeg reopens the HTTP input when seeking. Retain a single authenticated SMB file
+/// handle per process so those requests can read their offsets without reconnecting.
+pub(super) struct TranscodeInput {
+    source: Source,
+    path: String,
+    mime: String,
+    smb_file: Option<(Arc<smb::Opened>, u64)>,
+}
+
+impl TranscodeInput {
+    pub(super) async fn open(source: Source, path: String) -> Result<Self> {
+        let mime = validate_media(&source, &path)?;
+        let smb_file = if source.kind == "smb" {
+            let (file, size) = smb::file(&source, &path).await?;
+            Some((Arc::new(file), size))
+        } else {
+            None
+        };
+        Ok(Self {
+            source,
+            path,
+            mime,
+            smb_file,
+        })
+    }
+
+    pub(super) async fn stream(&self, method: Method, headers: &HeaderMap) -> Result<Response> {
+        if let Some((file, size)) = &self.smb_file {
+            seekable_media(
+                OpenFile::Smb(file.clone()),
+                *size,
+                method,
+                headers,
+                &self.mime,
+            )
+            .await
+        } else {
+            stream(&self.source, &self.path, method, headers).await
+        }
     }
 }
 

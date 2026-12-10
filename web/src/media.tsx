@@ -6,7 +6,7 @@ import { safeMedia } from "./api";
 import { useText } from "./preferences";
 import { Problem } from "./ui";
 import { usePluginEnabled } from "./plugins";
-import { bindHlsChoices } from "./player-tools/mediaChoices";
+import { bindHlsChoices, type PlayerAudioTracks } from "./player-tools/mediaChoices";
 import { pausePlayback } from "./player-tools/playbackAudio";
 import ArtMedia, { type AdjacentEpisode, type LocalPlaybackInfo, type RenderPlayerTools, type TogglePlayback } from "./player-tools/ArtMedia";
 import { ChildPlaybackStatus, useChildPlayback } from "./player-tools/childPlayback";
@@ -40,6 +40,7 @@ type Props = {
   live?: boolean;
   autoplay?: boolean;
   onProgress?: (position: number, duration: number) => void;
+  audioTracks?: PlayerAudioTracks;
   onElement?: (el: HTMLVideoElement | null) => void;
   onStarted?: () => void;
   onFailure?: () => void;
@@ -71,6 +72,7 @@ export default function Media({
   live = false,
   autoplay = false,
   onProgress,
+  audioTracks,
   onElement,
   onStarted,
   onFailure,
@@ -622,7 +624,7 @@ export default function Media({
   return (
     <div className="media-block" data-local-video={usingLocal || undefined} data-child-playback={!!childUsername || undefined}>
       <ArtMedia onVideo={setElement} togglePlayback={togglePlayback} title={title} cover={cover}
-        preload={preload} childStatus={childStatus} live={live} renderTools={renderTools}
+        preload={preload} childStatus={childStatus} live={live} renderTools={renderTools} audioTracks={audioTracks}
         adjacent={adjacent} serverCached={serverCached && !failed && forceRelay !== url}
         localPlayback={{
           cached: !!localFile,

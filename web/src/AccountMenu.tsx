@@ -15,6 +15,7 @@ import {
   ChevronRight,
   Clapperboard,
   Download,
+  HardDrive,
   Languages,
   LogOut,
   Magnet,
@@ -391,7 +392,7 @@ function AccountPanel({
                 </Link>
               )}
               {nas && <Link className="account-action" to="/nas" aria-current={current("/nas")} onClick={close}>
-                <Network size={18} aria-hidden />{t("局域网媒体库", "NAS library")}
+                <HardDrive size={18} aria-hidden />{t("本地片库", "Local library")}
               </Link>}
               {openlist && <Link className="account-action" to="/openlist" aria-current={current("/openlist")} onClick={close}>
                 <Network size={18} aria-hidden />{t("OpenList 影库", "OpenList library")}

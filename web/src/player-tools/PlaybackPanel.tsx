@@ -13,9 +13,7 @@ import { useProbeMode } from "../smartSources";
 import { setParallelSources, setStreamStrategy, useParallelSources } from "./parallel";
 import { streamStrategy, type BufferStatus, type StreamStrategy } from "./streamPolicy";
 import {
-  audioChoices,
   qualityChoices,
-  selectAudio,
   selectQuality,
   selectSubtitle,
   subtitleChoices,
@@ -33,6 +31,7 @@ export function PlaybackPanel({
   t,
   open,
   general,
+  nas,
 }: PlayerToolsProps & {
   account: string;
   strategy: StreamStrategy;
@@ -41,6 +40,7 @@ export function PlaybackPanel({
   t: Text;
   open: boolean;
   general?: ReactNode;
+  nas?: boolean;
 }) {
   const [step, setStep] = useState(savedSeekStep);
   const parallel = useParallelSources();
@@ -49,10 +49,6 @@ export function PlaybackPanel({
   const hints = useId();
   const mirrorToggle = useRef<HTMLInputElement>(null);
   const { fit, setFit } = useContext(PictureFit);
-  const [tracks, setTracks] = useState<ReturnType<typeof audioChoices>>({
-    labels: [],
-    selected: -1,
-  });
   const [quality, setQuality] = useState<ReturnType<typeof qualityChoices>>({
     labels: [],
     selected: -1,
@@ -67,7 +63,6 @@ export function PlaybackPanel({
   useEffect(() => {
     if (video && open) {
       return watchMediaChoices(video, () => {
-        setTracks(audioChoices(video));
         setQuality(qualityChoices(video));
         setSubtitles(subtitleChoices(video));
       });
@@ -145,27 +140,6 @@ export function PlaybackPanel({
               </select>
             </label>
           )}
-          {tracks.labels.length > 1 && (
-            <label>
-              {t("音轨", "Audio track")}
-              <select
-                value={tracks.selected}
-                onChange={(e) => {
-                  selectAudio(video, Number(e.target.value));
-                  setTracks(audioChoices(video));
-                }}
-              >
-                {tracks.selected < 0 && (
-                  <option value="-1" disabled>{t("自动", "Automatic")}</option>
-                )}
-                {tracks.labels.map((label, i) => (
-                  <option key={i} value={i}>
-                    {label || t(`音轨 ${i + 1}`, `Track ${i + 1}`)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           {subtitles.options.length > 0 && (
             <label htmlFor={`${hints}-subtitles`}>
               {t("字幕", "Subtitles")}
@@ -189,7 +163,7 @@ export function PlaybackPanel({
           <IosDeviceControls t={t} />
         </div>
       </section>
-      <section className="pt-group" aria-labelledby={`${hints}-network`}>
+      {!nas && <section className="pt-group" aria-labelledby={`${hints}-network`}>
         <h3 id={`${hints}-network`} className="pt-group-title">{t("网络与缓冲", "Network and buffering")}</h3>
         <div className="pt-fields">
           <label>
@@ -262,7 +236,7 @@ export function PlaybackPanel({
             </div>
           )}
         </div>
-      </section>
+      </section>}
       <details className="pt-presets">
         <summary>{t("键盘快捷键", "Keyboard shortcuts")}</summary>
         <dl className="pt-keys">

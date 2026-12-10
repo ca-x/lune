@@ -83,14 +83,10 @@ export default function DirectoryTree({ source, trail, parent, searching, naviga
   navigate: (folder: FolderLink[]) => void;
 }) {
   const t = useText();
-  const [expanded, setExpanded] = useState(false);
   const root = !searching && !parent;
   return (
-    <aside className="nas-directory" data-expanded={expanded}>
+    <aside className="nas-directory">
       <h2>{t("目录", "Folders")}</h2>
-      <button className="nas-directory-disclosure" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-        <Folder size={18} aria-hidden /> {t("目录", "Folders")} <ChevronDown size={16} aria-hidden />
-      </button>
       <nav className="nas-directory-nav" aria-label={t("存储目录树", "Storage folders")}>
         <div className="nas-directory-row nas-directory-root" data-current={root || undefined}>
           <button type="button" className="nas-directory-link" aria-current={root ? "location" : undefined} onClick={() => navigate([])} title={source.name}>

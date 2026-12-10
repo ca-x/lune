@@ -84,6 +84,7 @@ const SiteLicenseNotice = lazy(() => import("./SiteLicenseNotice"));
 const Discovery = lazy(() => import("./Discovery"));
 const Rooms = lazy(() => import("./Rooms"));
 const NasLibrary = lazy(() => import("./NasLibrary"));
+const NasPlayback = lazy(() => import("./nas/Playback"));
 const CloudLibrary = lazy(() => import("./CloudLibrary"));
 const DownloadsPage = lazy(() => import("./DownloadsPage"));
 const ResourceSearch = lazy(() => import("./ResourceSearch"));
@@ -295,14 +296,15 @@ function Shell({
   }
   const tabs = [
     ["/", t("片库", "Library"), LibraryBig],
-    ...(nas ? [["/nas", "NAS", HardDrive] as const] : []),
+    ...(nas ? [["/nas", t("本地片库", "Local library"), HardDrive] as const] : []),
     ["/discover", t("发现", "Discover"), Compass],
     ["/live", t("直播", "Live TV"), MonitorPlay],
     ["/favorites", t("收藏", "Favorites"), Bookmark],
     ["/history", t("历史", "History"), History],
   ] as const;
-  const playingFilm = matchPath("/play", loc.pathname) !== null;
-  const currentTabPath = playingFilm ? "/" : loc.pathname;
+  const playingNas = loc.pathname === "/nas/play";
+  const playingFilm = playingNas || matchPath("/play", loc.pathname) !== null;
+  const currentTabPath = playingNas ? "/nas" : playingFilm ? "/" : loc.pathname;
   function tabLink(path: (typeof tabs)[number][0]) {
     return {
       ...progress.destination(path),
@@ -633,6 +635,7 @@ function App() {
               <Route path="/person" element={<PersonCredits />} />
               <Route path="/watch-room" element={<WatchTogetherRoute />} />
               <Route path="/nas" element={<NasLibrary />} />
+              <Route path="/nas/play" element={<NasPlayback />} />
               <Route path="/openlist" element={<CloudLibrary kind="openlist" />} />
               <Route path="/xiaoya" element={<CloudLibrary kind="xiaoya" />} />
               <Route path="/dropbox" element={<CloudLibrary kind="dropbox" />} />

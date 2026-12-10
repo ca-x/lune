@@ -441,13 +441,13 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
 .cinema-stage:not([data-web-fullscreen], :fullscreen) .art-lune-buttons .cinema-fill {
   display: none;
 }
-.art-media .art-video-player:is([data-pinned], [data-settings-open], :has(.art-bottom :focus-visible)) .art-bottom {
+.art-media .art-video-player:is([data-pinned], [data-settings-open], :has(.art-lune-audio-panel:not([hidden]), .art-bottom :focus-visible)) .art-bottom {
   opacity: 1;
 }
-.art-media .art-video-player:is([data-pinned], [data-settings-open], :has(.art-bottom :focus-visible)) .art-bottom :is(.art-controls, .art-progress) {
+.art-media .art-video-player:is([data-pinned], [data-settings-open], :has(.art-lune-audio-panel:not([hidden]), .art-bottom :focus-visible)) .art-bottom :is(.art-controls, .art-progress) {
   transform: none;
 }
-.art-media .art-video-player:not(:is(.art-control-show, .art-hover, [data-pinned], [data-settings-open], :has(.art-bottom :focus-visible))) .art-bottom :is(.art-control, .art-progress, .art-lune-buttons button) {
+.art-media .art-video-player:not(:is(.art-control-show, .art-hover, [data-pinned], [data-settings-open], :has(.art-lune-audio-panel:not([hidden]), .art-bottom :focus-visible))) .art-bottom :is(.art-control, .art-progress, .art-lune-buttons button) {
   pointer-events: none;
 }
 .art-media .art-control.art-control-lune { padding: 0; }

@@ -41,6 +41,14 @@ def run(args, playwright):
         mount = app.cwd.parent / 'nas'
         mount.mkdir()
         make_media(mount / TITLE)
+        series = mount / 'Harbor Stories'
+        series.mkdir()
+        for number in range(1, 28):
+            name = f'Harbor.Stories.S01E{number:02}.mp4' if number < 10 else f'{number:02}.mp4'
+            (series / name).hardlink_to(mount / TITLE)
+        single = mount / 'Single Audio.mp4'
+        subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error', '-i', str(mount / TITLE),
+                        '-map', '0:v', '-map', '0:a:0', '-c', 'copy', str(single)], check=True)
         app.stop()
         app.env['LUNE_NAS_ROOT'] = str(mount)
         app.start()
@@ -54,8 +62,15 @@ def run(args, playwright):
         })['id']
         client.json(f'/api/nas/admin/sources/{source}/scan', method='POST')
         search = urlencode({'source': source})
-        item, = client.json(f'/api/nas/items?{search}')['items']
-        assert item['name'] == TITLE
+        items = client.json(f'/api/nas/items?{search}')['items']
+        item, = (row for row in items if row['name'] == TITLE)
+        show, = (row for row in items if row['name'] == series.name)
+        assert show['series']['count'] == 27, show
+        detail = client.json(f"/api/nas/items/{show['id']}?{search}")
+        episodes = detail['series']['episodes']
+        assert [episode['number'] for episode in episodes] == list(range(1, 28)), episodes
+        with Client(client.origin).open(f"/api/nas/items/{show['id']}?{search}", status=401):
+            pass
         base = f"/api/nas/items/{item['id']}"
         probe = f'{base}/audio-tracks?{search}'
         with Client(client.origin).open(probe, status=401):
@@ -66,6 +81,8 @@ def run(args, playwright):
             request = f"{base}/audio?{search}&track={track['index']}&start={start}"
             with client.open(request) as response:
                 assert response.headers['Content-Type'] == 'audio/mpeg'
+                header = response.peek(2)[:2]
+                assert header[0] == 0xff and header[1] & 0xe0 == 0xe0, header
                 actual = frequency(response)
             assert abs(actual - expected) < 4, (actual, expected)
         print('PASS  authenticated track probe and FFmpeg extraction after a seek', flush=True)
@@ -91,11 +108,22 @@ def run(args, playwright):
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.on('request', lambda request: requests.append(request.url)
                     if urlsplit(request.url).path == f'{base}/audio' else None)
+            page.goto('/')
+            expect(page.get_by_role('link', name='Local library', exact=True).first).to_be_visible()
+            expect(page.locator('.library-destinations a[href="/nas"]')).to_have_count(0)
+            page.goto('/plugins')
+            expect(page.locator('.plugin-row').get_by_text('Local library', exact=True)).to_be_visible()
             page.goto(f'/nas?{search}')
+            expect(page.get_by_role('heading', name='Local library', exact=True)).to_be_visible()
             page.get_by_role('button', name=re.compile(r'NAS audio fixture')).click()
+            expect(page).to_have_url(re.compile(r'/nas/play\?'))
+            assert len(context.pages) == 1
+            expect(page.locator('dialog.identity-dialog')).to_have_count(0)
             video = page.locator('video')
             video.wait_for()
-            select = page.get_by_label(re.compile(r'^(Audio track|音轨)$'))
+            audio_button = page.get_by_role('button', name=re.compile(r'^(Audio track|音轨)$'))
+            audio_button.click()
+            select = page.get_by_role('combobox', name=re.compile(r'^(Audio track|音轨)$'))
             expect(select).to_be_enabled()
             choose = str(tracks[1]['index'])
             select.select_option(choose)
@@ -119,6 +147,7 @@ def run(args, playwright):
             fullscreen = page.get_by_role('button', name=re.compile(r'^(Web fullscreen|网页全屏)$'))
             fullscreen.click()
             expect(fullscreen).to_have_attribute('aria-pressed', 'true')
+            audio_button.click()
             select.focus()
             assert page.evaluate('!!document.activeElement?.closest("[data-web-fullscreen]")')
             select.select_option('original')
@@ -128,8 +157,28 @@ def run(args, playwright):
             select.select_option(choose)
             expect(select).to_have_value('original')
             expect(page.get_by_text(re.compile(r'^(Could not switch tracks|音轨切换失败)'))).to_be_visible()
+            fullscreen.click()
+            page.get_by_role('link', name='Back to local library').click()
+            expect(page).to_have_url(f'{client.origin}/nas?{search}')
+            page.get_by_role('button', name=re.compile('Harbor Stories', re.I)).click()
+            expect(page.get_by_role('heading', name='Harbor Stories')).to_be_visible()
+            expect(page.get_by_role('button', name='Episode 1', exact=True)).to_have_attribute('aria-current', 'true')
+            page.get_by_role('combobox', name='Episode range').select_option('1')
+            page.get_by_role('button', name='Episode 26', exact=True).click()
+            expect(page.get_by_role('button', name='Episode 26', exact=True)).to_have_attribute('aria-current', 'true')
+            assert parse_qs(urlsplit(page.url).query)['ep'] == [episodes[25]['id']], page.url
+            expect(page.locator('video')).to_have_attribute('src', re.compile(episodes[25]['id']))
+            page.reload()
+            expect(page.get_by_role('button', name='Episode 26', exact=True)).to_have_attribute('aria-current', 'true')
+            page.get_by_role('link', name='Back to local library').click()
+            single_id, = (row['id'] for row in items if row['name'] == single.name)
+            with page.expect_response(lambda response: f'/items/{single_id}/audio-tracks' in response.url) as single_probe:
+                page.get_by_role('button', name=re.compile('Single Audio', re.I)).click()
+            assert len(single_probe.value.json()) == 1
+            page.wait_for_function('document.querySelector("video")?.readyState > 0')
+            expect(audio_button).to_have_count(0)
             assert not errors, errors
-            print('PASS  Chromium alternate audio, seek alignment, pause/resume, fullscreen, and fallback', flush=True)
+            print('PASS  Same-page NAS playback, a reloadable episode link, and toolbar audio only for multiple tracks', flush=True)
         finally:
             browser.close()
 

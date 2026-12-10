@@ -9,12 +9,12 @@ use axum::http::StatusCode;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
     DbBackend, EntityTrait, ExprTrait, IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Set, TransactionTrait,
-    sea_query::{Expr, LikeExpr},
+    QuerySelect, QueryTrait, Set, TransactionTrait,
+    sea_query::{Expr, Func, LikeExpr, NullOrdering, Order},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::LazyLock;
+use std::{collections::BTreeSet, sync::LazyLock};
 
 mod archive;
 mod scan;
@@ -239,6 +239,8 @@ pub(crate) struct Item {
     pub is_dir: bool,
     pub parent_id: Option<String>,
     pub size: i64,
+    pub local_year: Option<i32>,
+    pub series_id: Option<String>,
     pub douban_id: Option<String>,
     pub match_overridden: bool,
 }
@@ -261,6 +263,8 @@ impl From<file::Model> for Item {
             kind: v.kind,
             parent_id: v.parent_id,
             size: v.size,
+            local_year: v.local_year,
+            series_id: v.series_id,
             douban_id,
             match_overridden,
         }
@@ -269,8 +273,9 @@ impl From<file::Model> for Item {
 pub(crate) struct Page {
     pub items: Vec<Item>,
     pub total: u64,
+    pub decades: Vec<i32>,
 }
-pub(crate) async fn item_by_id(db: &DatabaseConnection, id: &str) -> Result<Item, Error> {
+pub(crate) async fn item_by_id(db: &impl ConnectionTrait, id: &str) -> Result<Item, Error> {
     Ok(file::Entity::find_by_id(id)
         .one(db)
         .await?
@@ -278,7 +283,7 @@ pub(crate) async fn item_by_id(db: &DatabaseConnection, id: &str) -> Result<Item
         .into())
 }
 pub(crate) async fn item(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     source_id: &str,
     id: &str,
 ) -> Result<Item, Error> {
@@ -323,40 +328,94 @@ pub(super) async fn folder_path(
     Ok(trail)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum BrowseMode {
     All,
     Folders,
+    Video,
+    Audio,
+    Movie,
+    Series,
 }
 
-pub(super) async fn page(
-    db: &DatabaseConnection,
-    id: &str,
-    parent: Option<&str>,
-    q: &str,
-    offset: u64,
-    limit: u64,
-    mode: BrowseMode,
-) -> Result<Page, Error> {
-    if !(1..=200).contains(&limit) || offset > i64::MAX as u64 || q.len() > 512 {
+impl BrowseMode {
+    fn kind(self) -> Option<&'static str> {
+        match self {
+            Self::All | Self::Movie | Self::Series => None,
+            Self::Folders => Some("folder"),
+            Self::Video => Some("video"),
+            Self::Audio => Some("audio"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum BrowseSort {
+    #[default]
+    Name,
+    Newest,
+    Largest,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PageQuery<'a> {
+    pub id: &'a str,
+    pub parent: Option<&'a str>,
+    pub search: &'a str,
+    pub offset: u64,
+    pub limit: u64,
+    pub mode: BrowseMode,
+    pub decade: Option<i32>,
+    pub sort: BrowseSort,
+    pub directory_tree: bool,
+    pub grouped: bool,
+}
+
+pub(super) async fn page(db: &impl ConnectionTrait, query: PageQuery<'_>) -> Result<Page, Error> {
+    let PageQuery {
+        id,
+        parent,
+        search,
+        offset,
+        limit,
+        mode,
+        decade,
+        sort,
+        directory_tree,
+        grouped,
+    } = query;
+    if !(1..=200).contains(&limit)
+        || offset > i64::MAX as u64
+        || search.len() > 512
+        || decade.is_some_and(|year| !(1800..=2090).contains(&year) || year % 10 != 0)
+    {
         return Err(Error::bad("Invalid NAS page"));
     }
-    let tx = crate::account::read_snapshot(db).await?;
     if origin::Entity::find_by_id(id)
         .select_only()
         .column(origin::Column::Id)
         .into_tuple::<String>()
-        .one(&tx)
+        .one(db)
         .await?
         .is_none()
     {
         return Err(missing());
     }
     let mut rows = file::Entity::find().filter(file::Column::SourceId.eq(id));
-    if mode == BrowseMode::Folders {
-        rows = rows.filter(file::Column::Kind.eq("folder"));
+    if let Some(kind) = mode.kind() {
+        rows = rows.filter(file::Column::Kind.eq(kind));
     }
-    let q = q.trim();
+    let category = match mode {
+        BrowseMode::Movie => Some("movie"),
+        BrowseMode::Series => Some("series"),
+        _ => None,
+    };
+    if let Some(category) = category {
+        rows = rows.filter(file::Column::LocalCategory.eq(category));
+    }
+    let q = search.trim();
     if !q.is_empty() {
         let pattern = q
             .to_lowercase()
@@ -371,7 +430,7 @@ pub(super) async fn page(
         if file::Entity::find_by_id(parent)
             .filter(file::Column::SourceId.eq(id))
             .filter(file::Column::Kind.eq("folder"))
-            .count(&tx)
+            .count(db)
             .await?
             != 1
         {
@@ -381,19 +440,77 @@ pub(super) async fn page(
     } else {
         rows = rows.filter(file::Column::ParentId.is_null());
     }
-    let total = rows.clone().count(&tx).await?;
+    // Derive available decades before applying the selected decade or page offset.
+    let decades = if directory_tree || mode == BrowseMode::Audio {
+        Vec::new()
+    } else {
+        rows.clone()
+            .select_only()
+            .column(file::Column::LocalYear)
+            .filter(file::Column::LocalYear.is_not_null())
+            .distinct()
+            .into_tuple::<i32>()
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|year| year / 10 * 10)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .rev()
+            .collect()
+    };
+    if let Some(year) = decade {
+        rows = rows.filter(file::Column::LocalYear.between(year, year + 9));
+    }
+    if grouped {
+        // Keep at most one row for each show among the matching entries before counting or paging.
+        let id = Expr::col(file::Column::Id);
+        let series_id = Expr::col(file::Column::SeriesId);
+        let folder_id: Expr = Expr::case(id.clone().equals(file::Column::SeriesId), id.clone())
+            .finally(Option::<String>::None)
+            .into();
+        let representatives = rows
+            .clone()
+            .select_only()
+            .expr(Expr::from(Func::coalesce([
+                Expr::from(Func::max(folder_id)),
+                Expr::from(Func::min(id.clone())),
+            ])))
+            .group_by(Expr::from(Func::coalesce([series_id, id.clone()])))
+            .into_query();
+        rows = rows.filter(id.in_subquery(representatives));
+    }
+    let total = rows.clone().count(db).await?;
+    rows = match sort {
+        BrowseSort::Name => rows,
+        BrowseSort::Newest => {
+            rows.order_by_with_nulls(file::Column::LocalYear, Order::Desc, NullOrdering::Last)
+        }
+        BrowseSort::Largest => {
+            let size: Expr = Expr::case(
+                file::Column::Kind.ne("folder"),
+                Expr::col(file::Column::Size),
+            )
+            .finally(-1)
+            .into();
+            rows.order_by_desc(size)
+        }
+    };
     let items = rows
         .order_by_asc(file::Column::Name)
         .order_by_asc(file::Column::Id)
         .offset(offset)
         .limit(limit)
-        .all(&tx)
+        .all(db)
         .await?
         .into_iter()
         .map(Into::into)
         .collect();
-    tx.commit().await?;
-    Ok(Page { items, total })
+    Ok(Page {
+        items,
+        total,
+        decades,
+    })
 }
 pub(crate) async fn set_match_guarded(
     state: &crate::AppState,

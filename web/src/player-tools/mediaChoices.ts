@@ -3,6 +3,12 @@ import type Hls from "hls.js";
 type NativeTrack = { label: string; language: string; enabled: boolean };
 type NativeTracks = EventTarget & ArrayLike<NativeTrack>;
 type AudioVideo = HTMLVideoElement & { audioTracks?: NativeTracks };
+export type PlayerAudioTracks = {
+  options: { id: string; label: string }[];
+  selected: string;
+  select: (id: string) => void;
+  status?: string;
+};
 const engines = new WeakMap<HTMLVideoElement, Hls>();
 const changed = "lune-media-choices";
 

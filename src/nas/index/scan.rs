@@ -141,6 +141,9 @@ where
                     source_id: s.id.clone(),
                     name: name.into(),
                     search_name: name.to_lowercase(),
+                    local_year: None,
+                    local_category: None,
+                    series_id: None,
                     parent_id: (!parent.is_empty()).then(|| opaque(namespace, &parent)),
                     path: e.path,
                     kind: kind.into(),
@@ -151,6 +154,7 @@ where
             }
         }
     }
+    crate::storage::nas::rebuild_browse_projection(&mut out);
     Ok(out)
 }
 async fn publish(
@@ -194,6 +198,9 @@ async fn publish(
                 sea_orm::sea_query::OnConflict::column(file::Column::Id)
                     .update_columns([
                         file::Column::Kind,
+                        file::Column::LocalYear,
+                        file::Column::LocalCategory,
+                        file::Column::SeriesId,
                         file::Column::Size,
                         file::Column::Modified,
                         file::Column::ManualMatch,

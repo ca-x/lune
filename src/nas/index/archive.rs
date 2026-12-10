@@ -104,6 +104,7 @@ pub(crate) async fn restore(tx: &DatabaseTransaction, mut archive: Archive) -> R
     {
         return Err(invalid());
     }
+    crate::storage::nas::rebuild_browse_projection(&mut archive.items);
     origin::Entity::delete_many().exec(tx).await?; // FK cascades old entries, even when restoring an older snapshot without NAS.
     for batch in sources.chunks(32) {
         origin::Entity::insert_many(batch.iter().cloned())

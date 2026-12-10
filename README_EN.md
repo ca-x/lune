@@ -86,7 +86,7 @@ The sign-in page displays the bundled Earthrise photograph by default. In Appear
 
 In **Administration → Playback sources**, use **Configuration** to enable or disable video sources, Emby servers and IPTV subscriptions for your account, individually or in bulk. **Checks** contains source diagnostics. Members can open **Playback sources** from their account menu and choose among the sources they have permission to use.
 
-Open **Plugins** from the account menu. Douban and Bangumi have separate data and image acceleration switches. Smart source selection is on by default. Enable the NAS library and the magnet player when you need them. Under **Appearance**, turn on **Bing daily wallpaper** to show today’s image in the sign-in artwork panel of the current browser.
+Open **Plugins** from the account menu. Douban and Bangumi have separate data and image acceleration switches. Smart source selection is on by default. Enable **Local library** and **Magnet player** when you need them. Under **Appearance**, turn on **Bing daily wallpaper** to show today’s image in the sign-in artwork panel of the current browser.
 
 ### Manage child accounts
 
@@ -94,13 +94,13 @@ The site owner can turn on **Parental controls** in Plugins and open its setting
 
 The separate Kids library provides title search, on-demand playback, personal favorites, and watch history. It filters sources marked 18+ and explicit adult categories. A child's account cannot use magnet search or manage plugins. The player shows today's remaining time and pauses the timer when playback stops. The allowance resets at midnight in the server's time zone. Turning off the plugin or resetting a child's password signs out the affected accounts.
 
-### Browse a NAS and choose home lists
+### Browse the local library and choose home lists
 
-Enable **NAS library** and open NAS from the navigation. The site owner can test, save and scan an SMB share, WebDAV directory or server-mounted folder. Enter the SMB share and optional scan folder separately or paste a full address such as `smb://nas.example/media/Movies`. LUNE reads SMB directly using the Rust `smb` library. Use a NAS account with read access to the share. Anonymous WebDAV connections can omit credentials. For an existing mount, bind-mount it read-only and set `LUNE_NAS_ROOT` to its absolute path inside the container.
+Enable **Local library** in Plugins, then select **Local library** in the navigation. The site owner can test, save and scan an SMB share, WebDAV directory or server-mounted folder. Enter the SMB share and optional scan folder separately or paste a full address such as `smb://nas.example/media/Movies`. LUNE reads SMB directly using the Rust `smb` library. Use a NAS account with read access to the share. Anonymous WebDAV connections can omit credentials. For an existing mount, bind-mount it read-only and set `LUNE_NAS_ROOT` to its absolute path inside the container.
 
-NAS opens in browse mode with an expandable folder tree, a poster wall and a file list. Use the settings button to manage storage. With Douban enabled, `mediascrape` matches titles using filenames, season and episode markers, or the parent folder. The site owner can correct matches from movie details. The playback view offers embedded audio selection when multiple tracks are available. The Docker and LazyCat images include the required tools. For a standalone binary, install `ffmpeg` and `ffprobe` to enable audio selection.
+Filter the local library by type and decade. Use the folder toggle to explore storage and the settings button to manage connections. The poster view groups recognized shows into one card with an episode picker on the playback page. The file list shows individual files. With Douban enabled, `mediascrape` matches titles using filenames, season and episode markers, or the parent folder. The site owner can correct matches. The player's bottom bar offers audio selection when multiple tracks are available. The Docker and LazyCat images include the required tools. For a standalone binary, install `ffmpeg` and `ffprobe` to transcode alternate audio.
 
-With Douban lists enabled, choose and reorder the movie, TV, animation and variety sections on the home page. The owner can correct a match in NAS movie details. NAS playback remains available during a metadata service outage.
+With Douban lists enabled, choose and reorder the movie, TV, animation and variety sections on the home page. Local playback remains available during a metadata service outage.
 
 ### Resource search, magnet playback and remote downloads
 

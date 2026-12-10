@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import './Discovery.css';
+import { FilterStrip } from './collectionFilters';
 import { providerListing, type Subjects } from './providerData';
 import { dataRoute, isCatalogue, useProviderRoutes } from './providerRoutes';
 import { useProviderPoster } from './useProviderPoster';
@@ -160,26 +161,6 @@ function Select({
         </ListBox>
       </Popover>
     </AriaSelect>
-  );
-}
-function FilterStrip({ label, selected, options, choose, t }: {
-  label: string;
-  selected: string;
-  options: readonly Option[];
-  choose: (id: string) => void;
-  t: Text;
-}) {
-  return (
-    <div className="discovery-filter-row" role="group" aria-label={label}>
-      <span aria-hidden="true">{label}</span>
-      <div>
-        {options.map(([id, zh, en]) => (
-          <button key={id} type="button" aria-pressed={id === selected} onClick={() => choose(id)}>
-            {t(zh, en)}
-          </button>
-        ))}
-      </div>
-    </div>
   );
 }
 function dayString(date: Date) {
