@@ -58,8 +58,10 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
   });
   const lastTrigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const danmuEnabled = capabilities.data?.danmu === true;
-  const panelOpen = open !== undefined && (open !== "danmu" || danmuEnabled);
+  const downloadEnabled = capabilities.data?.download === true;
+  const panelOpen = open !== undefined && (open !== "danmu" || danmuEnabled) && (open !== "offline" || downloadEnabled);
   const close = useCallback(() => {
     setOpen(undefined);
     lastTrigger.current?.focus();
@@ -70,23 +72,27 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
   useEffect(() => {
     controls.art.template.$player.toggleAttribute("data-settings-open", panelOpen);
     if (!panelOpen) return;
-    heading.current?.focus();
+    heading.current?.focus({ preventScroll: true });
     function outside(event: PointerEvent) {
       if (event.target instanceof Node && !controls.panel.contains(event.target) && !controls.buttons.contains(event.target)) {
         setOpen(undefined);
       }
     }
     function escape(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.defaultPrevented) {
-        event.preventDefault();
-        event.stopPropagation();
-        close();
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const dialog = event.target instanceof Element && event.target.closest('dialog, [role="dialog"]');
+      if (dialog && !dialog.contains(controls.panel)) {
+        setOpen(undefined);
+        return;
       }
+      event.preventDefault();
+      event.stopPropagation();
+      close();
     }
-    document.addEventListener("pointerdown", outside);
+    document.addEventListener("pointerdown", outside, true);
     document.addEventListener("keydown", escape, true);
     return () => {
-      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", escape, true);
     };
   }, [controls, panelOpen, close]);
@@ -99,17 +105,20 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
     setPinned(!pinned);
     storeValue("lune.autoHidePlayerTools", String(pinned));
   };
-  const nav: { id: SettingsPage; label: string; Icon: typeof Gauge }[] = [
-    { id: "playback", label: t("播放与缓冲", "Playback and buffering"), Icon: Gauge },
-    { id: "skip", label: t("片头片尾", "Intro & outro"), Icon: Clapperboard },
-    ...(capabilities.data?.download ? [{ id: "offline" as const, label: t("视频下载", "Video downloads"), Icon: Download }] : []),
-    ...(danmuEnabled ? [{ id: "danmu" as const, label: t("弹幕", "Danmu"), Icon: MessageSquareText }] : []),
+  const nav: { id: SettingsPage; label: string; short: string; Icon: typeof Gauge }[] = [
+    { id: "playback", label: t("播放与缓冲", "Playback and buffering"), short: t("播放设置", "Playback"), Icon: Gauge },
+    { id: "skip", label: t("片头片尾", "Intro & outro"), short: t("片头片尾", "Skip"), Icon: Clapperboard },
+    ...(downloadEnabled ? [{ id: "offline" as const, label: t("视频下载", "Video downloads"), short: t("下载", "Downloads"), Icon: Download }] : []),
+    ...(danmuEnabled ? [{ id: "danmu" as const, label: t("弹幕", "Danmu"), short: t("弹幕", "Comments"), Icon: MessageSquareText }] : []),
   ];
   const settingsLabel = t("播放器设置", "Player settings");
   const pinLabel = t("固定播放控件", "Keep controls visible");
   useEffect(() => {
-    if (open === "danmu" && !danmuEnabled) setOpen(undefined);
-  }, [danmuEnabled, open]);
+    if (open !== undefined && !panelOpen) close();
+  }, [close, open, panelOpen]);
+  useEffect(() => {
+    if (content.current) content.current.scrollTop = 0;
+  }, [open]);
   return (
     <>
       <div className="art-lune-tool-shortcuts">
@@ -134,40 +143,42 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
         <section className="art-lune-panel player-tools" hidden={!panelOpen} id={id} aria-labelledby={`${id}-title`}
           onClick={(event) => event.stopPropagation()}>
           <div className="art-lune-panel-header">
-            <h2 id={`${id}-title`} ref={heading} tabIndex={-1}>
+            <h2 id={`${id}-title`} ref={heading} tabIndex={-1} className="sr-only">
               {nav.find((item) => item.id === open)?.label ?? settingsLabel}
             </h2>
-            <button type="button" aria-label={t("关闭设置", "Close settings")} onClick={close}>
+            <div className="art-lune-settings-nav" role="group" aria-label={settingsLabel}>
+              {nav.map(({ id: page, short, Icon }) => (
+                <button key={page} type="button" aria-pressed={open === page} onClick={() => setOpen(page)}>
+                  <Icon size={16} aria-hidden />
+                  <span>{short}</span>
+                </button>
+              ))}
+            </div>
+            <button className="art-lune-panel-pin" type="button" aria-pressed={pinned} title={pinLabel} aria-label={pinLabel} onClick={togglePin}>
+              <Pin size={17} aria-hidden />
+            </button>
+            <button type="button" title={t("关闭设置", "Close settings")} aria-label={t("关闭设置", "Close settings")} onClick={close}>
               <X size={17} aria-hidden />
             </button>
           </div>
-          <div className="art-lune-settings-nav" role="group" aria-label={settingsLabel}>
-            {nav.map(({ id: page, label, Icon }) => (
-              <button key={page} type="button" title={label} aria-label={label}
-                aria-pressed={open === page} onClick={() => setOpen(page)}>
-                <Icon size={18} aria-hidden />
-              </button>
-            ))}
-            <button type="button" aria-pressed={pinned} title={pinLabel} aria-label={pinLabel} onClick={togglePin}>
-              <Pin size={18} aria-hidden />
-            </button>
+          <div className="art-lune-panel-content" ref={content}>
+            <PlaybackPanel {...props} account={account} strategy={strategy} systemSaving={systemSaving}
+              bufferStatus={bufferStatus} t={t} open={open === "playback"}
+              general={open === "playback" && (
+                <div className="pt-fields">
+                  <label>
+                    {t("播放速度", "Playback speed")}
+                    <select value={speed} onChange={(event) => changeSpeed(Number(event.target.value))}>
+                      {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => <option key={s} value={s}>{s}×</option>)}
+                    </select>
+                  </label>
+                </div>
+              )} />
+            <SkipPanel {...props} t={t} open={open === "skip"} />
+            {danmuEnabled && <DanmuPanel key={account} {...props} account={account} t={t} art={controls.art} open={open === "danmu"} />}
+            {downloadEnabled && <OfflinePanel key={JSON.stringify([account, props.source, props.id, props.episodes?.length])}
+              {...props} account={account} t={t} open={open === "offline"} />}
           </div>
-          <PlaybackPanel {...props} account={account} strategy={strategy} systemSaving={systemSaving}
-            bufferStatus={bufferStatus} t={t} open={open === "playback"}
-            general={open === "playback" && (
-              <div className="pt-fields pt-fields-row">
-                <label>
-                  {t("播放速度", "Playback speed")}
-                  <select value={speed} onChange={(event) => changeSpeed(Number(event.target.value))}>
-                    {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => <option key={s} value={s}>{s}×</option>)}
-                  </select>
-                </label>
-              </div>
-            )} />
-          <SkipPanel {...props} t={t} open={open === "skip"} />
-          {danmuEnabled && <DanmuPanel key={account} {...props} account={account} t={t} art={controls.art} open={open === "danmu"} />}
-          {capabilities.data?.download && <OfflinePanel key={JSON.stringify([props.source, props.id, props.episodes?.length])}
-            {...props} account={account} t={t} open={open === "offline"} />}
         </section>, controls.panel,
       )}
     </>

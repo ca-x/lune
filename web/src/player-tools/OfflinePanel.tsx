@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { ArrowUpRight, CircleCheck } from "lucide-react";
 import type { PlayerToolsProps, Text } from "../PlayerTools";
 import { usePluginEnabled } from "../plugins";
 import {
@@ -123,6 +124,7 @@ export function OfflinePanel({
   open,
 }: PlayerToolsProps & { account: string; t: Text; open: boolean }) {
   const query = useVideoCache(account, open);
+  const statusId = useId();
   const [selected, setSelected] = useState<Set<number>>(() => new Set([episode]));
   const [group, setGroup] = useState(() => Math.floor((episode - 1) / 24));
   const [busy, setBusy] = useState(false);
@@ -201,15 +203,18 @@ export function OfflinePanel({
     });
   }
   if (!open) return null;
+  const cachedLabel = t("已缓存", "Cached");
   return (
     <div className="pt-body">
-      <Link className="pt-link" to="/downloads?tab=cache#video-cache">
-        {t("管理缓存", "Manage cache")}
-      </Link>
       <section className="pt-group" aria-label={t("缓存范围", "Cache range")}>
-        <h3 className="pt-group-title">
-          {t("选择要缓存在服务器的剧集", "Choose episodes to cache on the server")}
-        </h3>
+        <div className="pt-cache-heading">
+          <h3 className="pt-group-title">{t("选择剧集", "Choose episodes")}</h3>
+          <Link className="pt-cache-manage" to="/downloads?tab=cache#video-cache">
+            {t("管理缓存", "Manage cache")}
+            <ArrowUpRight size={15} aria-hidden />
+          </Link>
+        </div>
+        <span className="sr-only" id={statusId}>{cachedLabel}</span>
         <div className="pt-fields">
           {pageCount > 1 && (
             <label>
@@ -233,9 +238,11 @@ export function OfflinePanel({
                   key={n}
                   type="button"
                   className="pt-episode"
-                  data-state={state || (selected.has(n) ? "selected" : "")}
+                  data-state={state}
                   aria-pressed={selected.has(n)}
                   aria-label={label}
+                  aria-describedby={state === "done" ? statusId : undefined}
+                  title={state === "done" ? cachedLabel : undefined}
                   onClick={() => toggle(n)}
                 >
                   <span>{String(n).padStart(2, "0")}</span>
@@ -244,7 +251,7 @@ export function OfflinePanel({
                   ) : state === "queued" ? (
                     <small>{t("排队中", "Queued")}</small>
                   ) : state === "done" ? (
-                    <small>{t("已缓存", "Cached")}</small>
+                    <CircleCheck className="pt-episode-cached" size={14} aria-hidden />
                   ) : state === "failed" ? (
                     <small>{t("失败", "Failed")}</small>
                   ) : null}
@@ -262,16 +269,15 @@ export function OfflinePanel({
           </div>
         </div>
       </section>
-      <section className="pt-group" aria-label={t("缓存", "Cache")}>
-        <h3 className="pt-group-title">{t("缓存", "Cache")}</h3>
+      <section className="pt-group" aria-label={t("缓存操作", "Cache actions")}>
         <div className="pt-fields">
-          <p className="pt-hint">
-            {t(
-              `已选 ${selected.size} 集 · 本剧已缓存 ${cachedCount} 集${running ? " · 正在缓存" : ""}${queued ? ` · ${queued} 集排队` : ""}`,
-              `${selected.size} selected · ${cachedCount} cached${running ? " · caching now" : ""}${queued ? ` · ${queued} queued` : ""}`,
-            )}
-          </p>
-          <div className="pt-row">
+          <div className="pt-cache-actions">
+            <p className="pt-hint">
+              {t(
+                `已选 ${selected.size} 集 · ${cachedCount} 集已缓存${queued ? ` · ${queued} 集排队` : ""}`,
+                `${selected.size} selected · ${cachedCount} cached${queued ? ` · ${queued} queued` : ""}`,
+              )}
+            </p>
             <button
               type="button"
               className="pt-primary"

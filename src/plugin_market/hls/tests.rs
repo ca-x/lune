@@ -92,6 +92,34 @@ fn same_work_retries_do_not_inflate_evidence_and_groups_confirm_independently() 
 }
 
 #[test]
+fn first_play_uses_matching_splices_and_respects_counterexamples() {
+    let [sample, ..] = replay();
+    let episode = sample.identity();
+    let mut events = sample.observations;
+    let expected = vec![(89, 94), (424, 428)];
+    let mut library = Library::default();
+    let encoding = "1".repeat(64);
+    events[0].encoding = Some(encoding.clone());
+    events[1].encoding = Some("2".repeat(64));
+    assert!(library.decision(&events).is_empty());
+    events[1].encoding = Some(encoding);
+    assert!(library.decision(&events[..1]).is_empty());
+    assert_eq!(library.decision(&events), expected);
+    assert!(library.record(&episode, &events));
+    assert!(library.0.values().all(|rule| !rule.confirmed()));
+    assert_eq!(library.decision(&events), expected);
+
+    let mut counterexample = events[0].clone();
+    counterexample.passed = false;
+    counterexample.pts_error = 0.5;
+    let shapes = [events[0].shape, events[1].shape];
+    let previous = library.revision(&shapes);
+    assert!(library.record(&episode, &[counterexample]));
+    assert_ne!(library.revision(&shapes), previous);
+    assert!(library.decision(&events).is_empty());
+}
+
+#[test]
 fn unrelated_shapes_keep_cache_revision_and_splice_failure_revokes_only_its_group() {
     let samples = replay();
     let mut library = Library::default();
@@ -110,7 +138,7 @@ fn unrelated_shapes_keep_cache_revision_and_splice_failure_revokes_only_its_grou
     fail.passed = false;
     fail.pts_error = 0.50;
     library.record(&samples[3].identity(), &[fail]);
-    assert_eq!(library.revision(&[a]), original[0]);
+    assert_ne!(library.revision(&[a]), learned[0]);
     assert_eq!(library.revision(&[b]), learned[1]);
     assert_eq!(library.decision(&samples[0].observations), vec![(424, 428)]);
 }

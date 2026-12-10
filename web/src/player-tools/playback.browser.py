@@ -123,15 +123,15 @@ def page_shortcuts(browser, origin, clip):
     page.wait_for_function('document.querySelector("video").seekable.length > 0')
     # The restored series and episode records have no segments. The older
     # collection still has a valid opening and should populate both scopes.
-    page.get_by_role("button", name="Skip intro & outro").click()
+    page.get_by_role("button", name="Intro & outro", exact=True).click()
     intro = page.get_by_label("Intro (seconds)")
     expect(intro).to_have_value("6")
-    page.get_by_label("Apply to").select_option("episode")
+    scope = page.get_by_role("combobox", name="Apply to", exact=True)
+    scope.select_option("episode")
     expect(intro).to_have_value("6")
     expect(
         page.get_by_text("This episode follows the series settings.")
     ).to_be_visible()
-    scope = page.get_by_label("Apply to")
     scope.focus()
     scope.press("ArrowUp")
     expect(scope).to_have_value("series")
@@ -157,7 +157,7 @@ def page_shortcuts(browser, origin, clip):
     assert video.evaluate("v => v.volume") == 1
     key("f")
     page.wait_for_function(
-        'document.fullscreenElement === document.querySelector("video")'
+        'document.fullscreenElement === document.querySelector(".cinema-stage")'
     )
     key("f")
     page.wait_for_function("!document.fullscreenElement")
@@ -196,11 +196,11 @@ def page_shortcuts(browser, origin, clip):
     assert video.evaluate("v => v.paused && !document.fullscreenElement")
     page.evaluate("document.querySelector('[popover]').remove()")
 
-    playback = page.get_by_role("button", name="Playback", exact=True)
+    playback = page.get_by_role("button", name="Playback and buffering", exact=True)
     playback.focus()
     key("Space")
     expect(playback).to_have_attribute("aria-expanded", "true")
-    slider = page.get_by_role("slider", name="Seek step (10 seconds)")
+    slider = page.locator('.art-lune-panel input[type="range"]')
     slider.focus()
     key("Home")
     key("ArrowRight")
@@ -210,9 +210,10 @@ def page_shortcuts(browser, origin, clip):
     video.focus()
     key("ArrowRight")
     assert abs(video.evaluate("v => v.currentTime") - position - 4) < 0.1
-    # Tab into Chromium's native play button and activate it with Space.
+    # The player exposes its timeline and play button to keyboard users.
     key("Tab")
-    assert video.evaluate("v => document.activeElement === v && !v.matches(':focus')")
+    expect(page.get_by_role("slider", name="Playback position", exact=True)).to_be_focused()
+    page.get_by_role("button", name="Play", exact=True).focus()
     key("Space")
     page.wait_for_function('!document.querySelector("video").paused')
     assert not errors, errors

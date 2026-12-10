@@ -59,6 +59,8 @@ pub(super) struct Observation {
     pts_error: f64,
     main_fps: f64,
     insert_fps: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encoding: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -149,10 +151,31 @@ impl Library {
     }
 
     fn decision(&self, events: &[Observation]) -> Vec<(usize, usize)> {
-        events
+        let eligible: Vec<_> = events
             .iter()
-            .filter(|e| e.passed && self.0.get(&e.fingerprint).is_some_and(Rule::confirmed))
-            .map(|e| (e.start, e.end))
+            .filter(|e| {
+                e.passed
+                    && valid_observation(e)
+                    && self
+                        .0
+                        .get(&e.fingerprint)
+                        .is_none_or(|rule| rule.counterexample.is_none())
+            })
+            .collect();
+        eligible
+            .iter()
+            .filter_map(|e| {
+                let confirmed = self.0.get(&e.fingerprint).is_some_and(Rule::confirmed);
+                // Two separate inserts must leave and rejoin the same encoding pair.
+                let corroborated = || {
+                    e.encoding.is_some()
+                        && eligible.iter().any(|other| {
+                            e.encoding == other.encoding
+                                && (e.end < other.start || other.end < e.start)
+                        })
+                };
+                (confirmed || corroborated()).then_some((e.start, e.end))
+            })
             .collect()
     }
 
@@ -160,12 +183,19 @@ impl Library {
         let mut digest = Sha256::new();
         digest.update(VERSION);
         for (fp, rule) in &self.0 {
-            if rule.confirmed()
-                && rule
-                    .works
-                    .values()
-                    .any(|e| shapes.contains(&e.measurement.shape))
+            let observed = rule
+                .works
+                .values()
+                .any(|e| shapes.contains(&e.measurement.shape));
+            if rule.confirmed() && observed {
+                digest.update(fp.as_bytes());
+            }
+            if rule
+                .counterexample
+                .as_ref()
+                .is_some_and(|e| observed || shapes.contains(&e.shape))
             {
+                digest.update(b"blocked\0");
                 digest.update(fp.as_bytes());
             }
         }
@@ -189,6 +219,7 @@ fn valid_work(value: &str) -> bool {
 fn valid_observation(e: &Observation) -> bool {
     valid_id(&e.fingerprint)
         && (e.prefix_fingerprint.is_empty() || valid_id(&e.prefix_fingerprint))
+        && e.encoding.as_deref().is_none_or(valid_id)
         && (2..=12).contains(&e.end.saturating_sub(e.start))
         && e.pts_error.is_finite()
         && e.pts_error >= 0.0
@@ -278,7 +309,7 @@ impl Stamp {
     }
 
     pub(crate) fn matches_mode(&self, filter: &Filter) -> bool {
-        self.mode == filter.mode() || (self.mode.is_empty() && !filter.advanced)
+        self.mode == filter.mode() || (self.mode.is_empty() && !filter.probes())
     }
 }
 
@@ -286,6 +317,7 @@ impl Stamp {
 pub(crate) struct Filter {
     module: Option<Arc<Module>>,
     advanced: bool,
+    first_play: bool,
 }
 
 impl Filter {
@@ -293,7 +325,16 @@ impl Filter {
         let module = super::hls_filter(state, user).await?;
         let advanced = module.as_ref().is_some_and(|m| m.supports_learning())
             && plugins::enabled(state, user, OPTION).await?;
-        Ok(Self { module, advanced })
+        let first_play = module.as_ref().is_some_and(|m| m.supports_first_play());
+        Ok(Self {
+            module,
+            advanced,
+            first_play,
+        })
+    }
+
+    fn probes(&self) -> bool {
+        self.advanced || self.first_play
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -322,7 +363,7 @@ impl Filter {
         site: &str,
         source_revision: &str,
     ) -> bool {
-        if stamp.mode.is_empty() && enabled && !self.advanced {
+        if stamp.mode.is_empty() && enabled && !self.probes() {
             // The prior release stored only a boolean for basic mode.
             return self.enabled();
         }
@@ -355,12 +396,10 @@ impl Filter {
             return (None, stamp);
         };
         let basic = || module.clean(input, base.as_str());
-        if !self.advanced {
+        let episode = episode.filter(|e| self.advanced && valid_work(&e.work) && e.number > 0);
+        if !self.first_play && episode.is_none() {
             return (basic(), stamp);
         }
-        let Some(episode) = episode.filter(|e| valid_work(&e.work) && e.number > 0) else {
-            return (basic(), stamp);
-        };
         let Some(plan) = module
             .probe_plan(input)
             .filter(|p| !p.groups.is_empty() && p.targets.len() <= MAX_PROBES)
@@ -368,13 +407,15 @@ impl Filter {
             return (basic(), stamp);
         };
         let key = library_key(&source.key, source_revision);
-        stamp.shapes = plan
-            .groups
-            .iter()
-            .map(|group| group.shape)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        if episode.is_some() {
+            stamp.shapes = plan
+                .groups
+                .iter()
+                .map(|group| group.shape)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+        }
         let mut probes = BTreeMap::new();
         let requests = stream::iter(plan.targets)
             .map(|(i, uri)| probe_target(&state.catalog, source, base, i, uri))
@@ -401,10 +442,10 @@ impl Filter {
                     .any(|g| (g.start, g.end, g.shape) == (e.start, e.end, e.shape))
             })
             .collect();
-        let snapshot = if evidence.is_empty() {
-            load(&state.db, user, &key).await
-        } else {
-            record(&state.db, user, &key, episode, &evidence).await
+        let snapshot = match episode {
+            None => Ok(Library::default()),
+            Some(_) if evidence.is_empty() => load(&state.db, user, &key).await,
+            Some(episode) => record(&state.db, user, &key, episode, &evidence).await,
         };
         let Ok(snapshot) = snapshot else {
             return (module.clean_observed(input, base.as_str(), &[]), stamp);

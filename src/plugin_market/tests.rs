@@ -707,7 +707,7 @@ async fn public_release_install_relay_and_remove() {
 
 #[tokio::test]
 #[ignore = "replays the live FFzy subscription and a Linux learning plugin"]
-async fn hls_learns_from_three_real_cms_works_and_filters_progressive_cache() {
+async fn hls_filters_first_play_and_learns_from_real_cms_works() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState {
         owner: "root".into(),
@@ -767,14 +767,6 @@ async fn hls_learns_from_three_real_cms_works_and_filters_progressive_cache() {
             .iter()
             .any(|row| row["id"] == hls::OPTION && row["enabled"] == false)
     );
-    toggle(HLS, true).await;
-    toggle(hls::OPTION, true).await;
-    assert!(
-        crate::storage::items(&state.db, "root", hls::KIND)
-            .await
-            .unwrap()
-            .is_empty()
-    );
     async fn hls(app: &Router, cookie: &str, url: &str) -> (String, HeaderMap) {
         let (body, headers) =
             request(app, Method::GET, url, cookie, Value::Null, StatusCode::OK).await;
@@ -793,13 +785,109 @@ async fn hls_learns_from_three_real_cms_works_and_filters_progressive_cache() {
             (body, headers)
         }
     }
-    let mut original = String::new();
-    for (id, expected, skip) in [
-        (97846, 800, false),
-        (7474, 690, false),
-        (99805, 646, true),
-        (7466, 685, true),
-    ] {
+    let (details, _) = request(
+        &app,
+        Method::GET,
+        "/api/detail?source=ffzyapi.com&id=97846",
+        &cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let details: Value = serde_json::from_str(&details).unwrap();
+    let original = details["playback_urls"][0].as_str().unwrap();
+    let (unfiltered, headers) = hls(&app, &cookie, original).await;
+    assert_eq!(unfiltered.matches("#EXTINF:").count(), 800);
+    assert!(!headers.contains_key("x-lune-hls-ad-skipped"));
+    eprintln!("PASS filter off: all 800 HLS segments unchanged");
+
+    toggle(HLS, true).await;
+    let (body, headers) = hls(&app, &cookie, original).await;
+    assert_eq!(
+        body.matches("#EXTINF:").count(),
+        791,
+        "empty-library first play"
+    );
+    assert_eq!(headers["x-lune-hls-ad-skipped"], "1");
+    let duration = |manifest: &str| -> f64 {
+        manifest
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("#EXTINF:")?
+                    .split_once(',')?
+                    .0
+                    .parse::<f64>()
+                    .ok()
+            })
+            .sum()
+    };
+    assert!((duration(&unfiltered) - duration(&body) - 37.0).abs() < 0.1);
+    assert!(
+        crate::storage::items(&state.db, "root", hls::KIND)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    eprintln!(
+        "PASS filter on, first play with learning off: 800 → 791 HLS segments, 37 seconds removed"
+    );
+
+    // Keep the real bytes and timecodes, but make only the first insert observable.
+    let asset = crate::catalog::episode_address(&state, "root", "ffzyapi.com", "97846", 1)
+        .await
+        .unwrap();
+    let (base, response) = state
+        .catalog
+        .hls_probe_response(&asset.source, asset.address, HeaderMap::new())
+        .await
+        .unwrap();
+    let raw = response.text().await.unwrap();
+    let (base, raw) = if raw.contains("#EXT-X-STREAM-INF") {
+        let variant = raw
+            .lines()
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .unwrap();
+        let (base, response) = state
+            .catalog
+            .hls_probe_response(&asset.source, base.join(variant).unwrap(), HeaderMap::new())
+            .await
+            .unwrap();
+        (base, response.text().await.unwrap())
+    } else {
+        (base, raw)
+    };
+    let mut position = 0;
+    let single = raw
+        .lines()
+        .filter(|line| {
+            if !line.is_empty() && !line.starts_with('#') {
+                position += 1;
+            }
+            *line != "#EXT-X-DISCONTINUITY" || !matches!(position, 424 | 428)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let identity = hls::Episode {
+        work: "97846".into(),
+        number: 1,
+    };
+    let media = || hls::Media {
+        user: "root",
+        source: &asset.source,
+        source_revision: &asset.source_revision,
+        episode: Some(&identity),
+    };
+
+    toggle(hls::OPTION, true).await;
+    let filter = hls::Filter::load(&state, "root").await.unwrap();
+    assert!(
+        filter
+            .clean(&state, media(), &single, &base)
+            .await
+            .0
+            .is_none()
+    );
+    for (id, expected, skip) in [(97846, 791, true), (99805, 646, true), (7466, 685, true)] {
         let (details, _) = request(
             &app,
             Method::GET,
@@ -811,9 +899,6 @@ async fn hls_learns_from_three_real_cms_works_and_filters_progressive_cache() {
         .await;
         let details: Value = serde_json::from_str(&details).unwrap();
         let url = details["playback_urls"][0].as_str().unwrap();
-        if id == 97846 {
-            original = url.to_owned();
-        }
         let (body, headers) = hls(&app, &cookie, url).await;
         assert_eq!(body.matches("#EXTINF:").count(), expected, "CMS work {id}");
         assert_eq!(
@@ -823,7 +908,13 @@ async fn hls_learns_from_three_real_cms_works_and_filters_progressive_cache() {
         );
         eprintln!("PASS CMS work {id}: {expected} segments, ad skipped {skip}");
     }
-    let (body, headers) = hls(&app, &cookie, &original).await;
+    let filter = hls::Filter::load(&state, "root").await.unwrap();
+    let (body, _) = filter.clean(&state, media(), &single, &base).await;
+    assert_eq!(body.unwrap().matches("#EXTINF:").count(), 795);
+    eprintln!(
+        "PASS learned rule matches one verified insert without the second set of splice boundaries: 800 → 795"
+    );
+    let (body, headers) = hls(&app, &cookie, original).await;
     assert_eq!(body.matches("#EXTINF:").count(), 791);
     assert_eq!(headers["x-lune-hls-ad-skipped"], "1");
     toggle(crate::player_tools::ARCHIVE_PLUGIN, true).await;
@@ -839,7 +930,7 @@ async fn hls_learns_from_three_real_cms_works_and_filters_progressive_cache() {
     let job: Value = serde_json::from_str(&job).unwrap();
     let id = job["id"].as_str().unwrap();
     wait_for_cache(&app, &cookie, id, false).await;
-    let (body, headers) = hls(&app, &cookie, &original).await;
+    let (body, headers) = hls(&app, &cookie, original).await;
     assert_eq!(headers["x-lune-cache"], id);
     assert_eq!(headers["x-lune-hls-ad-skipped"], "1");
     assert_eq!(body.matches("#EXTINF:").count(), 791);
@@ -853,5 +944,14 @@ async fn hls_learns_from_three_real_cms_works_and_filters_progressive_cache() {
     )
     .await;
     eprintln!("PASS progressive cache exposes the same 791-segment plan");
+
+    toggle(HLS, false).await;
+    let (body, headers) = hls(&app, &cookie, original).await;
+    assert_eq!(body.matches("#EXTINF:").count(), 800);
+    assert!(!headers.contains_key("x-lune-hls-ad-skipped"));
+    assert!(!headers.contains_key("x-lune-cache"));
+    eprintln!(
+        "PASS filter off after learning: bypasses the filtered cache and returns 800 segments"
+    );
     state.plugins.shutdown().await.unwrap();
 }

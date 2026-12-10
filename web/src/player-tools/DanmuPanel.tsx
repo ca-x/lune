@@ -242,8 +242,6 @@ export function DanmuPanel({
           </div>
         </div>
       </section>
-      <section className="pt-group" aria-label={t("查找弹幕", "Find comments")}>
-      <h3 className="pt-group-title">{t("查找弹幕", "Find comments")}</h3>
       <details className="art-danmu-settings">
         <summary>{t("弹幕样式与屏蔽", "Comment style and filters")}</summary>
         <div className="art-danmu-style">
@@ -271,6 +269,8 @@ export function DanmuPanel({
           {filterSaved && <small role="status">{t("已更新屏蔽规则。", "Filters updated.")}</small>}
         </form>
       </details>
+      <section className="pt-group" aria-label={t("查找弹幕", "Find comments")}>
+      <h3 className="pt-group-title">{t("查找弹幕", "Find comments")}</h3>
       <form
         className="pt-fields pt-fields-form"
         onSubmit={(e) => {
@@ -279,7 +279,7 @@ export function DanmuPanel({
         }}
       >
         <label>
-          {t("按片名查找弹幕", "Find comments by title")}
+          {t("片名", "Title")}
           <input
             type="search"
             required

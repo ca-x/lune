@@ -23,6 +23,7 @@ struct Learning {
     plan: Transform,
     observe: Clean,
     clean: CleanObserved,
+    first_play: bool,
 }
 
 type Free = unsafe extern "C" fn(*mut c_char);
@@ -75,11 +76,15 @@ impl Module {
                 library.get(b"plugin_hls_observe\0"),
                 library.get(b"plugin_hls_clean_observed\0"),
             ) {
-                (Capability::Hls, Ok(plan), Ok(observe), Ok(clean)) => Some(Learning {
-                    plan: *plan,
-                    observe: *observe,
-                    clean: *clean,
-                }),
+                (Capability::Hls, Ok(plan), Ok(observe), Ok(clean)) => {
+                    let updated = library.get::<Clean>(b"plugin_hls_observe_v2\0").ok();
+                    Some(Learning {
+                        plan: *plan,
+                        observe: updated.as_deref().copied().unwrap_or(*observe),
+                        clean: *clean,
+                        first_play: updated.is_some(),
+                    })
+                }
                 _ => None,
             };
             let free = *library.get(b"plugin_free\0").map_err(|_| invalid())?;
@@ -121,6 +126,12 @@ impl Module {
 
     pub(crate) fn supports_learning(&self) -> bool {
         self.learning.is_some()
+    }
+
+    pub(super) fn supports_first_play(&self) -> bool {
+        self.learning
+            .as_ref()
+            .is_some_and(|learning| learning.first_play)
     }
 
     pub(super) fn probe_plan(&self, raw: &str) -> Option<super::hls::ProbePlan> {

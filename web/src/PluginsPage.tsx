@@ -227,7 +227,7 @@ function PluginRow({ plugin, user, fingerprint }: { plugin: Plugin; user: string
         >
           {!actions && <span className="plugin-label">
             <span id={id}>{label}</span>
-            {learning && <small id={`${id}-hint`}>{t("开启 HLS 去广告后，自动识别跨作品重复的插播。", "With the HLS ad filter on, learn recurring inserts across titles.")}</small>}
+            {learning && <small id={`${id}-hint`}>{t("保存跨作品确认的广告指纹，供后续播放复用。", "Save ad fingerprints confirmed across titles for future playback.")}</small>}
           </span>}
           {pending && (!actions || smart) && (
             <small className="plugin-saving" aria-hidden="true">

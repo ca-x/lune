@@ -156,7 +156,7 @@ export function SkipPanel({
           <h3 className="pt-group-title">{t("跳过时长", "Skip durations")}</h3>
           <fieldset disabled={busy} className="pt-fields">
             <legend className="sr-only">{t("跳过时长", "Skip durations")}</legend>
-            <div className="pt-row">
+            <div className="pt-skip-durations">
               <label>
                 {t("片头（秒）", "Intro (seconds)")}
                 <input

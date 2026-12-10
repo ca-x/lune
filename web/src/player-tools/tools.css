@@ -89,12 +89,6 @@
   background: var(--bg);
   min-width: 0;
 }
-.pt-fields-row {
-  grid-auto-flow: column;
-  justify-content: start;
-  align-items: center;
-  column-gap: 1rem;
-}
 .pt-fields .pt-row {
   align-items: center;
 }
@@ -145,10 +139,6 @@
 .pt-fields > label > select {
   flex: 1 1 10.5rem;
   max-width: 14rem;
-}
-.pt-fields-row > label > select {
-  flex: 0 1 9.5rem;
-  max-width: 9.5rem;
 }
 .art-lune-buttons { position: relative; }
 .art-lune-buttons .pt-pin {
@@ -374,6 +364,12 @@
 .pt-body input[type="number"] {
   width: 8rem;
 }
+.pt-skip-durations {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+.pt-body .pt-skip-durations input { inline-size: 100%; }
 .pt-body input[type="search"] {
   width: min(20rem, 100%);
 }
@@ -467,6 +463,28 @@
   gap: 0.35rem;
   inline-size: 100%;
 }
+.pt-cache-heading,
+.pt-cache-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.8rem;
+}
+.pt-cache-manage {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-block-size: 2.25rem;
+  margin-inline-start: auto;
+  padding-inline: 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  color: var(--accent);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.pt-cache-manage:hover { background: var(--bg); }
 .pt-episode {
   position: relative;
   display: grid;
@@ -478,9 +496,21 @@
   background: var(--panel);
   font-variant-numeric: tabular-nums;
 }
-.pt-episode[data-state="selected"] { border-color: var(--accent); color: var(--accent); }
+.player-tools .pt-episode { padding-inline: 0.2rem; }
+.player-tools .pt-episode[aria-pressed="true"],
+.pt-episode[data-state="selected"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--panel));
+  color: var(--accent);
+}
 .pt-episode[data-state="preparing"] { border-color: var(--accent); color: var(--accent); }
 .pt-episode[data-state="active"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
-.pt-episode[data-state="done"] { border-color: #62a876; color: #9bd6ad; }
+.player-tools .pt-episode[data-state="done"] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.18rem;
+}
+.pt-episode-cached { flex: none; color: #99e2be; fill: none; }
 .pt-episode[data-state="failed"] { border-color: #d08b8b; color: #e6a3a3; }
-.pt-episode small { font-size: 0.66rem; line-height: 1; }
+.pt-episode small { font-size: 0.8125rem; line-height: 1.15; }
