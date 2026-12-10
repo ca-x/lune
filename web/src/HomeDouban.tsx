@@ -13,6 +13,7 @@ import "./home-douban.css";
 import IdentityDialog from "./IdentityDialog";
 import MediaSteps from "./MediaSteps";
 import { useShelfScroll } from "./useShelfScroll";
+import { pageScrollElement, scrollPage } from "./pageScroll";
 
 type Preferences = { sections: Group[]; defaults: Group[] };
 type ShelfPosition = { user: string; id: Group; scroll: number; left?: number };
@@ -56,12 +57,12 @@ function Shelf({ id, eager }: { id: Group; eager: boolean }) {
     restored.current = true;
     if (rail.current && returning.left !== undefined) rail.current.scrollLeft = returning.left;
     more.current.focus({ preventScroll: true });
-    window.scrollTo({ top: returning.scroll, behavior: "instant" });
+    scrollPage(returning.scroll);
     more.current.scrollIntoView({ block: "nearest", behavior: "instant" });
   }, [returning, list.isPending, rail]);
   function remember(event: MouseEvent<HTMLAnchorElement>) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const homeShelf: ShelfPosition = { user: username, id, scroll: window.scrollY, left: rail.current?.scrollLeft };
+    const homeShelf: ShelfPosition = { user: username, id, scroll: pageScrollElement().scrollTop, left: rail.current?.scrollLeft };
     // Keep the router's entry intact so both its back action and a browser reload can restore the shelf.
     window.history.replaceState({ ...window.history.state, homeShelf }, "");
   }

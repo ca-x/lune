@@ -38,7 +38,7 @@ def make_clip(path):
 
 
 def session(browser, origin, clip, hold_episode=None, locale="en-US", site_defaults=None, view_preferences=None,
-            context_options=None, init_script=None, detail_patch=None, watch_together=False):
+            context_options=None, init_script=None, detail_patch=None, watch_together=False, manual_intro=False):
     ctx = browser.new_context(locale=locale, service_workers="block", **(context_options or {}))
     if init_script:
         ctx.add_init_script(init_script)
@@ -108,8 +108,11 @@ def session(browser, origin, clip, hold_episode=None, locale="en-US", site_defau
                 view_preferences[change["setting"]] = change["mode"]
         if url.path == "/api/episode-skip-config":
             episode_id = parse_qs(url.query)["id"][0]
+            segments = [{"type": "opening", "start": 0, "end": 6, "autoSkip": not manual_intro}]
+            if manual_intro:
+                segments.append({"type": "ending", "start": 70, "end": 90, "autoSkip": False})
             values[url.path] = (
-                {"segments": [{"type": "opening", "start": 0, "end": 6}]}
+                {"segments": segments}
                 if episode_id == "1"
                 else {"title": "Old episode"}
             )
@@ -172,21 +175,45 @@ def page_shortcuts(browser, origin, clip):
     assert page.evaluate("document.activeElement.matches('main#content, body')")
     video.evaluate("v => { v.currentTime = 20; v.pause() }")
     page.wait_for_function('!document.querySelector("video").seeking')
-    scroll = page.evaluate("window.scrollY")
+    scroll = page.locator(".workspace-scroll").evaluate("el => el.scrollTop")
     key("Space")
     page.wait_for_function('!document.querySelector("video").paused')
     key("Space")
     page.wait_for_function('document.querySelector("video").paused')
-    assert page.evaluate("window.scrollY") == scroll
+    assert page.locator(".workspace-scroll").evaluate("el => el.scrollTop") == scroll
     position = video.evaluate("v => v.currentTime")
     key("ArrowRight")
-    assert abs(video.evaluate("v => v.currentTime") - position - 10) < 0.1
+    assert abs(video.evaluate("v => v.currentTime") - position - 5) < 0.1
     key("ArrowLeft")
     assert abs(video.evaluate("v => v.currentTime") - position) < 0.1
+    key("l")
+    assert abs(video.evaluate("v => v.currentTime") - position - 10) < 0.1
+    key("j")
+    assert abs(video.evaluate("v => v.currentTime") - position) < 0.1
+    key("5")
+    assert video.evaluate("v => Math.abs(v.currentTime - v.duration / 2) < 0.1")
+    key("0")
+    assert video.evaluate("v => v.currentTime < 0.1")
+    video.evaluate("(v, position) => { v.currentTime = position; }", position)
     key("ArrowDown")
     assert abs(video.evaluate("v => v.volume") - 0.9) < 0.001
     key("ArrowUp")
     assert video.evaluate("v => v.volume") == 1
+    volume = page.locator(".art-control-volume")
+    video.evaluate("v => { v.volume = 0.5; v.muted = true; }")
+    volume.hover()
+    wheel_position = page.evaluate("document.querySelector('.workspace-scroll')?.scrollTop || scrollY")
+    page.mouse.wheel(0, -120)
+    expect(video).to_have_js_property("volume", 0.55)
+    expect(video).to_have_js_property("muted", False)
+    page.mouse.wheel(0, 120)
+    expect(video).to_have_js_property("volume", 0.5)
+    assert page.evaluate("document.querySelector('.workspace-scroll')?.scrollTop || scrollY") == wheel_position
+    title.hover()
+    page.mouse.wheel(0, 120)
+    page.wait_for_function("(document.querySelector('.workspace-scroll')?.scrollTop || scrollY) > 0")
+    expect(video).to_have_js_property("volume", 0.5)
+    title.click()
     key("f")
     page.wait_for_function(
         'document.fullscreenElement === document.querySelector(".cinema-stage")'
@@ -451,6 +478,130 @@ def phone_playback(browser, origin, clip):
     ctx.close()
 
 
+def episode_prompts(browser, origin, clip):
+    ctx, page, video, errors = session(browser, origin, clip, manual_intro=True,
+                                      context_options={"viewport": {"width": 390, "height": 750},
+                                                       "is_mobile": True, "has_touch": True})
+    page.wait_for_function('document.querySelector("video").seekable.length > 0')
+    expect(page.locator('.cinema-chapter-mark[data-kind="opening"]')).to_be_visible()
+    intro = page.get_by_role("button", name="Skip intro", exact=True)
+    bounds = intro.bounding_box()
+    assert bounds and bounds["height"] >= 44
+    intro.press("Enter")
+    expect(video).to_be_focused()
+    expect(intro).to_have_count(0)
+    assert abs(video.evaluate("v => v.currentTime") - 6) < 0.1
+    video.evaluate("v => { v.currentTime = 75; }")
+    outro = page.get_by_role("button", name="Skip outro", exact=True)
+    expect(outro).to_be_visible()
+    outro.press("Enter")
+    expect(outro).to_have_count(0)
+    assert video.evaluate("v => v.currentTime == v.duration")
+
+    def near_end():
+        video.evaluate("v => { v.currentTime = v.duration - 6; return v.play(); }")
+        prompt = page.get_by_role("complementary", name="Up next")
+        expect(prompt).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        return prompt
+
+    prompt = near_end()
+    prompt.get_by_role("button", name="Stay here").press("Enter")
+    expect(prompt).to_have_count(0)
+    expect(video).to_be_focused()
+    video.evaluate("v => { v.currentTime = v.duration; }")
+    page.wait_for_function('document.querySelector("video").ended')
+    expect(page).to_have_url(origin + "/play?source=local&id=1")
+
+    auto_next = page.get_by_role("checkbox", name="Play next episode")
+    auto_next.uncheck()
+    auto_next.check()
+    near_end().get_by_role("button", name="Play now").click()
+    page.wait_for_url("**episode=2")
+    page.wait_for_function('!document.querySelector("video").paused')
+    assert not errors, errors
+    ctx.close()
+
+
+def timeline_and_audio(browser, origin, clip):
+    ctx, page, video, errors = session(browser, origin, clip)
+    video.evaluate("""v => {
+        v.addEventListener('seeking', () => window.seekEvents++);
+        window.seekEvents = 0;
+    }""")
+    page.wait_for_function('document.querySelector("video").seekable.length > 0')
+    track = page.get_by_role("slider", name="Playback position")
+    track.scroll_into_view_if_needed()
+    rect = track.bounding_box()
+    x, y, width = rect["x"], rect["y"] + rect["height"] / 2, rect["width"]
+    page.mouse.move(x + width * 0.25, y)
+    page.mouse.down()
+    page.mouse.move(x + width * 0.65, y, steps=10)
+    expect(track.locator(".cinema-scrub-preview")).to_be_visible()
+    assert page.evaluate("seekEvents") == 0
+    page.mouse.up()
+    page.wait_for_function("seekEvents === 1")
+    expect(track.locator(".cinema-scrub-preview")).to_be_hidden()
+    assert abs(video.evaluate("v => v.currentTime / v.duration") - 0.65) < 0.02
+
+    clock = page.get_by_role("button", name="Show remaining time")
+    clock.press("Enter")
+    remaining = page.get_by_role("button", name="Show elapsed time")
+    expect(remaining).to_contain_text("−")
+
+    video.evaluate("""v => {
+        v.volume = 0.35;
+        window.volumeSamples = [];
+        v.addEventListener('volumechange', () => volumeSamples.push(v.volume));
+    }""")
+    page.wait_for_function("localStorage.getItem('lune.playbackVolume') === '0.35'")
+    rect = video.bounding_box()
+    x, y = rect["x"] + rect["width"] * 0.25, rect["y"] + rect["height"] * 0.35
+    page.mouse.dblclick(rect["x"] + rect["width"] * 0.5, rect["y"] + rect["height"] * 0.5, delay=60)
+    page.wait_for_function("document.fullscreenElement !== null")
+    assert video.evaluate("v => v.paused")
+    video.focus()
+    video.press("f")
+    page.wait_for_function("document.fullscreenElement === null")
+    page.mouse.click(x, y)
+    assert video.evaluate("v => v.paused")
+    page.wait_for_function("!document.querySelector('video').paused")
+    expect(video).to_have_js_property("volume", 0.35)
+    assert page.evaluate("volumeSamples.some(volume => volume < 0.35)")
+    page.evaluate("volumeSamples.length = 0")
+    video.focus()
+    video.press("Space")
+    expect(video).to_have_js_property("paused", True)
+    expect(video).to_have_js_property("volume", 0.35)
+    assert page.evaluate("volumeSamples.some(volume => volume < 0.35)")
+
+    video.evaluate("v => { v.muted = true; }")
+    page.wait_for_function("localStorage.getItem('lune.playbackMuted') === 'true'")
+    page.reload()
+    expect(video).to_have_js_property("volume", 0.35)
+    expect(video).to_have_js_property("muted", True)
+    expect(page.get_by_role("button", name="Show elapsed time")).to_be_visible()
+    assert not errors, errors
+    ctx.close()
+
+
+def theater_mode(browser, origin, clip):
+    ctx, page, video, errors = session(browser, origin, clip, context_options={"viewport": {"width": 1440, "height": 900}})
+    stage = page.locator(".cinema-stage")
+    before = stage.bounding_box()["width"]
+    video.evaluate("v => { window.theaterVideo = v; v.currentTime = 15; }")
+    theater = page.get_by_role("button", name="Theater mode", exact=True)
+    theater.click()
+    expect(theater).to_have_attribute("aria-pressed", "true")
+    assert stage.bounding_box()["width"] > before
+    assert video.evaluate("v => v === window.theaterVideo && v.paused && Math.abs(v.currentTime - 15) < 0.2")
+    theater.click()
+    expect(theater).to_have_attribute("aria-pressed", "false")
+    assert stage.bounding_box()["width"] == before
+    assert not errors, errors
+    ctx.close()
+
+
 def search_return(browser, origin, clip, zh=False):
     ctx, page, video, errors = session(browser, origin, clip, locale="zh-CN" if zh else "en-US")
     search = "/search?q=Keyboard&source=local"
@@ -458,7 +609,7 @@ def search_return(browser, origin, clip, zh=False):
     card = page.locator('a.film-card[href="/play?source=local&id=1"]')
     card.scroll_into_view_if_needed()
     card.focus()
-    scroll, key, idx = page.evaluate("[scrollY, history.state.key, history.state.idx]")
+    scroll, key, idx = page.evaluate("[document.querySelector('.workspace-scroll').scrollTop, history.state.key, history.state.idx]")
     assert scroll > 0
     card.press("Enter")
     back = page.get_by_role("link", name="返回搜索" if zh else "Back to search")
@@ -482,7 +633,7 @@ def search_return(browser, origin, clip, zh=False):
     page.wait_for_url(origin + search)
     expect(card).to_be_focused()
     assert page.evaluate("[history.state.key, history.state.idx]") == [key, idx]
-    assert abs(page.evaluate("scrollY") - scroll) < 2
+    assert abs(page.locator(".workspace-scroll").evaluate("el => el.scrollTop") - scroll) < 2
     # An external or non-search route in link state never becomes a return link.
     card.press("Enter")
     for path in ["//example.org/search?q=x", "/searching?q=x", "/search?q=x#other"]:
@@ -504,7 +655,10 @@ if __name__ == "__main__":
         appearance_layouts(browser, origin, clip)
         lazycat_device_levels(browser, origin, clip)
         phone_playback(browser, origin, clip)
+        episode_prompts(browser, origin, clip)
+        timeline_and_audio(browser, origin, clip)
+        theater_mode(browser, origin, clip)
         search_return(browser, origin, clip)
         search_return(browser, origin, clip, zh=True)
         browser.close()
-    print("Passed playback shortcuts, focus, layouts, LazyCat device controls, episodes, source switching and search POP.")
+    print("Passed playback shortcuts, scrubbing, audio, focus, layouts, LazyCat controls, episode prompts, theater mode and search POP.")

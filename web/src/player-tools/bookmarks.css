@@ -1,0 +1,56 @@
+.pt-bookmarks-header,
+.pt-bookmark-editor {
+  display: grid;
+  gap: 0.45rem;
+}
+.pt-bookmarks-header button {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  justify-self: start;
+}
+.pt-bookmarks-header p,
+.pt-bookmark-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.pt-bookmark-status:empty { position: absolute; }
+.pt-bookmark-list {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pt-bookmark-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px 44px;
+  align-items: start;
+  gap: 0.3rem;
+}
+.pt-bookmark-row button {
+  display: grid;
+  min-block-size: 44px;
+  place-items: center;
+}
+.pt-bookmark-row .pt-bookmark-time {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.65rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.pt-bookmark-time > :first-child { color: var(--accent); font-weight: 650; }
+.pt-bookmark-editor { padding-block: 0.5rem; }
+.pt-bookmark-editor label { display: grid; gap: 0.3rem; }
+.pt-bookmark-editor input { min-inline-size: 0; }
+.pt-bookmark-editor > div { display: flex; gap: 0.4rem; }
+@container cinema-player (max-width: 22rem) {
+  .art-lune-panel-header:has(.art-lune-settings-nav > button:nth-child(5)) {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .art-lune-panel-header:has(.art-lune-settings-nav > button:nth-child(5)) .art-lune-settings-nav { flex-basis: 100%; }
+}

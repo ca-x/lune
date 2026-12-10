@@ -6,8 +6,9 @@ import { safeMedia } from "./api";
 import { useText } from "./preferences";
 import { Problem } from "./ui";
 import { usePluginEnabled } from "./plugins";
-import { bindHlsAudio } from "./player-tools/audio";
-import ArtMedia, { type AdjacentEpisode, type LocalPlaybackInfo, type RenderPlayerTools } from "./player-tools/ArtMedia";
+import { bindHlsChoices } from "./player-tools/mediaChoices";
+import { pausePlayback } from "./player-tools/playbackAudio";
+import ArtMedia, { type AdjacentEpisode, type LocalPlaybackInfo, type RenderPlayerTools, type TogglePlayback } from "./player-tools/ArtMedia";
 import { ChildPlaybackStatus, useChildPlayback } from "./player-tools/childPlayback";
 import { readLocalVideo, type LocalVideo } from "./player-tools/localVideo";
 import { canResumeAt, type PlaybackPosition } from "./sourceEpisodes";
@@ -128,19 +129,19 @@ export default function Media({
   resumeRef.current = resume;
   seekRef.current = seek;
   applied.current = onSeekApplied;
-  const togglePlayback = useCallback((video: HTMLVideoElement) => {
+  const togglePlayback = useCallback<TogglePlayback>((video, intent) => {
     if (!video.currentSrc || video.error) {
       // The local lookup or a relay switch may still be preparing the next source.
-      playIntent.current = !playIntent.current;
+      playIntent.current = intent ? intent === "play" : !playIntent.current;
       relayPlay.current = video.autoplay = playIntent.current;
       return;
     }
-    if (video.paused) {
+    if (intent === "play" || (!intent && video.paused)) {
       playIntent.current = true;
       void video.play().catch(() => {});
     } else {
       playIntent.current = relayPlay.current = video.autoplay = false;
-      video.pause();
+      if (!pausePlayback(video, !intent)) playIntent.current = true;
     }
   }, []);
   useEffect(() => {
@@ -459,7 +460,7 @@ export default function Media({
             }
             updateBuffer();
           });
-          bindHlsAudio(el, engine);
+          bindHlsChoices(el, engine);
           engine.on(Hls.Events.ERROR, (_, data) => {
             if (!active || stopping) return;
             const status = data.response?.code;

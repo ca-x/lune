@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Clapperboard, Download, Gauge, MessageSquareText, Pin, Settings2, X } from "lucide-react";
+import { Bookmark, Clapperboard, Download, Gauge, MessageSquareText, Pin, Settings2, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { useText } from "./preferences";
@@ -9,6 +9,7 @@ import { DanmuPanel } from "./player-tools/DanmuPanel";
 import { SkipPanel } from "./player-tools/SkipPanel";
 import { OfflinePanel } from "./player-tools/OfflinePanel";
 import { PlaybackPanel } from "./player-tools/PlaybackPanel";
+import { BookmarkPanel } from "./player-tools/BookmarkPanel";
 import { savedValue, storeValue } from "./player-tools/playback";
 import type { BufferStatus, StreamStrategy } from "./player-tools/streamPolicy";
 import "./player-tools/tools.css";
@@ -31,10 +32,11 @@ export type PlayerToolsProps = {
   };
 };
 export type Text = (zh: string, en: string) => string;
-type SettingsPage = "playback" | "skip" | "offline" | "danmu";
+type SettingsPage = "playback" | "skip" | "bookmarks" | "offline" | "danmu";
 type Props = PlayerToolsProps & {
   account: string;
   controls: ArtControls;
+  bookmarkEpisode?: string;
   togglePlayback: (video: HTMLVideoElement) => void;
   speed: number;
   strategy: StreamStrategy;
@@ -43,7 +45,7 @@ type Props = PlayerToolsProps & {
   changeSpeed: (value: number) => void;
 };
 
-export default function PlayerTools({ account, controls, speed, changeSpeed, togglePlayback,
+export default function PlayerTools({ account, controls, bookmarkEpisode, speed, changeSpeed, togglePlayback,
   strategy, systemSaving, bufferStatus, ...props }: Props) {
   const t = useText();
   const id = useId();
@@ -108,10 +110,12 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
   const nav: { id: SettingsPage; label: string; short: string; Icon: typeof Gauge }[] = [
     { id: "playback", label: t("播放与缓冲", "Playback and buffering"), short: t("播放设置", "Playback"), Icon: Gauge },
     { id: "skip", label: t("片头片尾", "Intro & outro"), short: t("片头片尾", "Skip"), Icon: Clapperboard },
+    { id: "bookmarks", label: t("时间书签", "Playback bookmarks"), short: t("书签", "Bookmarks"), Icon: Bookmark },
     ...(downloadEnabled ? [{ id: "offline" as const, label: t("视频下载", "Video downloads"), short: t("下载", "Downloads"), Icon: Download }] : []),
     ...(danmuEnabled ? [{ id: "danmu" as const, label: t("弹幕", "Danmu"), short: t("弹幕", "Comments"), Icon: MessageSquareText }] : []),
   ];
   const settingsLabel = t("播放器设置", "Player settings");
+  const bookmarkKey = `lune.playbackBookmarks:${JSON.stringify([account, props.source, props.id, bookmarkEpisode ?? props.episode])}`;
   const pinLabel = t("固定播放控件", "Keep controls visible");
   useEffect(() => {
     if (open !== undefined && !panelOpen) close();
@@ -122,7 +126,7 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
   return (
     <>
       <div className="art-lune-tool-shortcuts">
-        {nav.map(({ id: page, label, Icon }) => (
+        {nav.filter(({ id: page }) => page !== "bookmarks").map(({ id: page, label, Icon }) => (
           <button key={page} type="button" title={label} aria-label={label}
             aria-expanded={open === page} aria-controls={id}
             onClick={(event) => toggle(page, event.currentTarget)}>
@@ -174,7 +178,8 @@ export default function PlayerTools({ account, controls, speed, changeSpeed, tog
                   </label>
                 </div>
               )} />
-            <SkipPanel {...props} t={t} open={open === "skip"} />
+            <SkipPanel {...props} t={t} art={controls.art} open={open === "skip"} />
+            {open === "bookmarks" && <BookmarkPanel key={bookmarkKey} storageKey={bookmarkKey} video={props.video} t={t} onJump={close} />}
             {danmuEnabled && <DanmuPanel key={account} {...props} account={account} t={t} art={controls.art} open={open === "danmu"} />}
             {downloadEnabled && <OfflinePanel key={JSON.stringify([account, props.source, props.id, props.episodes?.length])}
               {...props} account={account} t={t} open={open === "offline"} />}

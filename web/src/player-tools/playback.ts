@@ -14,7 +14,7 @@ export function storeValue(key: string, value: string) {
 }
 export function seekStep(raw: string | null) {
   const step = Number(raw);
-  return Number.isInteger(step) && step >= 3 && step <= 60 ? step : 10;
+  return Number.isInteger(step) && step >= 3 && step <= 60 ? step : 5;
 }
 
 export function savedSeekStep() {
@@ -54,16 +54,27 @@ export function jump(video: HTMLVideoElement, seconds: number) {
   video.currentTime = ranges.end(ranges.length - 1);
 }
 
+export function changeVolume(video: HTMLVideoElement, step: number) {
+  const percent = Math.min(100, Math.max(0, Math.round(video.volume * 100) + step));
+  video.muted = false;
+  video.volume = percent / 100;
+  return percent;
+}
+
 export function playerKeys(
   video: HTMLVideoElement,
   togglePlayback: (video: HTMLVideoElement) => void,
   {
     adjacent,
+    fullscreen,
     notice,
+    locked,
     t = (zh) => zh,
   }: {
     adjacent?: (delta: number) => boolean;
+    fullscreen?: () => void;
     notice?: (text: string) => void;
+    locked?: () => boolean;
     t?: (zh: string, en: string) => string;
   } = {},
 ) {
@@ -83,7 +94,7 @@ export function playerKeys(
   const interactive = (node: EventTarget | null) =>
     node instanceof Element &&
     !!node.closest(
-      "input, select, textarea, button, a[href], summary, [contenteditable], [role=slider], [role=listbox], .art-lune-panel",
+      "input, select, textarea, button, a[href], summary, [contenteditable], [role=button], [role=slider], [role=listbox], .art-lune-panel",
     );
   function keydown(event: KeyboardEvent) {
     // Native media buttons and the timeline retarget keyboard events to the
@@ -103,6 +114,7 @@ export function playerKeys(
       (!onVideo && !onPage) ||
       event.defaultPrevented ||
       event.isComposing ||
+      locked?.() ||
       event.ctrlKey ||
       event.metaKey ||
       doc.designMode === "on" ||
@@ -164,20 +176,12 @@ export function playerKeys(
       Number.isFinite(video.duration) &&
         video.duration > 0 &&
         seekBy((key === "home" ? 0 : video.duration) - video.currentTime);
-    else if (key === "arrowup" || key === "arrowdown") {
-      video.muted = false;
-      video.volume = Math.min(
-        1,
-        Math.max(
-          0,
-          Math.round((video.volume + (key === "arrowup" ? 0.1 : -0.1)) * 100) /
-            100,
-        ),
-      );
-      if (notice)
-        notice(
-          t(`音量 ${Math.round(video.volume * 100)}%`, `Volume ${Math.round(video.volume * 100)}%`),
-        );
+    else if (/^[0-9]$/.test(key) && seekable && Number.isFinite(video.duration) && video.duration > 0) {
+      const fraction = Number(key) / 10;
+      jump(video, video.duration * fraction - video.currentTime);
+    } else if (key === "arrowup" || key === "arrowdown") {
+      const percent = changeVolume(video, key === "arrowup" ? 10 : -10);
+      notice?.(t(`音量 ${percent}%`, `Volume ${percent}%`));
     } else if (key === " " || key === "k") {
       if (!event.repeat) togglePlayback(video);
     } else if (key === "m") {
@@ -185,13 +189,11 @@ export function playerKeys(
         video.muted = !video.muted;
         notice?.(video.muted ? t("静音", "Muted") : t("取消静音", "Unmuted"));
       }
-    } else if (key === "f" && doc.fullscreenEnabled) {
-      if (!event.repeat)
-        void (
-          doc.fullscreenElement
-            ? doc.exitFullscreen()
-            : (stage ?? video).requestFullscreen()
-        ).catch(() => {});
+    } else if (key === "f" && (fullscreen || doc.fullscreenEnabled)) {
+      if (!event.repeat) {
+        if (fullscreen) fullscreen();
+        else void (doc.fullscreenElement ? doc.exitFullscreen() : (stage ?? video).requestFullscreen()).catch(() => {});
+      }
     } else return;
     event.preventDefault();
     event.stopPropagation();

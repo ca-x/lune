@@ -45,6 +45,7 @@ import {
 import { Button, Empty, Grid, More, Poster, PosterViewButton, Problem } from "./ui";
 import { ListSkeleton } from "./ListSkeleton";
 import { useTabListLimit } from "./TabProgress";
+import { pageScrollElement, scrollPage } from "./pageScroll";
 
 import {
   AggregateGrid,
@@ -699,7 +700,7 @@ function SearchResults({
     if (!target) return;
     restored.current = true;
     target.focus({ preventScroll: true });
-    window.scrollTo({ top: position.scroll, behavior: "instant" });
+    scrollPage(position.scroll);
   }, [position, restoredIndex]);
   function remember(target: EventTarget) {
     const href =
@@ -709,7 +710,7 @@ function SearchResults({
     if (!href) return;
     const film = filtered.find((f) => hrefFor(f) === href);
     if (!film) return;
-    client.setQueryData(returnKey, { scroll: window.scrollY, href });
+    client.setQueryData(returnKey, { scroll: pageScrollElement().scrollTop, href });
     client.setQueryData<Film[]>(recentKey(user, configVersion), (old) =>
       [film, ...(old || []).filter((f) => hrefFor(f) !== href)].slice(0, 8),
     );

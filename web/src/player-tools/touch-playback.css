@@ -1,0 +1,64 @@
+.art-video[data-touch-seek] {
+  -webkit-touch-callout: none;
+}
+
+.cinema-stage[data-web-fullscreen] .art-video[data-touch-seek],
+:fullscreen .art-video-player .art-video[data-touch-seek] {
+  touch-action: pinch-zoom;
+}
+
+.art-video[data-touch-dimmed] {
+  filter: brightness(var(--lune-video-brightness));
+}
+
+.art-lune-touch-feedback {
+  position: absolute;
+  z-index: 45;
+  inset-block: var(--cinema-safe-top, 0px) calc(var(--cinema-safe-bottom, 0px) + min(30%, 4.5rem));
+  inset-inline: var(--cinema-safe-left, 0px) var(--cinema-safe-right, 0px);
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  text-align: center;
+}
+
+.art-lune-touch-feedback:is([data-kind="back"], [data-kind="brightness"]) {
+  inset-inline-end: max(63%, var(--cinema-safe-right, 0px));
+}
+
+.art-lune-touch-feedback:is([data-kind="forward"], [data-kind="volume"]) {
+  inset-inline-start: max(63%, var(--cinema-safe-left, 0px));
+}
+
+.art-lune-touch-feedback[data-kind="seek"] {
+  inset-block-end: calc(var(--cinema-safe-bottom, 0px) + min(46%, 9rem));
+}
+
+.art-lune-touch-feedback > span {
+  grid-area: 1 / 1;
+}
+
+.art-lune-touch-feedback > span:first-child {
+  display: none;
+}
+
+.art-lune-touch-feedback > span:last-child:not(:empty) {
+  color: var(--art-font-color, white);
+  background: var(--art-widget-background, rgb(16 19 23 / 94%));
+  border-radius: 0.55rem;
+  padding: 0.42rem 0.65rem;
+  font-size: 0.875rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .art-lune-touch-feedback:is([data-kind="back"], [data-kind="forward"]) > span:first-child {
+    display: block;
+    inline-size: min(5rem, 80%);
+    aspect-ratio: 1;
+    border: 2px solid var(--art-font-color, white);
+    border-radius: 50%;
+    opacity: 0;
+  }
+}

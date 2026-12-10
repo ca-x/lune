@@ -16,10 +16,10 @@ import { adjacentEpisode, jump, seekStep } from "./playback.ts";
 import { bufferWindow } from "./streamPolicy.ts";
 import {
   audioChoices,
-  bindHlsAudio,
+  bindHlsChoices,
   selectAudio,
-  watchAudio,
-} from "./audio.ts";
+  watchMediaChoices,
+} from "./mediaChoices.ts";
 
 test("restored presets distinguish missing, malformed and explicitly empty segments", () => {
   for (const value of [null, "old", {}, { segments: {} }, { segments: [null] }])
@@ -60,7 +60,7 @@ test("keyboard episode changes drop every legacy index and seek value in either 
 
 test("adjustable seeks respect bounds and skip gaps in the direction of travel", () => {
   for (const raw of [null, "", "0", "2", "3.5", "61", "invalid"])
-    assert.equal(seekStep(raw), 10);
+    assert.equal(seekStep(raw), 5);
   for (const seconds of [3, 12, 60])
     assert.equal(seekStep(String(seconds)), seconds);
   const video = {
@@ -128,6 +128,12 @@ test("HLS track updates use the bound playback engine until it is destroyed", ()
     static Events = {
       AUDIO_TRACKS_UPDATED: "update",
       AUDIO_TRACK_SWITCHED: "switch",
+      MANIFEST_PARSED: "manifest",
+      LEVELS_UPDATED: "levels",
+      LEVEL_SWITCHING: "level-change",
+      SUBTITLE_TRACKS_UPDATED: "subtitles",
+      SUBTITLE_TRACK_SWITCH: "subtitle-change",
+      ERROR: "stream-error",
       DESTROYING: "destroy",
     };
     audioTracks = [];
@@ -136,10 +142,10 @@ test("HLS track updates use the bound playback engine until it is destroyed", ()
   const video = new EventTarget();
   const engine = new Engine();
   let tracks;
-  const unwatch = watchAudio(video, () => {
+  const unwatch = watchMediaChoices(video, () => {
     tracks = audioChoices(video);
   });
-  bindHlsAudio(video, engine);
+  bindHlsChoices(video, engine);
   engine.audioTracks = [
     { name: "Dub", lang: "eng" },
     { name: "Dub", lang: "zho" },

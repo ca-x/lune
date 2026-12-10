@@ -25,6 +25,7 @@ import { query, useApi, message, safeMedia, type Source } from "./api";
 import { Button, Empty, More, Problem } from "./ui";
 import { ListSkeleton } from "./ListSkeleton";
 import { useTabListLimit } from "./TabProgress";
+import { scrollPage } from "./pageScroll";
 import { useText } from "./preferences";
 import IdentityDialog from "./IdentityDialog";
 import Media from "./media";
@@ -169,7 +170,7 @@ export default function Live() {
       lastChannel.current = current.id;
       if (toPlayer.current) {
         heading.current?.focus({ preventScroll: true });
-        window.scrollTo(0, 0);
+        scrollPage(0);
       }
     } else if (lastChannel.current && directory.current) {
       const channel =
@@ -202,7 +203,7 @@ export default function Live() {
       if (focusPlayer) {
         const returnToPlayer = () => {
           heading.current?.focus({ preventScroll: true });
-          window.scrollTo(0, 0);
+          scrollPage(0);
         };
         if (floating) requestAnimationFrame(returnToPlayer);
         else returnToPlayer();

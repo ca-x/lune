@@ -319,71 +319,75 @@ function Shell({
   }
   return (
     <ViewPreferencesProvider username={user.username} site={site.viewDefaults}>
-      <a className="skip" href="#content">
-        {t("跳至内容", "Skip to content")}
-      </a>
-      <header className="top">
-        <div className="nav-wrap">
-          <Link
-            {...progress.destination("/")}
-            aria-label={t(
-              `${localizedSiteName(site.SiteName)}首页`,
-              `${localizedSiteName(site.SiteName)} home`,
-            )}
-          >
-            <Brand name={site.SiteName} />
-          </Link>
-          <nav
-            className="primary-nav"
-            aria-label={t("主导航", "Main navigation")}
-            onPointerOver={glide}
-            onPointerLeave={() => navGlint.current?.removeAttribute("data-visible")}
-          >
-            <span ref={navGlint} className="primary-nav-glint" aria-hidden="true" />
-            {tabs.map(([url, label, Icon]) => (
-              <Link key={url} {...tabLink(url)}>
-                <Icon size={17} />
-                {label}
-              </Link>
-            ))}
-          </nav>
-          <div className="toolbar">
-            <QuickSearch key={loc.key} />
-            <AccountMenu user={user} logout={logout} error={err} />
+      <div className="app-shell">
+        <a className="skip" href="#content">
+          {t("跳至内容", "Skip to content")}
+        </a>
+        <header className="top">
+          <div className="nav-wrap">
+            <Link
+              {...progress.destination("/")}
+              aria-label={t(
+                `${localizedSiteName(site.SiteName)}首页`,
+                `${localizedSiteName(site.SiteName)} home`,
+              )}
+            >
+              <Brand name={site.SiteName} />
+            </Link>
+            <nav
+              className="primary-nav"
+              aria-label={t("主导航", "Main navigation")}
+              onPointerOver={glide}
+              onPointerLeave={() => navGlint.current?.removeAttribute("data-visible")}
+            >
+              <span ref={navGlint} className="primary-nav-glint" aria-hidden="true" />
+              {tabs.map(([url, label, Icon]) => (
+                <Link key={url} {...tabLink(url)}>
+                  <Icon size={17} />
+                  {label}
+                </Link>
+              ))}
+            </nav>
+            <div className="toolbar">
+              <QuickSearch key={loc.key} />
+              <AccountMenu user={user} logout={logout} error={err} />
+            </div>
           </div>
+        </header>
+        <div className="workspace-scroll" tabIndex={0} role="region" aria-label={t("页面内容", "Page content")}>
+          <main
+            id="content"
+            tabIndex={-1}
+            className={
+              playingFilm ? "workspace watch-page" : "workspace"
+            }
+            key={loc.pathname}
+            ref={progress.main}
+          >
+            <ViewPreferenceProblem />
+            {user.needsLocalPassword && <aside className="owner-recovery-notice" aria-label={t("站长密码提醒", "Owner password reminder")}>
+              <AlertTriangle size={19} aria-hidden />
+              <div>
+                <strong>{t("尚未设置站长的本地密码", "The site owner has no local password")}</strong>
+                <p>{t("设置本地密码，可在外部登录服务不可用时恢复访问。", "Set a local password to keep access if your sign-in provider is unavailable.")}</p>
+              </div>
+              <Link className="text-action" to="/play-stats?section=account&account=password">{t("设置本地密码", "Set local password")}</Link>
+            </aside>}
+            <TabProgressContext.Provider value={progress.visit}>{children}</TabProgressContext.Provider>
+          </main>
         </div>
-      </header>
-      <main
-        id="content"
-        tabIndex={-1}
-        className={
-          playingFilm ? "workspace watch-page" : "workspace"
-        }
-        key={loc.pathname}
-        ref={progress.main}
-      >
-        <ViewPreferenceProblem />
-        {user.needsLocalPassword && <aside className="owner-recovery-notice" aria-label={t("站长密码提醒", "Owner password reminder")}>
-          <AlertTriangle size={19} aria-hidden />
-          <div>
-            <strong>{t("尚未设置站长的本地密码", "The site owner has no local password")}</strong>
-            <p>{t("设置本地密码，可在外部登录服务不可用时恢复访问。", "Set a local password to keep access if your sign-in provider is unavailable.")}</p>
-          </div>
-          <Link className="text-action" to="/play-stats?section=account&account=password">{t("设置本地密码", "Set local password")}</Link>
-        </aside>}
-        <TabProgressContext.Provider value={progress.visit}>{children}</TabProgressContext.Provider>
-      </main>
-      <nav
-        className="bottom-nav"
-        aria-label={t("移动导航", "Mobile navigation")}
-      >
-        {tabs.map(([url, label, Icon]) => (
-          <Link key={url} {...tabLink(url)}>
-            <Icon size={20} />
-            {label}
-          </Link>
-        ))}
-      </nav>
+        <nav
+          className="bottom-nav"
+          aria-label={t("移动导航", "Mobile navigation")}
+        >
+          {tabs.map(([url, label, Icon]) => (
+            <Link key={url} {...tabLink(url)}>
+              <Icon size={20} />
+              {label}
+            </Link>
+          ))}
+        </nav>
+      </div>
     </ViewPreferencesProvider>
   );
 }

@@ -59,6 +59,7 @@ fn new_epoch() -> String {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
     source: String,
+    source_address: String,
     configured: Url,
     personal_revision: Option<Arc<str>>,
     target: Url,
@@ -140,6 +141,49 @@ impl CatalogCache {
     }
 }
 impl Catalog {
+    pub(super) async fn search_documents(
+        &self,
+        sites: &[Source],
+        ttl: Duration,
+    ) -> Vec<(usize, Arc<[u8]>)> {
+        let now = Instant::now();
+        let eligible: HashMap<_, _> = sites
+            .iter()
+            .enumerate()
+            .filter(|(_, site)| site.child_allowed())
+            .map(|(index, site)| (site.key.as_str(), (index, site)))
+            .collect();
+        let cache = self.cache.lock().await;
+        let mut samples = Vec::new();
+        let mut remaining = 6 * 1024 * 1024;
+        for entry in cache.entries.iter().rev() {
+            let key = &entry.key;
+            let Some(&(index, site)) = eligible.get(key.source.as_str()) else {
+                continue;
+            };
+            if entry.expires <= now
+                || key.source_address != site.address
+                || key.personal_revision != site.personal_revision
+                || key.ua != site.ua
+                || key.ttl != ttl
+                || !matches!(key.kind, CacheKind::Search | CacheKind::Vod)
+                || !key
+                    .target
+                    .query_pairs()
+                    .any(|(k, v)| k == "ac" && v == "videolist")
+                || entry.document.bytes.len() > remaining
+            {
+                continue;
+            }
+            remaining -= entry.document.bytes.len();
+            samples.push((index, entry.document.bytes.clone()));
+            if samples.len() == 48 {
+                break;
+            }
+        }
+        samples
+    }
+
     pub(crate) async fn initialize(
         db: &DatabaseConnection,
         redis: Option<Arc<RedisCache>>,
@@ -249,6 +293,7 @@ impl Catalog {
     ) -> Outcome {
         let key = Key {
             source: source.key.clone(),
+            source_address: source.address.clone(),
             configured: configured.clone(),
             personal_revision: source.personal_revision.clone(),
             target: target.clone(),

@@ -12,7 +12,15 @@ import { usePluginEnabled } from "../plugins";
 import { useProbeMode } from "../smartSources";
 import { setParallelSources, setStreamStrategy, useParallelSources } from "./parallel";
 import { streamStrategy, type BufferStatus, type StreamStrategy } from "./streamPolicy";
-import { audioChoices, selectAudio, watchAudio } from "./audio";
+import {
+  audioChoices,
+  qualityChoices,
+  selectAudio,
+  selectQuality,
+  selectSubtitle,
+  subtitleChoices,
+  watchMediaChoices,
+} from "./mediaChoices";
 import { PictureFit } from "./PlayerStage";
 import { IosDeviceControls } from "./IosDeviceControls";
 export function PlaybackPanel({
@@ -41,16 +49,29 @@ export function PlaybackPanel({
   const hints = useId();
   const mirrorToggle = useRef<HTMLInputElement>(null);
   const { fit, setFit } = useContext(PictureFit);
-  const [tracks, setTracks] = useState<{ labels: string[]; selected: number }>({
+  const [tracks, setTracks] = useState<ReturnType<typeof audioChoices>>({
     labels: [],
     selected: -1,
+  });
+  const [quality, setQuality] = useState<ReturnType<typeof qualityChoices>>({
+    labels: [],
+    selected: -1,
+  });
+  const [subtitles, setSubtitles] = useState<ReturnType<typeof subtitleChoices>>({
+    options: [],
+    selected: "off",
   });
   useEffect(() => {
     if (video) return keepSpeed(video);
   }, [video]);
   useEffect(() => {
-    if (video && open)
-      return watchAudio(video, () => setTracks(audioChoices(video)));
+    if (video && open) {
+      return watchMediaChoices(video, () => {
+        setTracks(audioChoices(video));
+        setQuality(qualityChoices(video));
+        setSubtitles(subtitleChoices(video));
+      });
+    }
   }, [video, open]);
   if (!open || !video) return null;
   const saving = systemSaving || strategy === "saving";
@@ -104,6 +125,26 @@ export function PlaybackPanel({
               <option value="fill">{t("拉伸铺满", "Stretch to fill")}</option>
             </select>
           </label>
+          {quality.labels.length > 1 && (
+            <label htmlFor={`${hints}-quality`}>
+              {t("画质", "Video quality")}
+              <select
+                id={`${hints}-quality`}
+                value={quality.selected}
+                onChange={(e) => {
+                  selectQuality(video, Number(e.target.value));
+                  setQuality(qualityChoices(video));
+                }}
+              >
+                <option value="-1">{t("自动", "Automatic")}</option>
+                {quality.labels.map((label, i) => (
+                  <option key={i} value={i}>
+                    {label || t(`画质 ${i + 1}`, `Quality ${i + 1}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {tracks.labels.length > 1 && (
             <label>
               {t("音轨", "Audio track")}
@@ -120,6 +161,26 @@ export function PlaybackPanel({
                 {tracks.labels.map((label, i) => (
                   <option key={i} value={i}>
                     {label || t(`音轨 ${i + 1}`, `Track ${i + 1}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {subtitles.options.length > 0 && (
+            <label htmlFor={`${hints}-subtitles`}>
+              {t("字幕", "Subtitles")}
+              <select
+                id={`${hints}-subtitles`}
+                value={subtitles.selected}
+                onChange={(e) => {
+                  selectSubtitle(video, e.target.value);
+                  setSubtitles(subtitleChoices(video));
+                }}
+              >
+                <option value="off">{t("关闭", "Off")}</option>
+                {subtitles.options.map(({ label, value }, i) => (
+                  <option key={value} value={value}>
+                    {label || t(`字幕 ${i + 1}`, `Track ${i + 1}`)}
                   </option>
                 ))}
               </select>

@@ -668,21 +668,96 @@ html:lang(en) .brand {
   gap: var(--wall-row-gap) var(--wall-column-gap);
 }
 :root[data-catalog-view="posters"] .workspace :is(.poster-grid, .discovery-grid-portrait) {
-  --wall-column: clamp(8rem, 16vw, 12.5rem);
+  --wall-column: clamp(7.7rem, 16vw, 12.5rem);
   --wall-column-gap: clamp(0.6rem, 1.4vw, 1.25rem);
-  --wall-row-gap: clamp(1rem, 2.5vw, 2rem);
+  --wall-row-gap: clamp(1.1rem, 2.5vw, 2rem);
 }
-:root[data-catalog-view="posters"] .workspace :is(.poster-grid .poster, .discovery-grid-portrait .discovery-art) {
-  border-radius: 0.45rem;
+:root[data-catalog-view="posters"] .workspace :is(.poster-grid:not(.results-list *) .poster, .discovery-grid-portrait .discovery-art) {
+  border-radius: 0.55rem;
   outline: 1px solid color-mix(in srgb, var(--line), transparent 25%);
   outline-offset: -1px;
+}
+:root[data-catalog-view="posters"] .workspace :is(.poster-grid:not(.results-list *) > .film-card, .discovery-grid-portrait .discovery-card) {
+  border-radius: 0.55rem;
+}
+:root[data-catalog-view="posters"] .workspace :is(.poster-grid:not(.results-list *) > .film-card > strong, .discovery-grid-portrait .discovery-caption > strong) {
+  font-size: 1rem;
+  font-weight: 680;
+  line-height: 1.32;
+  text-wrap: pretty;
+}
+:root[data-catalog-view="posters"] .workspace .poster-grid:not(.results-list *) .film-meta {
+  display: grid;
+  gap: 0.125rem;
+  min-inline-size: 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+:root[data-catalog-view="posters"] .workspace .poster-grid:not(.results-list *) .film-meta-separator {
+  display: none;
+}
+:root[data-catalog-view="posters"] .workspace .poster-grid:not(.results-list *) .film-meta-source {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@supports (grid-template-rows: subgrid) {
+  :root[data-catalog-view="posters"] .workspace .poster-grid:not(.results-list *):has(> a.film-card) {
+    row-gap: 0.35rem;
+  }
+  :root[data-catalog-view="posters"] .workspace .poster-grid:not(.results-list *):has(> a.film-card) > .film-card {
+    display: grid;
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+    align-items: start;
+    margin-block-end: var(--wall-row-gap);
+  }
+}
+:root[data-catalog-view="posters"] .workspace :is(.poster-grid:not(.results-list *) > a.film-card, .discovery-grid-portrait .discovery-card):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+:root[data-catalog-view="posters"] .workspace :is(.poster-grid:not(.results-list *) > a.film-card, .discovery-grid-portrait .discovery-card):is(:focus-visible, :active) strong {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+:root[data-catalog-view="posters"] .workspace .poster-grid:not(.results-list *) > a.film-card:hover .poster {
+  transform: none;
+  box-shadow: none;
 }
 .workspace .poster-view-button[aria-pressed="true"] {
   color: var(--accent);
   background: var(--soft);
   border: 1px solid var(--accent);
 }
+.workspace .poster-view-button[aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: wait;
+}
+@media (pointer: coarse) {
+  .workspace .poster-view-button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  :root[data-catalog-view="posters"] .workspace .poster-grid:not(.results-list *) > a.film-card:hover > strong {
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
+  :root[data-catalog-view="posters"] .workspace .poster-grid:not(.results-list *) a.film-card .poster img {
+    transition: transform 170ms var(--ease-out);
+  }
+  :root[data-catalog-view="posters"] .workspace .poster-grid:not(.results-list *) a.film-card:active .poster img {
+    transform: scale(0.985);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    :root[data-catalog-view="posters"] .workspace .poster-grid:not(.results-list *) a.film-card:hover:not(:active) .poster img {
+      transform: scale(1.025);
+    }
+  }
   :is(.poster-view-button, .cinema-view-button) > svg {
     transition: transform 140ms var(--ease-out);
   }
@@ -869,9 +944,6 @@ html:lang(en) .brand {
   margin-top: 32px;
 }
 @media (hover: hover) and (pointer: fine) {
-  .film-card .poster-play {
-    transition: opacity 150ms var(--ease-out);
-  }
   .film-card:hover .poster-play {
     opacity: 1;
   }
@@ -880,6 +952,9 @@ html:lang(en) .brand {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .film-card .poster-play {
+    transition: opacity 150ms var(--ease-out);
+  }
   .primary:active,
   .secondary:active {
     transform: scale(0.98);

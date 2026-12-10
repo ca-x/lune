@@ -1,5 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type SetStateAction } from "react";
 import { useLocation, useNavigationType } from "react-router-dom";
+import { pageScrollElement, pageScrollViewport, scrollPage } from "./pageScroll";
 
 const tabPaths = ["/", "/nas", "/discover", "/live", "/favorites", "/history"] as const;
 type Tab = (typeof tabPaths)[number];
@@ -18,6 +19,7 @@ export function useTabProgress() {
   const location = useLocation();
   const navigation = useNavigationType();
   const visits = useRef(new Map<Tab, Visit>());
+  const pagePositions = useRef(new Map<string, number>());
   const main = useRef<HTMLElement>(null);
   const previousPath = useRef(location.pathname);
   const restoring = useRef(false);
@@ -49,12 +51,19 @@ export function useTabProgress() {
     previousPath.current = location.pathname;
     if (tab && visit) visits.current.set(tab, visit);
 
-    function record() {
-      if (visit && !restoring.current) visit.top = window.scrollY;
+    function record(event?: Event) {
+      if (restoring.current) return;
+      const viewport = pageScrollViewport();
+      if (event && event.target !== (viewport ?? document)) return;
+      const top = (viewport ?? pageScrollElement()).scrollTop;
+      if (visit) visit.top = top;
+      if (viewport) pagePositions.current.set(location.key, top);
     }
-    const target = returnTo?.top;
+    // Search results restore the exact activated card and scroll position themselves.
+    const target = returnTo?.top ?? (navigation === "POP" && location.pathname !== "/search" && pageScrollViewport()
+      ? pagePositions.current.get(location.key) : undefined);
     if (target === undefined && changedPage && navigation !== "POP")
-      window.scrollTo({ top: 0, behavior: "instant" });
+      scrollPage(0);
 
     let observer: ResizeObserver | undefined;
     let timer: number | undefined;
@@ -65,11 +74,11 @@ export function useTabProgress() {
     }
     function settle(clamp: boolean) {
       if (!restoring.current || target === undefined) return;
-      const scroll = document.scrollingElement ?? document.documentElement;
+      const scroll = pageScrollElement();
       const end = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
       if (target > end + 1 && !clamp) return;
       stop();
-      window.scrollTo({ top: Math.min(target, end), behavior: "instant" });
+      scrollPage(Math.min(target, end));
       record();
     }
     function takeOver() {
@@ -78,14 +87,23 @@ export function useTabProgress() {
       record();
     }
     function scrollWithKeyboard(event: KeyboardEvent) {
-      if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(event.key)) takeOver();
+      if (!["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(event.key)) return;
+      takeOver();
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
+          (event.target !== document.body && event.target !== document.documentElement) ||
+          document.querySelector(':modal, [aria-modal="true"]')) return;
+      const viewport = pageScrollViewport();
+      if (viewport && viewport.scrollHeight > viewport.clientHeight) {
+        // Let the browser's native keyboard scroll act on the document's content area.
+        viewport.focus({ preventScroll: true });
+      }
     }
 
     if (target !== undefined) {
       restoring.current = true;
       settle(false);
       if (restoring.current) {
-        if (changedPage && navigation !== "POP") window.scrollTo({ top: 0, behavior: "instant" });
+        if (changedPage && navigation !== "POP") scrollPage(0);
         if (main.current && typeof ResizeObserver !== "undefined") {
           observer = new ResizeObserver(() => settle(false));
           observer.observe(main.current);
@@ -94,19 +112,18 @@ export function useTabProgress() {
       }
     }
     record();
-    if (!visit) return;
-    window.addEventListener("scroll", record, { passive: true });
+    window.addEventListener("scroll", record, { capture: true, passive: true });
     window.addEventListener("wheel", takeOver, { passive: true });
     window.addEventListener("touchmove", takeOver, { passive: true });
     window.addEventListener("keydown", scrollWithKeyboard);
     return () => {
       stop();
-      window.removeEventListener("scroll", record);
+      window.removeEventListener("scroll", record, true);
       window.removeEventListener("wheel", takeOver);
       window.removeEventListener("touchmove", takeOver);
       window.removeEventListener("keydown", scrollWithKeyboard);
     };
-  }, [location.pathname, navigation, returnTo, tab, visit]);
+  }, [location.key, location.pathname, navigation, returnTo, tab, visit]);
 
   function destination(path: Tab) {
     const saved = path === tab && visit ? visit : visits.current.get(path);
@@ -115,7 +132,7 @@ export function useTabProgress() {
       state: saved && { ...saved.state, resumeTabFrom: saved.entry },
       onClick: (event: MouseEvent<HTMLAnchorElement>) => {
         if (visit && !restoring.current && !event.defaultPrevented && event.button === 0 &&
-            !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) visit.top = window.scrollY;
+            !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) visit.top = pageScrollElement().scrollTop;
       },
     };
   }

@@ -1,10 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type Artplayer from "artplayer";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+import Artplayer from "artplayer";
 import type { Mode, Result as Danmuku } from "artplayer-plugin-danmuku";
 import { api, query } from "../api";
 import { overlay, type Comment } from "./overlay";
-import { savedValue, storeValue } from "./playback";
+import { jump, savedValue, storeValue } from "./playback";
 import type { PlayerToolsProps, Text } from "../PlayerTools";
+import "./danmu-timeline.css";
+
+const PAGE_SIZE = 12;
+const DENSITY_BINS = 48;
 
 type Episode = {
   episodeId: number;
@@ -69,6 +74,9 @@ export function DanmuPanel({
   const { visible, opacity, fontSize, antiOverlap, blocked } = settings;
   const [draft, setDraft] = useState(() => blocked.join("\n"));
   const [filterSaved, setFilterSaved] = useState(false);
+  const [page, setPage] = useState(0);
+  const { video } = art;
+  const [duration, setDuration] = useState(video.duration);
   const commentsToShow = useMemo(() => {
     if (!blocked.length) return items;
     const filters = blocked.map(normalized);
@@ -77,6 +85,26 @@ export function DanmuPanel({
       return !filters.some((filter) => message.includes(filter));
     });
   }, [blocked, items]);
+  const hasDuration = Number.isFinite(duration) && duration > 0;
+  const timeline = useMemo(() => commentsToShow
+    .filter(({ time }) => Number.isFinite(time) && time >= 0 && (!hasDuration || time <= duration))
+    .sort((a, b) => a.time - b.time), [commentsToShow, duration, hasDuration]);
+  const bins = useMemo(() => {
+    if (!hasDuration || !timeline.length || !visible) return [];
+    const counts = Array<number>(DENSITY_BINS).fill(0);
+    for (const { time } of timeline) {
+      counts[Math.min(DENSITY_BINS - 1, Math.floor(time / duration * DENSITY_BINS))]++;
+    }
+    const peak = Math.max(...counts);
+    return counts.map((count) => count / peak);
+  }, [duration, hasDuration, timeline, visible]);
+  useEffect(() => {
+    function update() { setDuration(video.duration); }
+    const events = ["loadedmetadata", "durationchange", "emptied"];
+    for (const event of events) video.addEventListener(event, update);
+    update();
+    return () => { for (const event of events) video.removeEventListener(event, update); };
+  }, [video]);
   useEffect(() => storeValue(preferenceKey, JSON.stringify(settings)), [preferenceKey, settings]);
   useEffect(() => () => controller.current?.abort(), []);
   const hasComments = items.length > 0;
@@ -170,6 +198,7 @@ export function DanmuPanel({
       { signal },
     );
     if (signal.aborted) return;
+    setPage(0);
     setItems(data.danmu);
     setStatus(data.episode_id ? "loaded" : "nomatch");
   }
@@ -216,9 +245,20 @@ export function DanmuPanel({
       }
     });
   }
-  if (!open) return null;
+  const progress = art.controls.progress;
+  const density = progress && bins.length > 0 && createPortal(
+    <div className="art-danmu-density" aria-hidden="true">
+      {bins.map((strength, index) => (
+        <span key={index} style={{ "--comment-density": strength } as CSSProperties} />
+      ))}
+    </div>, progress,
+  );
+  const pages = Math.max(1, Math.ceil(timeline.length / PAGE_SIZE));
+  const current = Math.min(page, pages - 1);
   return (
-    <div className="pt-body">
+    <>
+    {density}
+    {open && <div className="pt-body">
       <section className="pt-group" aria-label={t("本集弹幕", "Comments for this episode")}>
         <h3 className="pt-group-title">{t("本集弹幕", "Comments for this episode")}</h3>
         <div className="pt-fields">
@@ -242,6 +282,37 @@ export function DanmuPanel({
           </div>
         </div>
       </section>
+      {timeline.length > 0 && (
+        <details className="art-danmu-settings art-danmu-timeline">
+          <summary>{t("弹幕时间点", "Comment timestamps")} ({timeline.length})</summary>
+          <ol role="list" start={current * PAGE_SIZE + 1}>
+            {timeline.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map((item, index) => {
+              const timestamp = Artplayer.utils.secondToTime(item.time);
+              return (
+                <li key={current * PAGE_SIZE + index}>
+                  <button type="button" disabled={!hasDuration}
+                    aria-label={t(`跳到 ${timestamp}`, `Seek to ${timestamp}`)}
+                    onClick={() => jump(video, item.time - video.currentTime)}>
+                    <time dateTime={`PT${item.time}S`}>{timestamp}</time>
+                  </button>
+                  <span dir="auto">{item.text}</span>
+                </li>
+              );
+            })}
+          </ol>
+          {pages > 1 && (
+            <div className="art-danmu-pages">
+              <button type="button" disabled={current === 0} onClick={() => setPage(current - 1)}>
+                {t("上一页", "Previous")}
+              </button>
+              <span role="status">{t(`第 ${current + 1} / ${pages} 页`, `Page ${current + 1} of ${pages}`)}</span>
+              <button type="button" disabled={current + 1 === pages} onClick={() => setPage(current + 1)}>
+                {t("下一页", "Next")}
+              </button>
+            </div>
+          )}
+        </details>
+      )}
       <details className="art-danmu-settings">
         <summary>{t("弹幕样式与屏蔽", "Comment style and filters")}</summary>
         <div className="art-danmu-style">
@@ -259,6 +330,7 @@ export function DanmuPanel({
           event.preventDefault();
           const next = keywords(draft.split("\n"));
           setDraft(next.join("\n"));
+          setPage(0);
           setSettings({ ...settings, blocked: next });
           setFilterSaved(true);
         }}>
@@ -367,6 +439,7 @@ export function DanmuPanel({
                     )
                   : null}
       </div>
-    </div>
+    </div>}
+    </>
   );
 }

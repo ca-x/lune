@@ -106,6 +106,56 @@
   margin: 0;
 }
 .cinema-playback { position: relative; }
+.cinema-next-up {
+  position: absolute;
+  z-index: 60;
+  inset-block-start: calc(0.65rem + var(--cinema-safe-top));
+  inset-inline-end: calc(0.65rem + var(--cinema-safe-right));
+  max-inline-size: calc(100% - 1.3rem - var(--cinema-safe-left) - var(--cinema-safe-right));
+  padding: 0.6rem;
+  border: 1px solid rgb(255 255 255 / 22%);
+  border-radius: 0.8rem;
+  background: #1b1d22;
+  color: #f6f7f8;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.cinema-playback:has([data-settings-open]) .cinema-next-up { visibility: hidden; }
+.cinema-next-up p { margin: 0 0.25rem 0.45rem; }
+.cinema-next-up > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
+.cinema-next-up button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-block-size: 44px;
+  padding-inline: 0.65rem;
+  border-radius: 0.55rem;
+  font-weight: 650;
+}
+.cinema-next-up .cinema-next-stay { color: inherit; }
+.cinema-next-up .cinema-next-play { background: #f6f7f8; color: #191b20; }
+.cinema-next-up button:focus-visible { outline: 2px solid #bee0ff; outline-offset: 2px; }
+.art-lune-buttons .cinema-theater { display: none; }
+@media (min-width: 62rem) and (pointer: fine) {
+  .art-lune-buttons .cinema-theater { display: grid; }
+  body:has(.cinema-stage[data-theater]) { background: color-mix(in srgb, var(--bg) 91%, black); }
+  .watch-page:has(.cinema-stage[data-theater]) {
+    max-width: none;
+    padding-inline: clamp(1rem, 2vw, 2.5rem);
+  }
+  .watch-page .cinema:has(.cinema-stage[data-theater]) { max-width: 100rem; }
+  .cinema-stage[data-theater]:not([data-web-fullscreen], :fullscreen) .art-media {
+    max-height: clamp(13rem, calc(100svh - 8rem), 58rem);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cinema-next-up { animation: cinema-next-up-in 150ms var(--ease-out); }
+  @keyframes cinema-next-up-in {
+    from { opacity: 0; translate: 0 -4px; }
+  }
+  .cinema-next-up button { transition: scale 120ms var(--ease-out); }
+  .cinema-next-up button:active { scale: 0.97; }
+}
 .cinema-stage .art-media {
   position: relative;
   width: 100%;
@@ -134,6 +184,103 @@
 }
 .cinema-stage .art-progress {
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cinema-stage .art-control-time {
+  border: 0;
+  background: none;
+  color: inherit;
+  padding-inline: 5px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cinema-stage .art-control-time:hover:not(:disabled) { color: #bee0ff; }
+.cinema-scrub-preview { display: none; }
+[data-scrubbing] :is(.art-progress-tip, .art-progress-indicator, .art-progress-played) { visibility: hidden; }
+[data-scrubbing] .cinema-scrub-preview {
+  position: absolute;
+  z-index: 8;
+  display: block;
+  inset: 0;
+  pointer-events: none;
+}
+.cinema-scrub-preview::before {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background: var(--art-theme);
+  transform: scaleX(var(--scrub-position));
+  transform-origin: left;
+}
+.cinema-scrub-preview > span {
+  position: absolute;
+  left: clamp(1.75rem, calc(var(--scrub-position) * 100%), calc(100% - 1.75rem));
+  bottom: calc(100% + 0.65rem);
+  translate: -50% 0;
+  padding: 0.3rem 0.55rem;
+  border-radius: 0.35rem;
+  background: #1b1d22;
+  color: #f6f7f8;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cinema-chapter-marks {
+  position: absolute;
+  z-index: 6;
+  inset: 0;
+  pointer-events: none;
+}
+.cinema-chapter-mark {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: var(--chapter-start);
+  inline-size: var(--chapter-length);
+  border-inline: 1px solid rgb(255 255 255 / 90%);
+  background: rgb(255 255 255 / 14%);
+  pointer-events: auto;
+}
+.cinema-chapter-mark > span {
+  display: none;
+  position: absolute;
+  inset-block-end: calc(100% + 1.75rem);
+  inset-inline-start: 0;
+  padding: 0.3em 0.6em;
+  border-radius: 0.35rem;
+  background: #1b1d22;
+  color: #f6f7f8;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.cinema-chapter-mark[data-kind="ending"] > span { inset-inline: auto 0; }
+@media (hover: hover) and (pointer: fine) {
+  .cinema-chapter-mark:hover > span { display: block; }
+}
+.cinema-skip-intro {
+  position: absolute;
+  z-index: 60;
+  inset-inline-end: calc(0.65rem + var(--cinema-safe-right));
+  inset-block-end: calc(5.2rem + var(--cinema-safe-bottom));
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-block-size: 44px;
+  padding-inline: 0.8rem;
+  border: 1px solid rgb(255 255 255 / 28%);
+  border-radius: 0.6rem;
+  background: #1b1d22;
+  color: #f6f7f8;
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+.cinema-skip-intro:focus-visible { outline: 2px solid #bee0ff; outline-offset: 2px; }
+.art-video-player:is([data-settings-open], .art-lock-on) .cinema-skip-intro { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .cinema-skip-intro { animation: cinema-skip-in 150ms var(--ease-out); }
+  @keyframes cinema-skip-in {
+    from { opacity: 0; translate: 0 4px; }
+  }
 }
 .art-media[data-server-cached] .art-progress-loaded {
   /* ArtPlayer sets an inline width from the browser buffer. */
@@ -361,6 +508,7 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
 .art-lune-panel:not([hidden]) {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 .art-lune-panel-header {
   display: flex;
@@ -387,6 +535,8 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
   display: flex;
   flex: 1;
   min-inline-size: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 .art-lune-panel .art-lune-settings-nav button {
   display: flex;
@@ -471,11 +621,11 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
     inset-block-end: calc(100% + var(--art-bottom-gap) + var(--art-progress-height));
     block-size: auto;
     padding: 0;
-    pointer-events: none;
+    pointer-events: auto;
     font-variant-numeric: tabular-nums;
   }
 }
-@container cinema-player (max-width: 22rem) {
+@container cinema-player (max-width: 24rem) {
   .art-lune-settings-nav button span {
     position: absolute;
     inline-size: 1px;

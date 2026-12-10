@@ -1,0 +1,61 @@
+.art-danmu-density {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: calc(var(--art-progress-height) + var(--art-bottom-gap) + 2px);
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: end;
+  gap: 1px;
+  block-size: 12px;
+  pointer-events: none;
+  color: var(--art-theme);
+}
+
+.art-danmu-density > span {
+  block-size: calc(var(--comment-density) * 100%);
+  border-radius: 1px 1px 0 0;
+  background: currentColor;
+  opacity: 0.55;
+}
+
+.art-danmu-timeline ol {
+  display: grid;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.art-danmu-timeline li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 0.55rem;
+  padding-block: 0.3rem;
+  border-block-start: 1px solid var(--line);
+}
+
+.art-danmu-timeline li > span {
+  padding-block: 0.6rem;
+  overflow-wrap: anywhere;
+}
+
+.art-danmu-timeline button {
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  font-variant-numeric: tabular-nums;
+}
+
+.art-danmu-timeline time {
+  color: var(--accent);
+}
+
+.art-danmu-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.3rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}

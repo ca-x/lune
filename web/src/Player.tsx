@@ -48,6 +48,7 @@ import { useEpisodeMirror, useStreamStrategy } from "./player-tools/parallel";
 import type { BufferStatus } from "./player-tools/streamPolicy";
 import { storeValue } from "./player-tools/playback";
 import PlayerStage from "./player-tools/PlayerStage";
+import { NextEpisodePrompt } from "./player-tools/NextEpisodePrompt";
 import { localVideoKey } from "./player-tools/localVideo";
 import AggregatePlayer, {
   type PlaybackSelection,
@@ -201,6 +202,7 @@ function Watch({
       return true;
     }
   });
+  const [stayOnEpisode, setStayOnEpisode] = useState(false);
   const explicit = explicitEpisode(params),
     seek = explicitTime(params),
     loc = useLocation();
@@ -303,6 +305,7 @@ function Watch({
     }
   }
   function choose(n: number) {
+    if (n !== episode) setStayOnEpisode(false);
     const updated = new URLSearchParams(params);
     for (const key of ["index", "t", "time"]) updated.delete(key);
     updated.set("episode", String(n));
@@ -331,6 +334,12 @@ function Watch({
   }
   const selectRef = useRef(selectEpisode);
   selectRef.current = selectEpisode;
+  const hasNext = episode < episodes.length;
+  const shouldAdvance = autoNext && hasNext && !stayOnEpisode;
+  function playNext() {
+    setAutoplayEpisode(episode + 1);
+    choose(episode + 1);
+  }
   const views = useViewPreferences();
   const compact = !child && views?.views.playerView === "compact";
   const compactLabel = t("简洁播放", "Compact playback");
@@ -426,7 +435,12 @@ function Watch({
       {favs.isError && (
         <Problem retry={() => favs.refetch()}>{message(favs.error)}</Problem>
       )}
-      <PlayerStage title={film.title} heading={
+      <PlayerStage title={film.title} viewModes={!child} overlay={
+        !child && !provisional && !choosingSource && shouldAdvance && (
+          <NextEpisodePrompt key={episode} video={video} next={episode + 1}
+            play={playNext} stay={() => setStayOnEpisode(true)} />
+        )
+      } heading={
         <header className="cinema-heading">
           <div>
             <h1>{film.title}</h1>
@@ -473,6 +487,7 @@ function Watch({
                   id={film.id}
                   title={film.title}
                   episode={episode}
+                  bookmarkEpisode={episodeIdentity(film, episode)}
                   episodes={film.playback_urls?.length ? film.playback_urls : episodes}
                   episodeTitles={film.episodes_titles}
                   url={film.playback_urls?.[episode - 1] || episodes[episode - 1]}
@@ -496,12 +511,7 @@ function Watch({
               onInterruption={onInterruption && !choosingSource ? recover : undefined}
               onStarted={child ? undefined : () => markSourceHealthy(user, film.source)}
               onFailure={child || startup ? undefined : () => markSourceFailed(user, film.source)}
-              onEnd={() => {
-                if (autoNext && episode < episodes.length) {
-                  setAutoplayEpisode(episode + 1);
-                  choose(episode + 1);
-                }
-              }}
+              onEnd={() => { if (shouldAdvance) playNext(); }}
               url={
                 cachedUrl ||
                 (mirrorUrl && (mirror?.playbackAvailable && mirror.enabled ? mirror.url : canonical)) ||
@@ -528,12 +538,12 @@ function Watch({
               strategy={child ? undefined : effectiveStrategy}
               streamId={child ? undefined : { account: user, source: film.source, id: film.id, episode }}
               episodeLabel={child ? undefined : episodeIdentity(film, episode)}
-              adjacent={child ? undefined : (delta) => {
+              adjacent={child ? undefined : Object.assign((delta: number) => {
                 const next = episode + delta;
                 if (next < 1 || next > episodes.length) return false;
                 selectRef.current(next);
                 return true;
-              }}
+              }, { available: { previous: episode > 1, next: hasNext } })}
               verifiedStream={!!(mirror?.playbackAvailable && mirror.enabled)}
               onBufferStatus={child ? undefined : setBufferStatus}
               onProgress={savePosition}
@@ -557,6 +567,7 @@ function Watch({
               onChange={(e) => {
                 const value = e.target.checked;
                 setAutoNext(value);
+                if (value) setStayOnEpisode(false);
                 try {
                   localStorage.setItem("lune.autoNext", String(value));
                 } catch {

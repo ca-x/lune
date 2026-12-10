@@ -57,6 +57,7 @@ export function overlay(
   const subtitles = document.createElement("track");
   subtitles.kind = "captions";
   subtitles.label = trackName;
+  subtitles.setAttribute("data-lune-danmu", "");
   function fullscreen() {
     native =
       document.fullscreenElement === video ||

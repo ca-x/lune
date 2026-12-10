@@ -9,7 +9,7 @@ import {
 } from "./api";
 import { fetchCatalogPage, usePlugins } from "./plugins";
 import { useTabListLimit } from "./TabProgress";
-import { Button, Poster } from "./ui";
+import { Button, FilmCaption, Poster } from "./ui";
 import { useText } from "./preferences";
 
 // Keep browsing a long subscription from filling the browser's request queue.
@@ -196,18 +196,7 @@ export function AggregateGrid({
               }}
             >
               <Poster film={film} />
-              <strong>{film.title}</strong>
-              <small>
-                {[
-                  film.year,
-                  film.remarks || film.type_name,
-                  count === 1
-                    ? film.source_name
-                    : t(`${count} 个片源`, `${count} sources`),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </small>
+              <FilmCaption film={film} source={count === 1 ? film.source_name : t(`${count} 个片源`, `${count} sources`)} />
             </Link>
           );
         })}

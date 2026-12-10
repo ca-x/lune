@@ -12,6 +12,53 @@
   --nav-highlight: rgb(255 255 255 / 23%);
   --nav-shadow: 0 1px 2px rgb(0 0 0 / 38%), 0 4px 8px -4px rgb(0 0 0 / 48%);
 }
+.workspace-scroll { display: contents; }
+@media (pointer: fine) {
+  :root:not([data-lazycat-mobile]) .app-shell {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    block-size: 100dvh;
+  }
+  :root:not([data-lazycat-mobile]) .workspace-scroll {
+    --page-scrollbar-thumb: color-mix(in srgb, var(--muted) 82%, var(--bg));
+    --page-scrollbar-track: var(--bg);
+    display: block;
+    overflow: auto;
+    scrollbar-color: var(--page-scrollbar-thumb) var(--page-scrollbar-track);
+    scrollbar-width: auto;
+    scrollbar-gutter: stable;
+    scroll-padding-block: 0.5rem;
+  }
+  :root:not([data-lazycat-mobile]):has(:modal, [aria-modal="true"]) .workspace-scroll { overflow-y: hidden; }
+  :root:not([data-lazycat-mobile]) .workspace-scroll:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  @media (max-width: 690px) {
+    :root:not([data-lazycat-mobile]) .workspace-scroll {
+      scroll-padding-block-end: calc(59px + env(safe-area-inset-bottom, 0px));
+    }
+  }
+  @media (prefers-contrast: more) {
+    :root:not([data-lazycat-mobile]) .workspace-scroll { --page-scrollbar-thumb: var(--text); }
+  }
+  @media (forced-colors: active) {
+    :root:not([data-lazycat-mobile]) .workspace-scroll {
+      scrollbar-color: auto;
+      --page-scrollbar-thumb: CanvasText;
+      --page-scrollbar-track: Canvas;
+    }
+  }
+  @supports not (scrollbar-color: auto) {
+    :root:not([data-lazycat-mobile]) .workspace-scroll::-webkit-scrollbar { width: 12px; height: 12px; }
+    :root:not([data-lazycat-mobile]) .workspace-scroll::-webkit-scrollbar-track { background: var(--page-scrollbar-track); }
+    :root:not([data-lazycat-mobile]) .workspace-scroll::-webkit-scrollbar-thumb {
+      background: var(--page-scrollbar-thumb);
+      border: 2px solid var(--page-scrollbar-track);
+      border-radius: 8px;
+    }
+  }
+}
 .top {
   --bar-color: color-mix(in srgb, var(--bg) 77%, var(--soft));
   --bar-glint: color-mix(in srgb, var(--panel) 62%, transparent);

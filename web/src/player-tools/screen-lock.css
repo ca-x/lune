@@ -1,0 +1,27 @@
+.art-video-player .art-lune-screen-lock {
+  position: absolute;
+  z-index: 92;
+  inset-block-start: calc(0.65rem + max(var(--cinema-safe-top, 0px), var(--lazycat-header-top, 0px)));
+  inset-inline-end: calc(0.65rem + max(var(--cinema-safe-right, 0px), var(--lazycat-header-right, 0px)));
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  color: var(--art-font-color, white);
+  background: var(--art-widget-background, rgb(16 19 23 / 94%));
+  border: 1px solid rgb(255 255 255 / 28%);
+  border-radius: 0.6rem;
+}
+
+.art-video-player .art-lune-screen-lock svg {
+  fill: none;
+}
+
+.art-video-player .art-lune-screen-lock:focus-visible {
+  outline: 2px solid #bee0ff;
+  outline-offset: 2px;
+}
+
+.art-video-player.art-lock-on :is(.art-bottom, .art-state, .art-lune-panel) {
+  visibility: hidden;
+}

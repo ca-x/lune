@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import type Artplayer from "artplayer";
 import { api, query } from "../api";
 import { NamedPresets } from "./NamedPresets";
+import { PlaybackChapters } from "./PlaybackChapters";
 import {
   autoSkip,
   makeSegments,
@@ -17,14 +19,18 @@ export function SkipPanel({
   id,
   title,
   episode,
+  art,
   t,
   open,
-}: PlayerToolsProps & { t: Text; open: boolean }) {
+}: PlayerToolsProps & { art: Artplayer; t: Text; open: boolean }) {
   const [saved, setSaved] = useState<Saved>(),
     [revision, refresh] = useState(0);
   const [scope, setScope] = useState<Scope>("series"),
     [intro, setIntro] = useState("0"),
-    [outro, setOutro] = useState("0");
+    [outro, setOutro] = useState("0"),
+    [autoIntro, setAutoIntro] = useState(true),
+    [autoOutro, setAutoOutro] = useState(true);
+  const [canMark, setCanMark] = useState(false);
   const [busy, setBusy] = useState(false),
     [notice, setNotice] = useState("");
   const key = `${source}+${id}`,
@@ -61,6 +67,15 @@ export function SkipPanel({
     return () => controller.abort();
   }, [key, endpoint, revision, source, id]);
   const active = saved?.episode ?? saved?.series;
+  useEffect(() => {
+    if (!video) return;
+    const update = () => setCanMark(Number.isFinite(video.duration) && video.duration > 0);
+    for (const event of ["durationchange", "emptied"]) video.addEventListener(event, update);
+    update();
+    return () => {
+      for (const event of ["durationchange", "emptied"]) video.removeEventListener(event, update);
+    };
+  }, [video]);
   useEffect(
     () =>
       video && active?.segments?.length
@@ -72,6 +87,8 @@ export function SkipPanel({
   useEffect(() => {
     const opening = selected?.segments.find((s) => s.type === "opening");
     const ending = selected?.segments.find((s) => s.type === "ending");
+    setAutoIntro(opening?.autoSkip !== false);
+    setAutoOutro(ending?.autoSkip !== false);
     setIntro(String(opening ? Math.round(opening.end - opening.start) : 0));
     setOutro(
       String(
@@ -95,7 +112,8 @@ export function SkipPanel({
               Number(intro),
               Number(outro),
               video?.duration || 0,
-            ),
+            ).map((segment) => (segment.type === "opening" ? autoIntro : autoOutro)
+              ? segment : { ...segment, autoSkip: false }),
             updated_time: Date.now(),
           };
       if (scope === "series")
@@ -119,8 +137,12 @@ export function SkipPanel({
       setBusy(false);
     }
   }
-  if (!open) return null;
+  const chapters = active?.segments.length
+    ? <PlaybackChapters art={art} segments={active.segments} t={t} /> : null;
+  if (!open) return chapters;
   return (
+    <>
+    {chapters}
     <div className="pt-body">
       <section className="pt-group" aria-label={t("应用范围", "Apply to")}>
         <h3 className="pt-group-title">{t("应用范围", "Apply to")}</h3>
@@ -178,6 +200,26 @@ export function SkipPanel({
                 />
               </label>
             </div>
+            {canMark && (
+              <div className="pt-row">
+                <button type="button" onClick={() => { if (video) setIntro(String(Math.floor(video.currentTime))); }}>
+                  {t("标记片头结束", "Mark intro end")}
+                </button>
+                <button type="button" onClick={() => { if (video) setOutro(String(Math.floor(video.duration - video.currentTime))); }}>
+                  {t("标记片尾开始", "Mark outro start")}
+                </button>
+              </div>
+            )}
+            <label className="pt-check">
+              <input type="checkbox" checked={autoIntro} disabled={!Number(intro)}
+                onChange={(event) => setAutoIntro(event.target.checked)} />
+              {t("自动跳过片头", "Skip intro automatically")}
+            </label>
+            <label className="pt-check">
+              <input type="checkbox" checked={autoOutro} disabled={!Number(outro)}
+                onChange={(event) => setAutoOutro(event.target.checked)} />
+              {t("自动跳过片尾", "Skip outro automatically")}
+            </label>
             <div className="pt-row">
               <span className="pt-hint">{t("预设", "Presets")}</span>
               {[
@@ -256,5 +298,6 @@ export function SkipPanel({
         ) : null}
       </div>
     </div>
+    </>
   );
 }

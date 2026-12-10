@@ -106,8 +106,10 @@ export function PosterViewButton() {
   if (!views) return null;
   return (
     <button type="button" className="icon-btn poster-view-button" aria-label={label} title={label}
-      aria-pressed={posters} disabled={views.disabled}
-      onClick={() => views.choose({ setting: "catalogView", mode: posters ? "standard" : "posters" })}>
+      aria-pressed={posters} aria-disabled={views.disabled}
+      onClick={() => {
+        if (!views.disabled) views.choose({ setting: "catalogView", mode: posters ? "standard" : "posters" });
+      }}>
       <GalleryHorizontalEnd size={18} aria-hidden />
     </button>
   );
@@ -194,16 +196,24 @@ export function Card({
       to={filmLink(film)}
     >
       <Poster film={film} />
-      <strong>{film.title}</strong>
-      <small>
-        {[
-          film.year === "unknown" ? undefined : film.year,
-          film.remarks || film.type_name,
-          film.source_name,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      </small>
+      <FilmCaption film={film} />
     </Link>
+  );
+}
+
+export function FilmCaption({ film, source = film.source_name }: { film: Film; source?: string }) {
+  const release = [film.year === "unknown" ? undefined : film.year, film.remarks || film.type_name]
+    .filter(Boolean).join(" · ");
+  return (
+    <>
+      <strong title={film.title}>{film.title}</strong>
+      {(release || source) && (
+        <small className="film-meta">
+          {release && <span className="film-meta-release">{release}</span>}
+          {release && source && <span className="film-meta-separator" aria-hidden="true">{" · "}</span>}
+          {source && <span className="film-meta-source" title={source}>{source}</span>}
+        </small>
+      )}
+    </>
   );
 }

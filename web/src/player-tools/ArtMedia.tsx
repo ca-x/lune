@@ -3,9 +3,15 @@ import Artplayer from "artplayer";
 import { createPortal } from "react-dom";
 import { useText } from "../preferences";
 import LoadingMascot from "../LoadingMascot";
-import { FullscreenActions } from "./PlayerStage";
+import { FullscreenActions, TogglePlayerFullscreen } from "./PlayerStage";
+import PictureInPicture from "./PictureInPicture";
+import { ScreenLock } from "./ScreenLock";
 import { touchPlayback } from "./touchPlayback";
-import { playerKeys } from "./playback";
+import { useMediaSession } from "./useMediaSession";
+import { changeVolume, playerKeys } from "./playback";
+import { playbackAudio } from "./playbackAudio";
+import { playbackClock, scrubPlayback } from "./scrubPlayback";
+import "./picture-in-picture.css";
 
 export type ArtControls = {
   art: Artplayer;
@@ -13,7 +19,7 @@ export type ArtControls = {
   panel: HTMLDivElement;
   loading: HTMLDivElement;
 };
-export type TogglePlayback = (video: HTMLVideoElement) => void;
+export type TogglePlayback = (video: HTMLVideoElement, intent?: "play" | "pause") => void;
 export type LocalPlaybackInfo = {
   cached: boolean;
   usingLocal: boolean;
@@ -24,12 +30,15 @@ export type RenderPlayerTools = (
   togglePlayback: TogglePlayback,
   local: LocalPlaybackInfo,
 ) => ReactNode;
-/** Episode navigation for Alt + ← / →. Returns false when there is no such episode. */
-export type AdjacentEpisode = (delta: number) => boolean;
+/** Episode navigation for keyboard and system controls. */
+export type AdjacentEpisode = ((delta: number) => boolean) & {
+  available?: { previous: boolean; next: boolean };
+};
 
 // Media owns the transport and saves progress before releasing the video element.
 Artplayer.REMOVE_SRC_WHEN_DESTROY = false;
 Artplayer.CONTEXTMENU = false;
+Artplayer.DBCLICK_FULLSCREEN = false;
 
 function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>, togglePlayback: TogglePlayback) {
   const { video, controls } = art;
@@ -41,7 +50,7 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>, toggleP
     control.setAttribute("role", "button");
     control.tabIndex = 0;
     art.proxy(control, "keydown", (event) => {
-      if (!(event instanceof KeyboardEvent)) return;
+      if (!(event instanceof KeyboardEvent) || art.isLock) return;
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
       if (control === play) togglePlayback(video);
@@ -63,7 +72,7 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>, toggleP
     progress.setAttribute("aria-label", t("播放进度", "Playback position"));
     progress.setAttribute("aria-valuemin", "0");
     art.proxy(progress, "keydown", (event) => {
-      if (!(event instanceof KeyboardEvent)) return;
+      if (!(event instanceof KeyboardEvent) || art.isLock) return;
       const { duration, currentTime } = video;
       if (!Number.isFinite(duration) || !duration) return;
       const step = event.key === "ArrowLeft" || event.key === "ArrowDown" ? -5 : 5;
@@ -79,6 +88,28 @@ function keyboardControls(art: Artplayer, t: ReturnType<typeof useText>, toggleP
     art.proxy(video, event, update);
   }
   update();
+}
+
+function volumeWheel(art: Artplayer, t: ReturnType<typeof useText>) {
+  const volume = art.controls.volume;
+  if (!volume) return;
+  const finePointer = matchMedia("(hover: hover) and (pointer: fine)");
+  let travel = 0;
+  let lastWheel = 0;
+  art.proxy(volume, "wheel", (event) => {
+    if (!(event instanceof WheelEvent) || !finePointer.matches || art.isLock ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+        !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+    event.preventDefault();
+    const direction = Math.sign(event.deltaY);
+    if (event.timeStamp - lastWheel > 180 || Math.sign(travel) !== direction) travel = 0;
+    lastWheel = event.timeStamp;
+    travel += event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? event.deltaY : direction * 60;
+    if (Math.abs(travel) < 60) return;
+    travel = 0;
+    const percent = changeVolume(art.video, -direction * 5);
+    art.notice.show = t(`音量 ${percent}%`, `Volume ${percent}%`);
+  }, { passive: false });
 }
 
 export default function ArtMedia({ onVideo, togglePlayback, title, cover, preload, childStatus, live, renderTools, adjacent, localPlayback, serverCached }: {
@@ -97,11 +128,15 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
   const container = useRef<HTMLDivElement>(null);
   const [controls, setControls] = useState<ArtControls>();
   const fullscreen = useContext(FullscreenActions);
+  const toggleFullscreen = useContext(TogglePlayerFullscreen);
   const t = useText();
   const lang = t("zh-cn", "en");
   const child = !!childStatus;
   const adjacentRef = useRef(adjacent);
   adjacentRef.current = adjacent;
+  const fullscreenRef = useRef(toggleFullscreen);
+  fullscreenRef.current = toggleFullscreen;
+  useMediaSession(child || live ? undefined : controls?.art.video, title, cover, togglePlayback, adjacent);
   useEffect(() => {
     if (!container.current) return;
     const buttons = document.createElement("div");
@@ -118,6 +153,7 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
       hotkey: false,
       mutex: false,
       fastForward: false,
+      gesture: false,
       isLive: live,
       icons: { loading },
       moreVideoAttr: { playsInline: true },
@@ -134,19 +170,62 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
     art.template.$player.append(panel);
     const label: ReturnType<typeof useText> = (zh, en) => lang === "zh-cn" ? zh : en;
     keyboardControls(art, label, togglePlayback);
-    if (!child && !live) touchPlayback(art, togglePlayback, label);
+    volumeWheel(art, label);
+    scrubPlayback(art);
+    playbackClock(art, label);
+    if (!child && !live) touchPlayback(art, togglePlayback, label, () => {
+      const fullscreen = fullscreenRef.current;
+      if (!fullscreen) return false;
+      fullscreen();
+      return true;
+    });
     const { video, template, controls: artControls } = art;
+    const audioCleanup = child || live ? undefined : playbackAudio(video);
+    let pointer = "mouse";
+    let clickTimer = 0;
+    const clearClick = () => { clearTimeout(clickTimer); clickTimer = 0; };
+    function rememberPointer(event: Event) {
+      if (event instanceof PointerEvent && event.isTrusted) pointer = event.pointerType;
+    }
+    function clickPicture(event: Event) {
+      if (art.isLock) { event.stopImmediatePropagation(); return; }
+      if (!(event instanceof MouseEvent) || !event.isTrusted || !event.detail || event.button !== 0 || pointer !== "mouse" ||
+          !video.currentSrc || video.error) return;
+      event.stopImmediatePropagation();
+      art.controls.show = true;
+      const fullscreen = fullscreenRef.current;
+      if (!fullscreen) { togglePlayback(video); return; }
+      if (clickTimer) {
+        clearClick();
+        fullscreen();
+        return;
+      }
+      clickTimer = window.setTimeout(() => {
+        clearClick();
+        if (!art.isLock) togglePlayback(video);
+      }, 240);
+    }
+    for (const surface of [video, template.$state]) {
+      art.proxy(surface, "pointerdown", rememberPointer);
+      art.proxy(surface, "click", clickPicture, { capture: true });
+    }
     art.proxy(template.$player, "click", (event) => {
-      if (video.currentSrc && !video.error) return;
+      const available = !!video.currentSrc && !video.error;
       const target = event.target;
-      if (!(target instanceof Node) ||
-          (target !== video && !template.$state.contains(target) && !artControls.playAndPause?.contains(target))) return;
+      if (!(target instanceof Node)) return;
+      const playButton = artControls.playAndPause?.contains(target);
+      if (!playButton && (available || (target !== video && !template.$state.contains(target)))) return;
       event.stopPropagation();
-      togglePlayback(video);
+      clearClick();
+      if (!art.isLock) togglePlayback(video);
     }, { capture: true });
+    art.proxy(video, "emptied", clearClick);
+    art.on("lock", clearClick);
     setControls({ art, buttons, panel, loading });
     onVideo(art.video);
     return () => {
+      clearClick();
+      audioCleanup?.();
       onVideo(null);
       art.destroy();
     };
@@ -173,10 +252,12 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
       lang === "zh-cn" ? zh : en;
     return playerKeys(art.video, togglePlayback, {
       adjacent: (delta) => adjacentRef.current?.(delta) ?? false,
+      fullscreen: toggleFullscreen ?? undefined,
       notice: (text) => { art.notice.show = text; },
+      locked: () => art.isLock,
       t: label,
     });
-  }, [controls, lang, togglePlayback]);
+  }, [controls, lang, toggleFullscreen, togglePlayback]);
   return (
     <>
       <div className="art-media" ref={container} data-server-cached={serverCached || undefined} onContextMenuCapture={child ? (event) => {
@@ -185,7 +266,12 @@ export default function ArtMedia({ onVideo, togglePlayback, title, cover, preloa
       } : undefined} />
       {controls && createPortal(<LoadingMascot size="large" />, controls.loading)}
       {controls && childStatus && createPortal(childStatus, controls.art.template.$player)}
-      {controls && createPortal(<>{renderTools?.(controls, togglePlayback, localPlayback)}{fullscreen}</>, controls.buttons)}
+      {controls && !child && !live && <ScreenLock art={controls.art} />}
+      {controls && createPortal(<>
+        {renderTools?.(controls, togglePlayback, localPlayback)}
+        {!child && !live && <PictureInPicture art={controls.art} />}
+        {fullscreen}
+      </>, controls.buttons)}
     </>
   );
 }
