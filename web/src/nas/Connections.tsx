@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Folder, HardDrive, Plus } from "lucide-react";
+import { CheckCircle2, Cloud, Folder, HardDrive, Network, Plus, Wifi } from "lucide-react";
 import { api, client } from "../api";
 import IdentityDialog from "../IdentityDialog";
 import { ListSkeleton } from "../ListSkeleton";
@@ -58,6 +58,16 @@ function endpoint(kind: Connection["kind"], address: string) {
   }
 }
 
+function smbLocation(address: string) {
+  if (endpoint("smb", address) === undefined) return { share: address, folder: "" };
+  const url = new URL(address);
+  const [share, ...folders] = url.pathname.slice(1).split("/");
+  return {
+    share: `smb://${url.host}/${share}`,
+    folder: folders.map(decodeURIComponent).join("/").replace(/\/$/, ""),
+  };
+}
+
 function Editor({
   source,
   close,
@@ -65,288 +75,212 @@ function Editor({
 }: {
   source?: Connection;
   close: () => void;
-  saved: () => void;
+  saved: (scanId?: string) => void;
 }) {
-  const t = useText(),
-    explain = useNasError(),
-    write = useNasWrite();
-  const [kind, setKind] = useState(source?.kind ?? "mount");
+  const t = useText();
+  const explain = useNasError();
+  const write = useNasWrite();
+  const [kind, setKind] = useState(source?.kind ?? "smb");
   const [name, setName] = useState(source?.name ?? "");
-  const [address, setAddress] = useState(source?.address ?? "");
+  const [location, setLocation] = useState(() => source?.kind === "smb"
+    ? smbLocation(source.address)
+    : { share: source?.address ?? "", folder: "" });
+  const [scanAfter, setScanAfter] = useState(!source);
   const [user, setUser] = useState(source?.username ?? "");
-  const [secret, setSecret] = useState(""),
-    [clear, setClear] = useState(false);
-  const [invalid, setInvalid] = useState("");
-  const [feedback, setFeedback] = useState("");
-  const dav = kind === "webdav",
-    smb = kind === "smb",
-    remote = dav || smb;
-  const keep =
-    remote &&
-    source?.kind === kind &&
-    source.hasPassword &&
-    !!endpoint(kind, source.address) &&
-    endpoint(kind, source.address) === endpoint(kind, address.trim()) &&
-    source.username === user.trim();
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setFeedback("");
-    const testing =
-      ((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)
-        ?.value === "test";
-    const path = address.trim();
-    if (!name.trim() || !path) {
-      setInvalid(t("请输入名称和地址。", "Enter a name and an address."));
+  const [secret, setSecret] = useState("");
+  const [clear, setClear] = useState(false);
+  const [mode, setMode] = useState<"save" | "test">("save");
+  const [invalid, setInvalid] = useState<{ field: string; message: string }>();
+  const [tested, setTested] = useState(false);
+  const smb = kind === "smb";
+  const dav = kind === "webdav";
+  const remote = smb || dav;
+  const sourceEndpoint = endpoint(kind, location.share.trim());
+  const keep = !!(sourceEndpoint && source?.kind === kind && source.hasPassword &&
+    endpoint(kind, source.address) === sourceEndpoint && source.username === user.trim());
+  const title = source ? t("编辑存储", "Edit storage") : t("添加存储", "Add storage");
+  const kinds = [
+    { id: "smb", title: "SMB", icon: Network },
+    { id: "webdav", title: "WebDAV", icon: Cloud },
+    { id: "mount", title: t("挂载目录", "Mount"), icon: HardDrive },
+  ] as const;
+
+  function changeKind(next: Connection["kind"]) {
+    setKind(next);
+    setLocation({ share: "", folder: "" });
+    setUser("");
+    setSecret("");
+    setClear(false);
+  }
+
+  async function submit(form: HTMLFormElement, testing: boolean) {
+    setTested(false);
+    function reject(field: string, message: string) {
+      setInvalid({ field, message });
+      const control = form.elements.namedItem(field);
+      if (control instanceof HTMLInputElement) control.focus();
+    }
+    const value = location.share.trim();
+    const folder = location.folder.replace(/^\/+|\/+$/g, "");
+    const path = smb && folder ? `${value.replace(/\/+$/, "")}/${folder.split("/").map(encodeURIComponent).join("/")}` : value;
+    if (!value || (remote ? !sourceEndpoint : value.startsWith("/") || value.includes("\\") || value.includes("://") || value.split("/").includes(".."))) {
+      reject("address", smb
+        ? t("请输入有效的共享地址，例如 smb://nas/Media。", "Enter a valid share address, such as smb://nas/Media.")
+        : dav
+          ? t("请输入 HTTP 或 HTTPS 目录地址。", "Enter an HTTP or HTTPS directory URL.")
+          : t("请输入挂载根目录下的相对路径。", "Enter a path relative to the mount root."));
       return;
     }
-    if (
-      remote
-        ? !endpoint(kind, path)
-        : path.startsWith("/") ||
-          path.includes("\\") ||
-          path.includes("://") ||
-          path.split("/").includes("..")
-    ) {
-      setInvalid(
-        smb
-          ? t(
-              "请输入 smb://服务器/共享名，可附加子目录。凭据请填写在下方。",
-              "Enter smb://host/share with an optional subfolder. Enter credentials below.",
-            )
-          : dav
-            ? t(
-                "请输入 HTTP 或 HTTPS 目录地址，凭据请填写在下方。",
-                "Enter an HTTP or HTTPS directory URL. Enter credentials below.",
-              )
-            : t(
-                "请输入挂载根目录下的相对路径。",
-                "Enter a path relative to the mount root.",
-              ),
-      );
+    if (smb && !endpoint(kind, path)) {
+      reject("folder", t("请输入共享内的相对目录，如 影视/电影。", "Enter a folder inside the share, such as Media/Movies."));
       return;
     }
-    if (smb && !user.trim()) {
-      setInvalid(
-        t(
-          "请输入有共享读取权限的 SMB 用户名。",
-          "Enter an SMB username with read access to this share.",
-        ),
-      );
+    if (!name.trim() && !smb) {
+      reject("name", t("请输入片库名称。", "Enter a library name."));
       return;
     }
-    if (remote && secret && !user.trim()) {
-      setInvalid(
-        t("输入密码时也需要用户名。", "Enter a username with the password."),
-      );
+    if (remote && (smb || secret) && !user.trim()) {
+      reject("username", t("请输入有读取权限的用户名。", "Enter a username with read access."));
       return;
     }
     if (remote && source?.hasPassword && !keep && !secret && !clear) {
-      setInvalid(
-        t(
-          "服务器、共享或用户名已变更，请重新输入密码或勾选清除密码。",
-          "The server, share or username has changed. Enter a new password or select “Clear saved password”.",
-        ),
-      );
+      reject("credential", t("连接信息已更改，请输入新密码或清除旧密码。", "Connection details changed. Enter a new password or clear the old one."));
       return;
     }
-    setInvalid("");
+    const displayName = name.trim() || smbLocation(path).folder.split("/").pop()
+      || decodeURIComponent(new URL(path).pathname.split("/")[1]);
+    setInvalid(undefined);
+    setMode(testing ? "test" : "save");
     const body = {
       kind,
-      name: name.trim(),
+      name: displayName,
       address: path,
-      ...(remote
-        ? {
-            username: user.trim(),
-            ...(clear
-              ? { clearPassword: true }
-              : secret
-                ? { password: secret }
-                : {}),
-          }
-        : {}),
+      ...(remote && {
+        username: user.trim(),
+        ...(clear ? { clearPassword: true } : secret ? { password: secret } : {}),
+      }),
     };
     if (testing) {
-      if (
-        await write.submit(`${sourcesPath}/test`, "POST", {
-          ...body,
-          id: source?.id,
-        })
-      )
-        setFeedback(
-          t(
-            "目录可读取，尚未保存。",
-            "Directory is readable. Changes are unsaved.",
-          ),
-        );
+      setTested(!!await write.submit(`${sourcesPath}/test`, "POST", { ...body, ...(source && { id: source.id }) }));
       return;
     }
-    if (
-      await write.submit(
-        source ? sourcePath(source.id) : sourcesPath,
-        source ? "PUT" : "POST",
-        body,
-      )
-    )
-      saved();
+    const result = await write.submit<Connection>(
+      source ? sourcePath(source.id) : sourcesPath,
+      source ? "PUT" : "POST",
+      body,
+    );
+    if (result) saved(scanAfter ? result.id : undefined);
   }
+
+  function invalidProps(field: string, hint?: string) {
+    const invalidField = invalid?.field === field;
+    return {
+      "aria-invalid": invalidField || undefined,
+      "aria-describedby": [hint, invalidField && `nas-${field}-error`].filter(Boolean).join(" ") || undefined,
+    };
+  }
+  function fieldError(field: string) {
+    return invalid?.field === field && <span className="nas-field-error" id={`nas-${field}-error`} role="alert">{invalid.message}</span>;
+  }
+
   return (
-    <IdentityDialog
-      title={
-        source
-          ? t("编辑连接", "Edit connection")
-          : t("添加连接", "Add connection")
-      }
-      onDismiss={close}
-      busy={write.pending}
-    >
-      <form
-        className="nas-form"
-        onChange={() => {
-          setFeedback("");
-          setInvalid("");
-          write.resetError();
-        }}
-        onSubmit={save}
-      >
-        <fieldset disabled={write.pending}>
-          <label>
-            {t("显示名称", "Display name")}
-            <input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-          <label>
-            {t("连接方式", "Connection type")}
-            <select
-              value={kind}
-              onChange={(e) => {
-                setKind(e.target.value as Connection["kind"]);
-                setAddress("");
-                setSecret("");
-                setUser("");
-                setClear(false);
-                setInvalid("");
-              }}
-            >
-              <option value="mount">
-                {t("挂载目录（SMB / NFS）", "Mounted folder (SMB / NFS)")}
-              </option>
-              <option value="smb">{t("SMB 直连", "Direct SMB")}</option>
-              <option value="webdav">WebDAV</option>
-            </select>
-          </label>
-          <label>
-            {smb
-              ? t("SMB 共享地址", "SMB share URL")
-              : dav
-                ? t("WebDAV 目录地址", "WebDAV directory URL")
-                : t("相对目录", "Relative directory")}
-            <input
-              required
-              type={remote ? "url" : "text"}
-              value={address}
-              autoCapitalize="none"
-              spellCheck={false}
-              onChange={(e) => setAddress(e.target.value)}
-              aria-describedby="nas-path-help"
-            />
-          </label>
-          <p id="nas-path-help">
-            {smb
-              ? t(
-                  "填写 smb://服务器/共享名/子目录。公共共享也需填写有读取权限的 NAS 账号，密码按服务器要求填写。",
-                  "Use smb://host/share/subfolder. Enter a NAS account with read access, including for public shares. Provide a password if the server requires one.",
-                )
-              : dav
-                ? t(
-                    "填写共享目录的完整 HTTP(S) 地址。",
-                    "Enter the full HTTP(S) address of the shared directory.",
-                  )
-                : t(
-                    "先在服务器挂载 SMB 或 NFS 共享，填写 LUNE_NAS_ROOT 下的目录。点号（.）代表根目录。",
-                    "Mount the SMB or NFS share on the server first. Enter a directory under LUNE_NAS_ROOT, or a dot (.) for the root.",
-                  )}
-          </p>
-          {remote && (
-            <>
-              <label>
-                {smb
-                  ? t("SMB 用户名", "SMB username")
-                  : t("用户名（可选）", "Username (optional)")}
-                <input
-                  required={smb}
-                  value={user}
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  onChange={(e) => setUser(e.target.value)}
-                />
+    <IdentityDialog title={title} onDismiss={close} busy={write.pending} className="nas-editor">
+      <form className="nas-form" method="post" noValidate
+        onSubmit={(event) => { event.preventDefault(); void submit(event.currentTarget, false); }}
+        onChange={() => { setTested(false); setInvalid(undefined); write.resetError(); }}>
+        <fieldset className="nas-protocol" disabled={write.pending}>
+          <legend className="sr-only">{t("连接方式", "Connection type")}</legend>
+          <div className="nas-protocol-options">
+            {kinds.map(({ id, title, icon: Icon }) => (
+              <label key={id}>
+                <input className="sr-only" type="radio" name="connection" value={id} checked={kind === id} onChange={() => changeKind(id)} />
+                <span><Icon size={19} aria-hidden />{title}</span>
               </label>
-              <label>
-                {t("密码", "Password")}
-                <input
-                  type="password"
-                  value={secret}
-                  autoComplete="new-password"
-                  disabled={clear}
-                  onChange={(e) => setSecret(e.target.value)}
-                />
-              </label>
-              {source?.hasPassword && (
-                <>
-                  <p>
-                    {keep
-                      ? t(
-                          "留空保留已保存的密码。",
-                          "Leave blank to keep the saved password.",
-                        )
-                      : t(
-                          "更换服务器或用户名后需要新的凭据。",
-                          "Changing the server or username requires new credentials.",
-                        )}
-                  </p>
-                  <label className="nas-check">
-                    <input
-                      type="checkbox"
-                      checked={clear}
-                      onChange={(e) => {
-                        setClear(e.target.checked);
-                        setSecret("");
-                      }}
-                    />
-                    {t("清除已保存的密码", "Clear saved password")}
-                  </label>
-                </>
-              )}
-            </>
-          )}
+            ))}
+          </div>
         </fieldset>
-        {invalid && <Problem>{invalid}</Problem>}
+        <div className="nas-editor-fields">
+          <fieldset className="nas-editor-section" disabled={write.pending}>
+            <legend>{t("存储位置", "Storage location")}</legend>
+            <div className="nas-editor-field">
+              <label htmlFor="nas-edit-address">{smb ? t("SMB 共享地址", "SMB share URL") : dav ? t("WebDAV 目录地址", "WebDAV directory URL") : t("相对目录", "Relative directory")}</label>
+              <input id="nas-edit-address" name="address" required type={remote ? "url" : "text"} value={location.share}
+                autoCapitalize="none" spellCheck={false} placeholder={smb ? "smb://nas/Media" : dav ? "https://nas.example/Media" : "."}
+                onChange={(event) => setLocation({ ...location, share: event.target.value })}
+                onBlur={() => {
+                  if (!smb || location.folder) return;
+                  const normalized = smbLocation(location.share.trim());
+                  if (normalized.folder) setLocation(normalized);
+                }}
+                {...invalidProps("address", "nas-path-help")} />
+              {fieldError("address")}
+              <span id="nas-path-help" className="nas-field-help">
+                {smb ? t("可粘贴包含子目录的完整地址。", "You can paste the full URL with its subfolder.")
+                  : dav ? t("输入共享目录的完整 HTTP(S) 地址。", "Enter the full HTTP(S) address of the shared directory.")
+                    : t("相对于 LUNE_NAS_ROOT，点号（.）代表根目录。", "Use a path under LUNE_NAS_ROOT, or a dot (.) for the root.")}
+              </span>
+            </div>
+            {smb && (
+              <div className="nas-editor-field">
+                <label htmlFor="nas-edit-folder">{t("扫描子目录（可选）", "Scan subfolder (optional)")}</label>
+                <input id="nas-edit-folder" name="folder" value={location.folder} placeholder={t("影视", "Films")} autoCapitalize="none" spellCheck={false}
+                  onChange={(event) => setLocation({ ...location, folder: event.target.value })} {...invalidProps("folder")} />
+                {fieldError("folder")}
+              </div>
+            )}
+            <div className="nas-editor-field">
+              <label htmlFor="nas-edit-name">{smb ? t("片库名称（可选）", "Library name (optional)") : t("片库名称", "Library name")}</label>
+              <input id="nas-edit-name" name="name" required={!smb} value={name} placeholder={smb ? t("默认使用目录名", "Defaults to the folder name") : undefined}
+                onChange={(event) => setName(event.target.value)} {...invalidProps("name")} />
+              {fieldError("name")}
+            </div>
+          </fieldset>
+          {remote && (
+            <fieldset className="nas-editor-section" disabled={write.pending}>
+              <legend>{t("访问凭据", "Access credentials")}</legend>
+              <div className="nas-editor-field">
+                <label htmlFor="nas-edit-user">{smb ? t("SMB 用户名", "SMB username") : t("用户名（可选）", "Username (optional)")}</label>
+                <input id="nas-edit-user" name="username" required={smb} value={user} autoComplete="off" autoCapitalize="none" spellCheck={false}
+                  onChange={(event) => setUser(event.target.value)} {...invalidProps("username")} />
+                {fieldError("username")}
+              </div>
+              <div className="nas-editor-field">
+                <label htmlFor="nas-edit-credential">{t("密码", "Password")}</label>
+                <input id="nas-edit-credential" name="credential" type="password" value={secret} autoComplete="new-password" disabled={clear}
+                  onChange={(event) => setSecret(event.target.value)} {...invalidProps("credential", source?.hasPassword ? "nas-credential-help" : undefined)} />
+                {fieldError("credential")}
+                {source?.hasPassword && <span id="nas-credential-help" className="nas-field-help">{keep
+                  ? t("留空会保留已保存的密码。", "Leave blank to keep the saved password.")
+                  : t("连接信息变更后需要新的访问凭据。", "Updating the connection requires new credentials.")}</span>}
+              </div>
+              {source?.hasPassword && (
+                <label className="nas-check">
+                  <input name="clear" type="checkbox" checked={clear} onChange={(event) => {
+                    setClear(event.target.checked);
+                    setSecret("");
+                  }} />
+                  {t("清除已保存的密码", "Clear saved password")}
+                </label>
+              )}
+            </fieldset>
+          )}
+        </div>
+        <label className="nas-check nas-editor-scan">
+          <input name="scan" type="checkbox" checked={scanAfter} disabled={write.pending} onChange={(event) => setScanAfter(event.target.checked)} />
+          {t("保存后扫描片库", "Scan library after saving")}
+        </label>
         {!!write.error && <Problem>{explain(write.error)}</Problem>}
-        {feedback && <p role="status">{feedback}</p>}
+        {tested && <p className="nas-test-feedback" role="status"><CheckCircle2 size={17} aria-hidden />{t("连接成功，可以读取目录。", "Connection successful. The folder is readable.")}</p>}
         <footer>
-          <button
-            type="button"
-            className="secondary"
-            onClick={close}
-            disabled={write.pending}
-          >
-            {t("取消", "Cancel")}
+          <button className="secondary nas-test-button" type="button" disabled={write.pending}
+            onClick={(event) => { if (event.currentTarget.form) void submit(event.currentTarget.form, true); }}>
+            <Wifi size={17} aria-hidden />
+            {write.pending && mode === "test" ? t("正在测试…", "Testing…") : t("测试连接", "Test connection")}
           </button>
-          <button
-            className="secondary"
-            type="submit"
-            value="test"
-            disabled={write.pending}
-          >
-            {t("测试草稿连接", "Test draft connection")}
-          </button>
+          <button type="button" className="text-action nas-cancel-button" onClick={close} disabled={write.pending}>{t("取消", "Cancel")}</button>
           <button className="primary" type="submit" disabled={write.pending}>
-            {write.pending
-              ? t("正在处理…", "Working…")
-              : t("保存连接", "Save connection")}
+            {write.pending && mode === "save" ? t("正在保存…", "Saving…")
+              : scanAfter ? t("保存并扫描", "Save and scan") : t("保存连接", "Save connection")}
           </button>
         </footer>
       </form>
@@ -369,8 +303,10 @@ function ConnectionRow({
   source,
   edit,
   remove,
+  initialScan,
 }: {
   source: Connection;
+  initialScan?: { pending: boolean; error?: unknown };
   edit: () => void;
   remove: () => void;
 }) {
@@ -389,10 +325,10 @@ function ConnectionRow({
     staleTime: 0,
     retry: false,
     refetchInterval: (q) =>
-      q.state.data?.state === "running" || scan.pending ? 1500 : false,
+      q.state.data?.state === "running" || scan.pending || initialScan?.pending ? 1500 : false,
   });
   const status = state.data,
-    running = scan.pending || status?.state === "running";
+    running = initialScan?.pending || scan.pending || status?.state === "running";
   async function index() {
     if (await scan.submit(`${path}/scan`, "POST"))
       void client.invalidateQueries({
@@ -421,7 +357,7 @@ function ConnectionRow({
           disabled={test.pending || running}
           onClick={async () => {
             setTested(false);
-            setTested(await test.submit(`${path}/test`, "POST"));
+            setTested(!!(await test.submit(`${path}/test`, "POST")));
           }}
         >
           {test.pending
@@ -470,7 +406,7 @@ function ConnectionRow({
           t("尚未扫描。", "Not yet scanned.")
         ) : null}
       </div>
-      {!!scan.error && <Problem>{explain(scan.error)}</Problem>}
+      {!!(scan.error || initialScan?.error) && <Problem>{explain(scan.error || initialScan?.error)}</Problem>}
       {state.isError && (
         <Problem retry={state.refetch}>{explain(state.error)}</Problem>
       )}
@@ -489,7 +425,15 @@ export default function Connections() {
   const [editor, setEditor] = useState<Connection | "new">(),
     [remove, setRemove] = useState<Connection>();
   const deletion = useNasWrite();
-  function saved() {
+  const [initialScans, setInitialScans] = useState<Record<string, { pending: boolean; error?: unknown }>>({});
+  function saved(scanId?: string) {
+    if (scanId) {
+      setInitialScans((prior) => ({ ...prior, [scanId]: { pending: true } }));
+      void api(`${sourcePath(scanId)}/scan`, { method: "POST" }).then(
+        () => setInitialScans((prior) => ({ ...prior, [scanId]: { pending: false } })),
+        (error: unknown) => setInitialScans((prior) => ({ ...prior, [scanId]: { pending: false, error } })),
+      ).finally(() => void client.invalidateQueries({ queryKey: ["nas-library", user] }));
+    }
     setRemove(undefined);
     setEditor(undefined);
     const queryKey = ["nas-library", user];
@@ -502,7 +446,7 @@ export default function Connections() {
         <h2>{t("存储连接", "Storage connections")}</h2>
         <button className="primary" onClick={() => setEditor("new")}>
           <Plus size={16} aria-hidden />
-          {t("添加连接", "Add connection")}
+          {t("添加存储", "Add storage")}
         </button>
       </div>
       {list.isPending ? (
@@ -523,6 +467,7 @@ export default function Connections() {
             <ConnectionRow
               key={s.id}
               source={s}
+              initialScan={initialScans[s.id]}
               edit={() => setEditor(s)}
               remove={() => setRemove(s)}
             />

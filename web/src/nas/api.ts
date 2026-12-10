@@ -16,6 +16,7 @@ export type Item = {
   sourceId: string;
   parentId: string | null;
   name: string;
+  displayTitle?: string | null;
   kind: "folder" | "video" | "audio";
   size: number | null;
   metadata?: { doubanId: string } | null;
@@ -39,22 +40,21 @@ export function useNasWrite() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>();
   useEffect(() => () => active.current?.abort(), []);
-  async function submit(path: string, method: string, body?: unknown) {
-    if (active.current) return false;
+  async function submit<T = unknown>(path: string, method: string, body?: unknown): Promise<T | undefined> {
+    if (active.current) return;
     const request = new AbortController();
     active.current = request;
     setPending(true);
     setError(undefined);
     try {
-      await api(path, {
+      const result = await api<T>(path, {
         method,
         signal: request.signal,
         body: body === undefined ? undefined : JSON.stringify(body),
       });
-      return !request.signal.aborted;
+      if (!request.signal.aborted) return result;
     } catch (e) {
       if (!request.signal.aborted) setError(e);
-      return false;
     } finally {
       active.current = null;
       if (!request.signal.aborted) setPending(false);

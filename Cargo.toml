@@ -1,6 +1,6 @@
 [package]
 name = "lune"
-version = "0.3.45"
+version = "0.3.46"
 edition = "2024"
 rust-version = "1.95"
 description = "Self-hosted video library with an embedded React client"
@@ -36,6 +36,7 @@ pinyin = { version = "0.11", default-features = false, features = ["plain", "het
 html-escape = "0.2"
 http-body = "1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+mediascrape = { version = "0.1.2", default-features = false, features = ["filename", "douban"] }
 moka = { version = "0.12", features = ["future"] }
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
 tempfile = "3"

@@ -1,9 +1,9 @@
 //! Authorized Douban candidate lookups used by NAS metadata matching.
 use std::time::Duration;
 
+use mediascrape::providers::douban::suggestion_url;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use url::Url;
 
 use super::{
     AppState,
@@ -31,9 +31,7 @@ pub(crate) async fn douban_suggestions(
     route: Option<Route>,
     title: &str,
 ) -> Result<SuggestionRoutes> {
-    let mut url =
-        Url::parse("https://movie.douban.com/j/subject_suggest").expect("fixed Douban URL");
-    url.query_pairs_mut().append_pair("q", title);
+    let url = suggestion_url(title);
     let routes = plan(state, username, DoubanData, config, route, url).await?;
     let primary = match &routes {
         Routes::Fixed(route) | Routes::Automatic([route, ..]) => route,

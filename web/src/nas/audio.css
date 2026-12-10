@@ -1,0 +1,33 @@
+.nas-audio-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.65rem;
+  padding: 0.45rem 0.75rem;
+  color: #f6f7f8;
+  color-scheme: dark;
+}
+.nas-audio-controls select {
+  min-block-size: 44px;
+  max-inline-size: 100%;
+  background: #22262c;
+  color: inherit;
+  border-color: #6b727c;
+}
+.nas-audio-controls select:focus-visible { outline: 2px solid #bee0ff; outline-offset: 2px; }
+.nas-audio-controls [role="status"] { flex-basis: 100%; }
+.nas-audio-controls [role="status"]:empty { display: none; }
+.cinema-stage:is([data-web-fullscreen], :fullscreen) .nas-audio-controls {
+  position: absolute;
+  z-index: 61;
+  inset-block-start: calc(0.65rem + var(--cinema-safe-top));
+  inset-inline-start: calc(0.65rem + var(--cinema-safe-left));
+  max-inline-size: calc(100% - 1.3rem - var(--cinema-safe-left) - var(--cinema-safe-right));
+  background: #22262c;
+  border-radius: 0.6rem;
+  opacity: 0;
+}
+.cinema-stage:is([data-web-fullscreen], :fullscreen):has(.art-video-player:is(.art-control-show, .art-hover)) .nas-audio-controls,
+.cinema-stage:is([data-web-fullscreen], :fullscreen) .nas-audio-controls:is(:hover, :focus-within) {
+  opacity: 1;
+}

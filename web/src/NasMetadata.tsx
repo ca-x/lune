@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, query } from "./api";
 import { anonymousFetch, providerDetail } from "./providerData";
 import { dataRoute, useProviderRoutes, type Choice } from "./providerRoutes";
@@ -9,13 +9,7 @@ import { usePluginEnabled } from "./plugins";
 import { Link } from "react-router-dom";
 import "./nas-metadata.css";
 
-type Item = {
-  id: string;
-  sourceId: string;
-  name: string;
-  kind: "video" | "audio" | "folder";
-  metadata?: { doubanId: string } | null;
-};
+import type { Item } from "./nas/api";
 type Props = { item: Item; owner: boolean; onMatchChanged: () => void };
 type Candidate = {
   id: string;
@@ -23,6 +17,7 @@ type Candidate = {
   alias: string;
   year: string;
   kind: string;
+  image?: string;
 };
 type Lookup = {
   search: { title: string; year: string | null; kind: string };
@@ -30,23 +25,21 @@ type Lookup = {
   matchId: string | null;
   suppressed: boolean;
   browserSearch: boolean;
+  browserTarget: string | null;
   candidates: Candidate[];
 };
 const validId = /^[1-9]\d{0,15}$/;
-const fold = (name: string) =>
-  name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
 // A personal proxy belongs to this browser. Only the fixed Douban target is sent to it.
 async function personalSuggestions(
   result: Lookup,
   choice: Choice,
+  matchPath: string,
   signal: AbortSignal,
 ) {
-  if (!result.browserSearch || !choice.address) return result;
-  const url = new URL("https://movie.douban.com/j/subject_suggest");
-  url.searchParams.set("q", result.search.title);
+  if (!result.browserTarget || !choice.address) return result;
   const response = await anonymousFetch(
-    choice.address + encodeURIComponent(url.href),
+    choice.address + encodeURIComponent(result.browserTarget),
     signal,
   );
   const reader = response.body?.getReader();
@@ -68,40 +61,7 @@ async function personalSuggestions(
   } finally {
     reader.releaseLock();
   }
-  const rows: unknown = JSON.parse(text + decoder.decode());
-  if (!Array.isArray(rows) || rows.length > 32)
-    throw new Error("Invalid Douban suggestions");
-  const choices = new Map<string, Candidate>();
-  for (const row of rows) {
-    if (!row || typeof row !== "object" || !["movie", "tv"].includes(row.type))
-      continue;
-    const id = String(row.id),
-      title =
-        typeof row.title === "string" ? row.title.trim().slice(0, 160) : "";
-    if (!validId.test(id) || !title || choices.has(id)) continue;
-    choices.set(id, {
-      id,
-      title,
-      kind: row.type,
-      alias: String(row.sub_title || "").slice(0, 160),
-      year: String(row.year || "").slice(0, 8),
-    });
-  }
-  const candidates = Array.from(choices.values()),
-    title = fold(result.search.title);
-  const exact = candidates.filter(
-    (c) =>
-      title &&
-      [fold(c.title), fold(c.alias)].includes(title) &&
-      (!result.search.year || result.search.year === c.year),
-  );
-  return {
-    ...result,
-    candidates,
-    matchId:
-      result.boundId ||
-      (!result.suppressed && exact.length === 1 ? exact[0].id : null),
-  };
+  return api<Lookup>(matchPath, { method: "POST", body: text + decoder.decode(), signal });
 }
 function isMissing(e: unknown) {
   return e instanceof ApiError
@@ -133,53 +93,53 @@ export default function NasMetadata(props: Props) {
     <VideoMetadata key={props.item.id} {...props} />
   ) : null;
 }
-function VideoMetadata({ item, owner, onMatchChanged }: Props) {
-  const t = useText(),
-    routes = useProviderRoutes(),
-    { key, choice } = dataRoute(routes, "douban");
-  const [editing, edit] = useState(false),
-    [id, setId] = useState("");
+export function useNasMetadata(item: Item, active: boolean, editing = false, preview = false) {
+  const routes = useProviderRoutes();
+  const { key, choice } = dataRoute(routes, "douban");
   const endpoint = `/api/nas/items/${encodeURIComponent(item.id)}/metadata`;
+  const folderPreview = preview && item.kind === "folder";
   const params = { source: item.sourceId, expectedUser: routes.username };
   const lookup = useQuery({
-    queryKey: [
-      ...key,
-      "nas-metadata",
-      item.id,
-      item.metadata?.doubanId || null,
-      editing,
-    ],
-    enabled: routes.acceleration.doubanData !== undefined,
+    queryKey: [...key, "nas-metadata", item.sourceId, item.id, item.metadata?.doubanId, editing, folderPreview],
+    enabled: active && routes.acceleration.doubanData !== undefined,
     retry: false,
-    gcTime: 0,
-    staleTime: 0,
+    staleTime: 120_000,
+    refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
-      const result = await api<Lookup>(
-        query(endpoint, {
-          ...params,
-          route: choice.mode,
-          candidates: editing ? "true" : undefined,
-        }),
-        { signal },
-      );
-      return result.browserSearch
-        ? personalSuggestions(result, choice, signal)
-        : result;
+      const result = await api<Lookup>(query(endpoint, {
+        ...params,
+        route: choice.mode,
+        candidates: editing ? "true" : undefined,
+        preview: folderPreview ? "true" : undefined,
+      }), { signal });
+      return result.browserSearch ? personalSuggestions(result, choice, query(`${endpoint}/match`, {
+        ...params,
+        route: choice.mode,
+        preview: folderPreview ? "true" : undefined,
+      }), signal) : result;
     },
   });
-  const result = lookup.data,
-    match = result?.matchId,
-    hit = result?.candidates.find((c) => c.id === match),
-    kind = hit?.kind || result?.search.kind || "movie";
+  const result = lookup.data;
+  const match = result?.matchId;
+  const hit = result?.candidates.find((c) => c.id === match);
+  const kind = hit?.kind || result?.search.kind || "movie";
   const detail = useQuery({
-    queryKey: [...key, "nas-detail", item.id, match, kind],
-    enabled: !!match && lookup.isSuccess,
+    queryKey: [...key, "nas-detail", match, kind],
+    enabled: active && !!match && (!preview || !hit?.image),
     retry: false,
-    gcTime: 0,
-    staleTime: 0,
+    staleTime: 120_000,
+    refetchOnWindowFocus: false,
     queryFn: ({ signal }) => detailFor(match!, kind, choice, signal),
   });
-  const poster = useProviderPoster(detail.data?.image || "", "douban");
+  const poster = useProviderPoster(detail.data?.image || hit?.image || "", "douban");
+  return { lookup, result, match, kind, detail, poster, hit, endpoint, params };
+}
+
+function VideoMetadata({ item, owner, onMatchChanged }: Props) {
+  const t = useText();
+  const cache = useQueryClient();
+  const [editing, edit] = useState(false), [id, setId] = useState("");
+  const { lookup, result, match, kind, detail, poster, endpoint, params } = useNasMetadata(item, true, editing);
   const change = useMutation({
     mutationFn: (doubanId: string | null) =>
       api(query(endpoint, params), {
@@ -189,7 +149,7 @@ function VideoMetadata({ item, owner, onMatchChanged }: Props) {
     onSuccess: async () => {
       setId("");
       onMatchChanged();
-      await lookup.refetch();
+      await cache.invalidateQueries({ predicate: ({ queryKey }) => queryKey.includes("nas-metadata") && queryKey.includes(item.id) });
     },
   });
   function save(e: FormEvent) {

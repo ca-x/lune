@@ -16,7 +16,7 @@ ENV LUNE_WEB_DIST=/build/web
 RUN cargo build --locked --release
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates util-linux && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates util-linux ffmpeg && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /app/data && chown 65532:65532 /app/data
 WORKDIR /app
 COPY --from=server /src/target/release/lune /usr/local/bin/lune

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+mod audio;
 pub(crate) mod index;
 mod metadata;
 pub(crate) mod transport;
@@ -28,6 +29,7 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/nas/sources", get(sources))
         .route("/api/nas/items", get(items))
+        .route("/api/nas/items/{id}/path", get(folder_path))
         .route("/api/nas/items/{id}/stream", get(stream))
         .route("/api/nas/admin/sources", get(admin_sources).post(create))
         .route("/api/nas/admin/sources/test", post(test_draft))
@@ -38,6 +40,7 @@ pub(crate) fn routes() -> Router<AppState> {
             get(scan_status).post(scan),
         )
         .merge(metadata::routes())
+        .merge(audio::routes())
 }
 
 pub(super) async fn access(
@@ -202,6 +205,8 @@ struct Browse {
     #[serde(default)]
     offset: u64,
     limit: Option<u64>,
+    #[serde(default)]
+    folders: bool,
 }
 async fn items(
     State(s): State<AppState>,
@@ -220,30 +225,52 @@ async fn items(
         q.q.trim(),
         q.offset,
         limit,
+        if q.folders {
+            index::BrowseMode::Folders
+        } else {
+            index::BrowseMode::All
+        },
     )
     .await?;
-    let catalog = s.plugins.service::<crate::discovery::DoubanCatalog>()?;
-    let show_metadata = match catalog.require(&s, &u.username, &s.config().await?).await {
-        Ok(()) => true,
-        Err(e) if e.0 == StatusCode::FORBIDDEN => false,
-        Err(e) => return Err(e),
+    let show_metadata = if q.folders {
+        false
+    } else {
+        let catalog = s.plugins.service::<crate::discovery::DoubanCatalog>()?;
+        match catalog.require(&s, &u.username, &s.config().await?).await {
+            Ok(()) => true,
+            Err(e) if e.0 == StatusCode::FORBIDDEN => false,
+            Err(e) => return Err(e),
+        }
     };
-    let items=page.items.into_iter().map(|row| {
-        let metadata=row.douban_id.filter(|_|show_metadata).map(|id|json!({"doubanId":id}));
-        json!({"id":row.id,"sourceId":row.source_id,"name":row.name,"kind":row.kind,"parentId":row.parent_id,"size":(!row.is_dir && row.size >= 0).then_some(row.size),"metadata":metadata})
+    let items = page.items.into_iter().map(|row| {
+        let display_title = metadata::display_title(&row);
+        let metadata = row.douban_id.filter(|_| show_metadata).map(|id| json!({"doubanId":id}));
+        json!({"id":row.id,"sourceId":row.source_id,"name":row.name,"displayTitle":display_title,"kind":row.kind,"parentId":row.parent_id,"size":(!row.is_dir && row.size >= 0).then_some(row.size),"metadata":metadata})
     }).collect::<Vec<_>>();
     Ok(Json(json!({"items":items,"total":page.total})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MediaQuery {
+struct BrowseMedia {
     source: String,
 }
+async fn folder_path(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Path(id): Path<String>,
+    Query(q): Query<BrowseMedia>,
+) -> Reply {
+    access(&s, &u, false).await?;
+    Ok(Json(
+        json!({"trail":index::folder_path(&s.db, &q.source, &id).await?}),
+    ))
+}
+
 async fn stream(
     State(s): State<AppState>,
     Extension(u): Extension<User>,
     Path(id): Path<String>,
-    Query(q): Query<MediaQuery>,
+    Query(q): Query<BrowseMedia>,
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response> {

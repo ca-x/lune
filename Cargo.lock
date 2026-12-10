@@ -3299,7 +3299,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lune"
-version = "0.3.45"
+version = "0.3.46"
 dependencies = [
  "aes 0.8.4",
  "aimux-core",
@@ -3328,6 +3328,7 @@ dependencies = [
  "libloading",
  "librqbit",
  "md-5 0.10.6",
+ "mediascrape",
  "mime_guess",
  "moka",
  "openidconnect",
@@ -3425,6 +3426,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da5ac363534dce5fabf69949225e174fbf111a498bf0ff794c8ea1fba9f3dda"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "mediascrape"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4742ed9f5e83603d8dd20d6346ba287fcbf0456837ea76d5679a66465a8d530b"
+dependencies = [
+ "async-trait",
+ "futures",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
 ]
 
 [[package]]

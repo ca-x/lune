@@ -1,0 +1,281 @@
+//! Audio selection for browsers that only expose the first embedded track.
+use super::{BrowseMedia, Result, access, index, transport};
+use crate::{AppState, Error, account::User};
+use axum::{
+    Extension, Json, Router,
+    body::Body,
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::{process::Stdio, time::Duration};
+use tokio::{
+    io::AsyncReadExt, net::TcpListener, process::Command, sync::Semaphore, task::JoinHandle,
+};
+use tokio_util::io::ReaderStream;
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(18);
+const PROBE_BYTES: u64 = 256 * 1024;
+static PROBES: Semaphore = Semaphore::const_new(4);
+static STREAMS: Semaphore = Semaphore::const_new(8);
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/nas/items/{id}/audio-tracks", get(tracks))
+        .route("/api/nas/items/{id}/audio", get(audio))
+}
+
+// FFmpeg can seek through the same Range transport used by the web player. It sees only a
+// disposable loopback URL, so NAS and LUNE credentials never appear in its arguments.
+struct Input {
+    url: String,
+    server: JoinHandle<()>,
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl Input {
+    async fn open(source: index::Source, item: index::Item) -> Result<Self> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(Error::internal)?;
+        let port = listener.local_addr().map_err(Error::internal)?.port();
+        let path = format!("/{:032x}", rand::random::<u128>());
+        let media = std::sync::Arc::new((source, item));
+        let routes = Router::new().route(
+            &path,
+            get(move |method: Method, headers: HeaderMap| {
+                let media = media.clone();
+                async move { transport::stream(&media.0, &media.1.path, method, &headers).await }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, routes).await;
+        });
+        Ok(Self {
+            url: format!("http://127.0.0.1:{port}{path}"),
+            server,
+        })
+    }
+
+    fn command(&self, executable: &str) -> Command {
+        let mut command = Command::new(executable);
+        command
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .env_remove("http_proxy")
+            .env_remove("HTTP_PROXY")
+            .args([
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "http,tcp",
+                "-format_whitelist",
+                "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,flv,asf,ogg,rm",
+                "-rw_timeout",
+                "15000000",
+                "-probesize",
+                "2000000",
+                "-analyzeduration",
+                "4000000",
+            ]);
+        command
+    }
+}
+
+fn busy() -> Error {
+    Error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "NAS audio workers are busy".into(),
+    )
+}
+fn unavailable() -> Error {
+    Error(
+        StatusCode::BAD_GATEWAY,
+        "Could not read NAS audio tracks".into(),
+    )
+}
+fn command_error(error: std::io::Error) -> Error {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        Error(
+            StatusCode::NOT_IMPLEMENTED,
+            "Install FFmpeg and ffprobe for NAS audio selection".into(),
+        )
+    } else {
+        unavailable()
+    }
+}
+
+async fn video(s: &AppState, u: &User, source: &str, id: &str) -> Result<Input> {
+    access(s, u, false).await?;
+    let (source, item) = index::media(&s.db, source, id).await?;
+    if item.kind != "video" {
+        return Err(Error::bad("Audio selection requires a video"));
+    }
+    Input::open(source, item).await
+}
+
+#[derive(Deserialize)]
+struct Probe {
+    #[serde(default)]
+    streams: Vec<Track>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+struct Track {
+    index: u16,
+    codec_name: Option<String>,
+    tags: Option<Tags>,
+    disposition: Option<Disposition>,
+}
+#[derive(Deserialize, Serialize)]
+struct Tags {
+    #[serde(alias = "LANGUAGE")]
+    language: Option<String>,
+    #[serde(alias = "TITLE")]
+    title: Option<String>,
+}
+#[derive(Deserialize, Serialize)]
+struct Disposition {
+    default: u8,
+}
+
+async fn tracks(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Path(id): Path<String>,
+    Query(query): Query<BrowseMedia>,
+) -> Result<impl IntoResponse> {
+    let input = video(&s, &u, &query.source, &id).await?;
+    let _permit = PROBES.try_acquire().map_err(|_| busy())?;
+    let probe = tokio::time::timeout(PROBE_TIMEOUT, probe(&input))
+        .await
+        .map_err(|_| {
+            Error(
+                StatusCode::GATEWAY_TIMEOUT,
+                "NAS audio probe timed out".into(),
+            )
+        })??;
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(probe.streams),
+    ))
+}
+
+async fn probe(input: &Input) -> Result<Probe> {
+    let mut child = input
+        .command("ffprobe")
+        .args([
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=index,codec_name:stream_tags=language,title:stream_disposition=default",
+            "-of",
+            "json",
+            "-i",
+            &input.url,
+        ])
+        .spawn()
+        .map_err(command_error)?;
+    let mut output = Vec::new();
+    child
+        .stdout
+        .take()
+        .ok_or_else(unavailable)?
+        .take(PROBE_BYTES + 1)
+        .read_to_end(&mut output)
+        .await
+        .map_err(|_| unavailable())?;
+    if output.len() as u64 > PROBE_BYTES
+        || !child.wait().await.map_err(|_| unavailable())?.success()
+    {
+        return Err(unavailable());
+    }
+    serde_json::from_slice(&output).map_err(|_| unavailable())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    source: String,
+    track: u16,
+    start: f64,
+}
+
+async fn audio(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Path(id): Path<String>,
+    Query(query): Query<Selection>,
+) -> Result<Response> {
+    let input = video(&s, &u, &query.source, &id).await?;
+    if !(0.0..=7.0 * 86400.0).contains(&query.start) || query.track > 1024 {
+        return Err(Error::bad("Invalid NAS audio selection"));
+    }
+    let permit = STREAMS.try_acquire().map_err(|_| busy())?;
+    let start = format!("{:.3}", query.start);
+    let track = format!("0:{}", query.track);
+    let mut child = input
+        .command("ffmpeg")
+        .args([
+            "-threads",
+            "1",
+            "-ss",
+            &start,
+            "-i",
+            &input.url,
+            "-map",
+            &track,
+            "-vn",
+            "-sn",
+            "-dn",
+            "-ac",
+            "2",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "160k",
+            "-write_xing",
+            "0",
+            "-f",
+            "mp3",
+            "pipe:1",
+        ])
+        .spawn()
+        .map_err(command_error)?;
+    let stream = ReaderStream::new(child.stdout.take().ok_or_else(unavailable)?);
+    let mut stream = Box::pin(stream);
+    let first = tokio::time::timeout(PROBE_TIMEOUT, stream.next())
+        .await
+        .map_err(|_| {
+            Error(
+                StatusCode::GATEWAY_TIMEOUT,
+                "NAS audio stream timed out".into(),
+            )
+        })?
+        .ok_or_else(unavailable)?
+        .map_err(|_| unavailable())?;
+    let resources = (input, child, permit);
+    let body = async_stream::stream! {
+        let _resources = resources;
+        yield Ok(first);
+        while let Some(chunk) = stream.next().await { yield chunk; }
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, "audio/mpeg"),
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
+        Body::from_stream(body),
+    )
+        .into_response())
+}

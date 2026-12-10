@@ -39,15 +39,30 @@ async fn contracts(db: DatabaseConnection) -> Result<(), Error> {
     assert!(begin(&db, &s).await.is_err());
     let files = fixture(&s, &ns).await;
     assert_eq!(publish(&db, &s.id, &first, files.clone()).await?.added, 3);
-    let listing = page(&db, &s.id, None, "", 0, 1).await?;
+    let listing = page(&db, &s.id, None, "", 0, 1, BrowseMode::All).await?;
+    let directories = page(&db, &s.id, None, "", 0, 5, BrowseMode::Folders).await?;
+    assert_eq!(directories.total, 1);
+    assert_eq!(directories.items[0].kind, "folder");
     assert_eq!((listing.items.len(), listing.total), (1, 2));
     let folder = opaque(&ns, "电影");
     let id = opaque(&ns, "电影/100%_[douban-123].mkv");
+    let trail = folder_path(&db, &s.id, &folder).await?;
+    assert_eq!(trail.len(), 1);
+    assert_eq!((&trail[0].id, trail[0].name.as_str()), (&folder, "电影"));
+    assert!(folder_path(&db, &s.id, &id).await.is_err());
     assert_eq!(
-        page(&db, &s.id, Some(&folder), "", 0, 5).await?.items[0].id,
+        page(&db, &s.id, Some(&folder), "", 0, 5, BrowseMode::All)
+            .await?
+            .items[0]
+            .id,
         id
     );
-    assert_eq!(page(&db, &s.id, None, "%_", 0, 5).await?.total, 1);
+    assert_eq!(
+        page(&db, &s.id, None, "%_", 0, 5, BrowseMode::All)
+            .await?
+            .total,
+        1
+    );
     assert_eq!(
         item(&db, &s.id, &id).await?.douban_id.as_deref(),
         Some("123")
@@ -83,7 +98,12 @@ async fn contracts(db: DatabaseConnection) -> Result<(), Error> {
     })
     .await;
     assert!(fail.is_err());
-    assert_eq!(page(&db, &s.id, None, "", 0, 10).await?.total, 2);
+    assert_eq!(
+        page(&db, &s.id, None, "", 0, 10, BrowseMode::All)
+            .await?
+            .total,
+        2
+    );
     let tx = db.begin().await?;
     let backup = export(&tx).await?;
     restore(&tx, backup).await?;
@@ -111,7 +131,12 @@ async fn contracts(db: DatabaseConnection) -> Result<(), Error> {
     assert!(put_source_if(&db, &s, &moved).await.is_err());
     create_source(&db, &moved).await?;
     assert!(publish(&db, &s.id, &obsolete, files).await.is_err());
-    assert_eq!(page(&db, &s.id, None, "", 0, 5).await?.total, 0);
+    assert_eq!(
+        page(&db, &s.id, None, "", 0, 5, BrowseMode::All)
+            .await?
+            .total,
+        0
+    );
     delete_source(&db, &s.id).await?;
 
     let smb = Source {
@@ -223,7 +248,12 @@ async fn interrupted_lease_is_reclaimable_and_invalid_restore_preserves_rows() -
             .is_err()
     );
     tx.rollback().await?;
-    assert_eq!(page(&db, &s.id, None, "", 0, 10).await?.total, 2);
+    assert_eq!(
+        page(&db, &s.id, None, "", 0, 10, BrowseMode::All)
+            .await?
+            .total,
+        2
+    );
     assert_eq!(scan_status(&db, &s.id).await?.counts.unchanged, 3);
     Ok(())
 }

@@ -96,7 +96,9 @@ The separate Kids library provides title search, on-demand playback, personal fa
 
 ### Browse a NAS and choose home lists
 
-Enable **NAS library** and open NAS from the navigation. The site owner can add a WebDAV or SMB share, enter its credentials, test the connection and scan its folders. Enter an SMB address such as `smb://nas.example/media/Movies`. LUNE reads it directly using the Rust `smb` library. SMB requires a NAS account with read access to the share. Credentials can be left blank for an anonymous WebDAV share. For a directory already mounted on the host, bind-mount it read-only and point `LUNE_NAS_ROOT` at its absolute path inside the container. After a successful scan, members who enable the plugin can browse folders, search and play files their browsers can decode.
+Enable **NAS library** and open NAS from the navigation. The site owner can test, save and scan an SMB share, WebDAV directory or server-mounted folder. Enter the SMB share and optional scan folder separately or paste a full address such as `smb://nas.example/media/Movies`. LUNE reads SMB directly using the Rust `smb` library. Use a NAS account with read access to the share. Anonymous WebDAV connections can omit credentials. For an existing mount, bind-mount it read-only and set `LUNE_NAS_ROOT` to its absolute path inside the container.
+
+NAS opens in browse mode with an expandable folder tree, a poster wall and a file list. Use the settings button to manage storage. With Douban enabled, `mediascrape` matches titles using filenames, season and episode markers, or the parent folder. The site owner can correct matches from movie details. The playback view offers embedded audio selection when multiple tracks are available. The Docker and LazyCat images include the required tools. For a standalone binary, install `ffmpeg` and `ffprobe` to enable audio selection.
 
 With Douban lists enabled, choose and reorder the movie, TV, animation and variety sections on the home page. The owner can correct a match in NAS movie details. NAS playback remains available during a metadata service outage.
 

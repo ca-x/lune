@@ -1,4 +1,4 @@
-//! Look up one selected video on behalf of its viewer. Scans and streams never enter this module.
+//! Resolve NAS metadata for a viewer through their authorized Douban data routes.
 use super::{access, index};
 use crate::{
     AppState, Error,
@@ -7,11 +7,14 @@ use crate::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::get,
+    routing::{get, post},
 };
-use regex::Regex;
+use mediascrape::{
+    FilenameParser, MediaKind, SimpleParser,
+    providers::douban::{Candidate, exact_candidate, suggestion_url, valid_id},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -20,10 +23,18 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, Semaphore};
+
+static UPSTREAM: Semaphore = Semaphore::const_new(8);
+const MAX_SEARCHES: usize = 96;
 
 pub(super) fn routes() -> Router<AppState> {
-    Router::new().route("/api/nas/items/{id}/metadata", get(lookup).post(bind))
+    Router::new()
+        .route("/api/nas/items/{id}/metadata", get(lookup).post(bind))
+        .route(
+            "/api/nas/items/{id}/metadata/match",
+            post(match_browser_candidates).layer(DefaultBodyLimit::max(256 * 1024)),
+        )
 }
 
 #[derive(Deserialize)]
@@ -33,10 +44,12 @@ struct Options {
     route: Option<DataRoute>,
     #[serde(default)]
     candidates: bool,
+    #[serde(default)]
+    preview: bool,
     expected_user: Option<String>,
 }
 
-async fn video(
+async fn authorized_item(
     state: &AppState,
     user: &User,
     id: &str,
@@ -58,139 +71,70 @@ async fn video(
         .require(state, &user.username, &config)
         .await?;
     let item = index::item(&state.db, &options.source, id).await?;
-    if item.kind != "video" {
+    if item.kind != "video" && !(item.is_dir && options.preview && !writing) {
         return Err(Error::bad("Metadata requires a video"));
     }
     Ok((item, config))
 }
 
-static YEAR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:18[89]|19\d|20\d)\d").expect("year expression"));
-static RELEASE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?ix)(?:^|[\s._\[({-])(?:s\d{1,2}e\d{1,3}|\d{3,4}[pi]|2160p|4k|uhd|web[\s._-]?(?:dl|rip)|blu[\s._-]?ray|bd[\s._-]?rip|x26[45]|h[\s._-]?26[45]|hevc|remux|hdr(?:10\+?)?|dolby[\s._-]?vision|douban(?:id)?[\s.:_-]*\d+)(?:$|[^a-z0-9])|第[零〇一二三四五六七八九十百\d]+[季集]").expect("release expression")
-});
-static EPISODE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[\s._\[-])s\d{1,2}e\d{1,3}|第[零〇一二三四五六七八九十百\d]+[季集]")
-        .expect("episode expression")
-});
 #[derive(Serialize)]
 struct Search {
     title: String,
     year: Option<String>,
     kind: &'static str,
 }
+
 fn search_name(name: &str) -> Search {
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let mut end = RELEASE.find(stem).map_or(stem.len(), |m| m.start());
-    // A leading number can be the title itself (1917, 2001 A Space Odyssey).
-    let year = YEAR
-        .find_iter(&stem[..end])
-        .filter(|m| {
-            let before = &stem[..m.start()];
-            before.chars().any(char::is_alphanumeric)
-                && !before.ends_with(|c: char| c.is_ascii_alphanumeric())
-                && !stem[m.end()..].starts_with(|c: char| c.is_ascii_alphanumeric())
-        })
-        .last();
-    if let Some(m) = year {
-        end = m.start();
-    }
-    let title = stem[..end]
-        .trim_matches(|c: char| c.is_whitespace() || "._-([{（【)]}）】".contains(c))
-        .replace(['.', '_'], " ");
+    let query = SimpleParser.parse(name);
     Search {
-        title: title
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(120)
-            .collect(),
-        year: year.map(|m| m.as_str().to_owned()),
-        kind: if EPISODE.is_match(stem) {
+        title: query
+            .as_ref()
+            .map_or_else(String::new, |query| query.title.chars().take(120).collect()),
+        year: query
+            .as_ref()
+            .and_then(|query| query.year)
+            .map(|year| year.to_string()),
+        kind: if query.is_some_and(|query| query.kind != MediaKind::Movie) {
             "tv"
         } else {
             "movie"
         },
     }
 }
-fn valid_id(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 16 && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit())
+
+fn search_item(item: &index::Item) -> Search {
+    let name = if item.kind == "video" {
+        &item.path
+    } else {
+        &item.name
+    };
+    search_name(name)
 }
-#[derive(Clone, Debug, Serialize)]
-struct Candidate {
-    id: String,
-    title: String,
-    year: String,
-    alias: String,
-    kind: String,
-}
-fn short(v: &Value, cap: usize) -> String {
-    match v {
-        Value::String(s) => s.trim().chars().take(cap).collect(),
-        Value::Number(n) => n.to_string(),
-        _ => String::new(),
-    }
-}
-fn suggestions(raw: &Value) -> Result<Vec<Candidate>, Error> {
-    let rows = raw
-        .as_array()
-        .ok_or_else(|| Error(StatusCode::BAD_GATEWAY, "Invalid Douban suggestions".into()))?;
-    let mut hits: Vec<Candidate> = Vec::new();
-    if rows.len() > 32 {
-        return Err(Error(
-            StatusCode::BAD_GATEWAY,
-            "Too many Douban suggestions".into(),
-        ));
-    }
-    if rows.iter().any(|row| {
-        row["type"]
-            .as_str()
-            .is_none_or(|kind| kind.trim().is_empty())
-    }) {
-        return Err(Error(
-            StatusCode::BAD_GATEWAY,
-            "Invalid Douban suggestions".into(),
-        ));
-    }
-    for row in rows {
-        let id = short(&row["id"], 17);
-        let title = short(&row["title"], 160);
-        let kind = row["type"].as_str().unwrap_or("");
-        if !valid_id(&id)
-            || title.is_empty()
-            || !matches!(kind, "movie" | "tv")
-            || hits.iter().any(|h| h.id == id)
-        {
-            continue;
-        }
-        hits.push(Candidate {
-            id,
-            title,
-            year: short(&row["year"], 8),
-            alias: short(&row["sub_title"], 160),
-            kind: kind.into(),
-        });
-    }
-    Ok(hits)
-}
-fn fold(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-fn exact<'a>(search: &Search, hits: &'a [Candidate]) -> Option<&'a str> {
-    let title = fold(&search.title);
-    if title.is_empty() {
+
+pub(super) fn display_title(item: &index::Item) -> Option<String> {
+    if item.kind != "video" {
         return None;
     }
-    let mut matching = hits.iter().filter(|h| {
-        (fold(&h.title) == title || fold(&h.alias) == title)
-            && search.year.as_ref().is_none_or(|y| *y == h.year)
-    });
-    let first = matching.next()?;
-    matching.next().is_none().then_some(&first.id)
+    let query = SimpleParser.parse(&item.path)?;
+    if query.title.is_empty() {
+        return None;
+    }
+    match (query.season, query.episode) {
+        (Some(season), Some(episode)) => {
+            Some(format!("{} · S{season:02}E{episode:02}", query.title))
+        }
+        _ => Some(query.title),
+    }
+}
+
+fn suggestions(raw: &Value) -> Result<Vec<Candidate>, Error> {
+    mediascrape::providers::douban::suggestions(raw)
+        .map_err(|_| Error::upstream("Invalid Douban suggestions"))
+}
+
+fn exact<'a>(search: &Search, hits: &'a [Candidate]) -> Option<&'a str> {
+    let kind = (search.kind == "tv").then_some("tv");
+    exact_candidate(&search.title, search.year.as_deref(), kind, hits).map(|hit| hit.id.as_str())
 }
 
 // Resolve permissions and the actual destination before every cache read. Neither cache keys nor upstream headers are logged.
@@ -214,7 +158,7 @@ fn slot(key: [u8; 32]) -> Result<Arc<OnceCell<SearchResult>>, Error> {
     if let Some(e) = m.get(&key) {
         return Ok(e.hits.clone());
     }
-    if m.len() >= 32 {
+    if m.len() >= MAX_SEARCHES {
         let oldest = m
             .iter()
             .filter(|(_, e)| Arc::strong_count(&e.hits) == 1)
@@ -264,6 +208,7 @@ async fn cached(
     let key = lookup_key(user, route, &request);
     let cell = slot(key)?;
     cell.get_or_init(|| async {
+        let _permit = UPSTREAM.acquire().await;
         let value = discovery::read_suggestions(route, request)
             .await
             .and_then(|raw| suggestions(&raw).map_err(DoubanFailure::unavailable));
@@ -283,8 +228,8 @@ async fn lookup(
     Query(q): Query<Options>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, Error> {
-    let (item, cfg) = video(&s, &u, &id, &q, false).await?;
-    let search = search_name(&item.name);
+    let (item, cfg) = authorized_item(&s, &u, &id, &q, false).await?;
+    let search = search_item(&item);
     let suppressed = item.match_overridden && item.douban_id.is_none();
     let should_search =
         !search.title.is_empty() && (q.candidates || (item.douban_id.is_none() && !suppressed));
@@ -307,7 +252,7 @@ async fn lookup(
             if live.username != u.username {
                 return Err(Error::unauthorized());
             }
-            let (current, config) = video(&s, &live, &id, &q, false).await?;
+            let (current, config) = authorized_item(&s, &live, &id, &q, false).await?;
             let current_routes =
                 discovery::douban_suggestions(&s, &live.username, &config, q.route, &search.title)
                     .await?;
@@ -324,16 +269,50 @@ async fn lookup(
             hits = result?;
         }
     }
+    Ok(Json(match_result(
+        &item,
+        &search,
+        &hits,
+        personal && should_search,
+    )))
+}
+
+// A custom proxy's address stays in the browser. Only its bounded suggestion rows
+// are returned to LUNE so all transport modes use the same mediascrape matcher.
+async fn match_browser_candidates(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Path(id): Path<String>,
+    Query(q): Query<Options>,
+    Json(raw): Json<Value>,
+) -> Result<Json<Value>, Error> {
+    if q.route != Some(DataRoute::Custom)
+        || !crate::plugins::enabled(&s, &u.username, "douban-data").await?
+    {
+        return Err(Error::forbidden());
+    }
+    let (item, _) = authorized_item(&s, &u, &id, &q, false).await?;
+    let hits = suggestions(&raw).map_err(|_| Error::bad("Invalid Douban suggestions"))?;
+    let search = search_item(&item);
+    Ok(Json(match_result(&item, &search, &hits, false)))
+}
+
+fn match_result(
+    item: &index::Item,
+    search: &Search,
+    hits: &[Candidate],
+    browser_search: bool,
+) -> Value {
+    let suppressed = item.match_overridden && item.douban_id.is_none();
     let matched = item.douban_id.as_deref().or_else(|| {
         if suppressed {
             None
         } else {
-            exact(&search, &hits)
+            exact(search, hits)
         }
     });
-    Ok(Json(
-        json!({"search":search,"boundId":item.douban_id,"matchId":matched,"suppressed":suppressed,"browserSearch":personal && should_search,"candidates":hits}),
-    ))
+    let browser_target = browser_search.then(|| suggestion_url(&search.title).to_string());
+    json!({"search":search,"boundId":item.douban_id,"matchId":matched,"suppressed":suppressed,"browserSearch":browser_search,"browserTarget":browser_target,"candidates":hits})
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -348,7 +327,7 @@ async fn bind(
     headers: HeaderMap,
     Json(b): Json<Binding>,
 ) -> Result<Json<Value>, Error> {
-    let (item, _) = video(&s, &u, &id, &q, true).await?;
+    let (item, _) = authorized_item(&s, &u, &id, &q, true).await?;
     let value = match &b.douban_id {
         Value::Null => None,
         Value::String(id) if valid_id(id) => Some(id.as_str()),
@@ -388,6 +367,30 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn numbered_episode_uses_show_folder_and_keeps_match_type() {
+        let episode = index::Item {
+            id: String::new(),
+            source_id: String::new(),
+            path: "剧集/黑暗荣耀/Season 2/03.mkv".into(),
+            name: "03.mkv".into(),
+            kind: "video".into(),
+            is_dir: false,
+            parent_id: None,
+            size: 10,
+            douban_id: None,
+            match_overridden: false,
+        };
+        let search = search_item(&episode);
+        assert_eq!((search.title.as_str(), search.kind), ("黑暗荣耀", "tv"));
+        let hits = suggestions(&json!([
+            {"id":"17", "type":"movie", "title":"黑暗荣耀"},
+            {"id":"19", "type":"tv", "title":"黑暗荣耀"}
+        ]))
+        .unwrap();
+        assert_eq!(exact(&search, &hits), Some("19"));
+    }
+
     #[test]
     fn aliases_require_unique_subject_and_compatible_year() {
         let raw = json!([

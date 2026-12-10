@@ -288,13 +288,55 @@ pub(crate) async fn item(
     }
     Ok(i)
 }
-pub(crate) async fn page(
+#[derive(Serialize)]
+pub(super) struct FolderLink {
+    id: String,
+    name: String,
+}
+
+pub(super) async fn folder_path(
+    db: &DatabaseConnection,
+    source: &str,
+    id: &str,
+) -> Result<Vec<FolderLink>, Error> {
+    let tx = crate::account::read_snapshot(db).await?;
+    let mut folder = Some(id.to_owned());
+    let mut trail = Vec::new();
+    while let Some(id) = folder {
+        if trail.len() >= 65 {
+            return Err(missing());
+        }
+        let (id, name, parent) = file::Entity::find_by_id(id)
+            .filter(file::Column::SourceId.eq(source))
+            .filter(file::Column::Kind.eq("folder"))
+            .select_only()
+            .columns([file::Column::Id, file::Column::Name, file::Column::ParentId])
+            .into_tuple::<(String, String, Option<String>)>()
+            .one(&tx)
+            .await?
+            .ok_or_else(missing)?;
+        trail.push(FolderLink { id, name });
+        folder = parent;
+    }
+    tx.commit().await?;
+    trail.reverse();
+    Ok(trail)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BrowseMode {
+    All,
+    Folders,
+}
+
+pub(super) async fn page(
     db: &DatabaseConnection,
     id: &str,
     parent: Option<&str>,
     q: &str,
     offset: u64,
     limit: u64,
+    mode: BrowseMode,
 ) -> Result<Page, Error> {
     if !(1..=200).contains(&limit) || offset > i64::MAX as u64 || q.len() > 512 {
         return Err(Error::bad("Invalid NAS page"));
@@ -311,6 +353,9 @@ pub(crate) async fn page(
         return Err(missing());
     }
     let mut rows = file::Entity::find().filter(file::Column::SourceId.eq(id));
+    if mode == BrowseMode::Folders {
+        rows = rows.filter(file::Column::Kind.eq("folder"));
+    }
     let q = q.trim();
     if !q.is_empty() {
         let pattern = q
