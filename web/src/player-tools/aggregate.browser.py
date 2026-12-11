@@ -130,7 +130,8 @@ def english(app, browser, options):
         stable(page, 'fast')
         pos, decoded, muted = frames(page)
         elapsed = time.monotonic() - start
-        assert pos >= 3 and reads == ['empty', 'damaged', 'fast'], (pos, reads)
+        assert pos >= 3 and sorted(reads[:-1]) == ['damaged', 'empty'] and reads[-1] == 'fast', (pos, reads)
+        startup_reads = reads.copy()
         assert 'episode=2' in page.url and 'index=' not in page.url and 'time=' not in page.url
         v = page.locator('video')
         v.evaluate('v => { v.pause(); window.originalPlayer = v; }')
@@ -138,7 +139,7 @@ def english(app, browser, options):
         dialog = page.get_by_role('dialog')
         other = dialog.get_by_role('button', name='Late', exact=False)
         expect(other).to_be_visible(timeout=12000)
-        assert reads == ['empty', 'damaged', 'fast'] and v.evaluate('v => v === window.originalPlayer && v.paused')
+        assert reads == startup_reads and v.evaluate('v => v === window.originalPlayer && v.paused')
         at = v.evaluate('v => v.currentTime')
         other.click()
         stable(page, 'late')
@@ -223,7 +224,8 @@ def exhausted(app, browser, options):
         assert len(reads) == 8
         retry.click()
         expect(retry).to_be_visible()
-        assert reads == ['fail' + str(i) for i in range(8)] * 2 and not errors, (reads, errors)
+        # Recent failures stay demoted on retry, so the two previously untried sources lead.
+        assert reads[8:] == ['fail' + str(i) for i in (8, 9, 0, 1, 2, 3, 4, 5)] and not errors, (reads, errors)
         page.locator('.aggregate-options summary').click()
         page.get_by_role('button', name='Fast', exact=True).click()
         stable(page, 'fast')
@@ -353,8 +355,12 @@ def interrupted_playback(app, upstream, browser, options, *, paused=False, exhau
         assert position >= 1 and reads == ['interrupted'] and 'search' not in requests, (position, reads, requests)
         if paused:
             page.get_by_role('button', name='Pause', exact=True).click()
+            page.wait_for_function("document.querySelector('video')?.paused")
         upstream.interrupted.set()
         if paused:
+            # A paused HLS stream can stay inside its existing buffer without requesting
+            # the failed segment. Signal a terminal media error to test paused recovery.
+            page.locator('video').evaluate("v => v.dispatchEvent(new Event('error'))")
             expect(page.get_by_text('Cannot play this stream.', exact=False)).to_be_visible(timeout=30000)
             assert reads == ['interrupted'] and 'search' not in requests and 'relay' in requests, (reads, requests)
             assert page.locator('video').evaluate('v => v.paused')

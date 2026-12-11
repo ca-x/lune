@@ -37,7 +37,7 @@ import { useChildContent } from "./childContent";
 import { usePlaybackPoster } from "./catalogPosters";
 import { Button, Empty, Problem, Waiting } from "./ui";
 import { useEnabledSourceKeys, usePluginEnabled, usePlugins } from "./plugins";
-import { cachedMediaUrl, matchesCacheAdFilter, useCacheAdFilter, usePlaybackCache, useVideoCache } from "./player-tools/videoCache";
+import { cachedMediaUrl, canPlayCache, type CacheJob, matchesCacheAdFilter, useCacheAdFilter, usePlaybackCache, useVideoCache } from "./player-tools/videoCache";
 import { markSourceFailed, markSourceHealthy } from "./player-tools/sourceHealth";
 import { useText } from "./preferences";
 import { useViewPreferences } from "./viewPreferences";
@@ -54,6 +54,7 @@ import AggregatePlayer, {
   type PlaybackSelection,
 } from "./AggregatePlayer";
 import { episodeIdentity, type PlaybackPosition } from "./sourceEpisodes";
+import { CachedSourceSuggestion } from "./CachedSourceSuggestion";
 import { SwitchSource } from "./SourceChoice";
 import { EpisodePicker, episodeName } from "./player-tools/EpisodePicker";
 import { personPagePath, type PersonRole } from "./personCredits";
@@ -171,6 +172,8 @@ function Watch({
   matches,
   target,
   paused,
+  preferredCache,
+  failedCache,
   onInterruption,
   child = false,
 }: {
@@ -183,6 +186,8 @@ function Watch({
   matches?: PlaybackSelection["matches"];
   target?: PlaybackSelection["target"];
   paused?: boolean;
+  preferredCache?: PlaybackSelection["preferredCache"];
+  failedCache?: PlaybackSelection["failedCache"];
   onInterruption?: PlaybackSelection["onInterruption"];
   child?: boolean;
 }) {
@@ -214,22 +219,31 @@ function Watch({
     : t("追踪新集", "Follow episodes");
   const continuing = target && (provisional || target.locationKey === loc.key ||
     params.get("source") !== film.source || params.get("id") !== film.id);
-  const episode = Math.max(1, Math.min(episodes.length, continuing ? target.episode : explicit ?? initial));
+  const startingCachedEpisode = preferredCache && (startup || params.get('source') !== film.source || params.get('id') !== film.id)
+    ? preferredCache.episode : undefined;
+  const episode = Math.max(1, Math.min(episodes.length, continuing ? target.episode : startingCachedEpisode ?? explicit ?? initial));
   const canonical = signedRelayUrl(film.playback_urls?.[episode - 1]) ||
     (child ? signedRelayUrl(episodes[episode - 1]) : undefined);
   const mirrorUrl =
     !child && canonical && signedRelayUrl(film.verified_mirror_urls?.[episode - 1]);
   const episodeUrl = child ? canonical : episodes[episode - 1];
   const cacheEnabled = usePluginEnabled("server-video-download") === true && !child;
-  const automaticCache = useApi<Site>("/api/server-config").data?.videoCache?.autoCache === true;
+  const cacheConfig = useApi<Site>("/api/server-config").data?.videoCache;
+  const automaticCache = cacheConfig?.autoCache === true;
   const cache = useVideoCache(user, cacheEnabled);
   const { enabled: filterAds, fingerprint } = useCacheAdFilter();
-  const cached = cacheEnabled && cache.data?.jobs.find((job) => job.status === "ready" &&
-    job.source === film.source && job.videoId === film.id && job.episode === episode && matchesCacheAdFilter(job, filterAds, fingerprint));
+  const matchingJobs = cacheEnabled ? cache.data?.jobs.filter(job => 'bytes' in job &&
+    job.source === film.source && job.videoId === film.id && job.episode === episode && !job.superseded &&
+    job.quality === cache.data?.quality && matchesCacheAdFilter(job, filterAds, fingerprint)) : undefined;
+  const cached = matchingJobs?.find(job => job.status === "ready");
+  const accepted = matchingJobs?.find(job => job.id === loc.state?.preferredCacheJobId && 'playableRanges' in job &&
+    !job.error && job.playableRanges?.length && job.episodeIdentity === episodeIdentity(film, episode));
+  const preferCanonical = preferredCache?.partial && preferredCache.episode === episode || !!accepted;
+  const partialRelay = cacheConfig?.playbackEligible && preferCanonical ? canonical : undefined;
   const cachedUrl = cached && cached.status === "ready" ? cachedMediaUrl(cached, user) : undefined;
   // Only the signed relay consults the server cache.
-  usePlaybackCache(user, cacheEnabled && automaticCache && !!canonical, video,
-    { source: film.source, videoId: film.id, episode }, episodes.length);
+  usePlaybackCache(user, cacheEnabled && automaticCache && !!canonical && !startup && !paused, video,
+    { source: film.source, videoId: film.id, episode }, episodes.length, failedCache?.episode === episode ? failedCache.id : undefined);
   const mirrorSupport = useMirrorSupport();
   const strategy = useStreamStrategy(user);
   const systemSaving = mirrorSupport === "low-data";
@@ -412,6 +426,9 @@ function Watch({
           </Button>
         </div>
       </nav>
+      {cacheEnabled && cache.data && !provisional && <CachedSourceSuggestion key={JSON.stringify([user, key, episode])}
+        film={film} episode={episode} video={video} cache={cache.data} user={user} candidates={matches?.candidates}
+        resume={seek ?? (record?.index === episode ? record.play_time ?? 0 : 0)} filterAds={filterAds} fingerprint={fingerprint} />}
       {trackable && (
         <span className="sr-only" role="status">
           {follow.saving
@@ -514,18 +531,18 @@ function Watch({
               onFailure={child || startup ? undefined : () => markSourceFailed(user, film.source)}
               onEnd={() => { if (shouldAdvance) playNext(); }}
               url={
-                cachedUrl ||
+                partialRelay || cachedUrl ||
                 (mirrorUrl && (mirror?.playbackAvailable && mirror.enabled ? mirror.url : canonical)) ||
                 canonical ||
                 episodeUrl ||
                 ""
               }
-              serverCached={!!cachedUrl}
+              serverCached={!partialRelay && !!cachedUrl}
               preferMse={mirror?.playbackAvailable}
               relay={child ? undefined : canonical}
               localKey={child ? undefined : localVideoKey(user, film.source, film.id, episode)}
               poster={artwork?.url}
-              seek={continuing ? undefined : explicit && explicit !== episode ? 0 : seek}
+              seek={continuing ? undefined : !startingCachedEpisode && explicit && explicit !== episode ? 0 : seek}
               onSeekApplied={
                 !startup && !continuing &&
                 (seek !== undefined ||
@@ -545,7 +562,7 @@ function Watch({
                 selectRef.current(next);
                 return true;
               }, { available: { previous: episode > 1, next: hasNext } })}
-              verifiedStream={!!(mirror?.playbackAvailable && mirror.enabled)}
+              verifiedStream={!partialRelay && !!(mirror?.playbackAvailable && mirror.enabled)}
               onBufferStatus={child ? undefined : setBufferStatus}
               onProgress={savePosition}
             />
@@ -591,6 +608,71 @@ function Watch({
     </article>
   );
 }
+function useSourceRecord(user: string, key: string) {
+  const history = useApi<MediaVersion>(versionPath("/api/playrecords", key)),
+    stored = history.data?.record || undefined,
+    queued = unsent(user, key),
+    local =
+      history.data && queued?.revision !== history.data.revision
+        ? undefined
+        : queued,
+    record =
+      local && (!stored || local.save_time > stored.save_time) ? local : stored;
+  return { history, local, record };
+}
+
+// Cache-list playback addresses one authorized job. It can open while its
+// catalogue is offline and cannot switch to another source or start a download.
+function CacheJobPlayer({ jobId, user }: { jobId: string; user: string }) {
+  const t = useText();
+  const [params] = useSearchParams();
+  const enabled = usePluginEnabled("server-video-download");
+  const filter = useCacheAdFilter();
+  const cache = useVideoCache(user, enabled === true);
+  if (enabled === undefined || enabled && cache.isPending) return <Waiting />;
+  if (enabled && cache.isError) return <Problem retry={cache.refetch}>{message(cache.error)}</Problem>;
+  const job = cache.data?.jobs.find(item => item.id === jobId);
+  if (!enabled || !job || !('bytes' in job) || !canPlayCache(job, cache.data?.quality, filter) ||
+    job.source !== params.get('source') || job.videoId !== params.get('id') || job.episode !== explicitEpisode(params)) {
+    return <Problem>{t('此缓存暂时无法播放。', 'This cache is unavailable for playback.')} <Link to="/downloads?tab=cache">{t('返回缓存列表', 'Back to cache')}</Link></Problem>;
+  }
+  return <CacheJobMedia key={job.id} job={job} user={user} />;
+}
+
+function CacheJobMedia({ job, user }: { job: Extract<CacheJob, { bytes: number }>; user: string }) {
+  const t = useText();
+  const loc = useLocation();
+  const [params] = useSearchParams();
+  const key = `${job.source}+${job.videoId}`;
+  const { history, local, record } = useSourceRecord(user, key);
+  const revision = history.data?.revision ?? local?.revision;
+  const firstRevision = useRef(revision);
+  firstRevision.current ??= revision;
+  // A partial playlist keeps its URL when its last segment finishes downloading.
+  const [url] = useState(() => cachedMediaUrl(job, user));
+  function save(seconds: number, duration: number) {
+    if (!revision || firstRevision.current !== revision) return;
+    remember(user, key, {
+      ...record, title: job.title, year: job.year || record?.year || '',
+      cover: record?.cover || '', source_name: job.sourceName || job.source,
+      total_episodes: Math.max(record?.total_episodes ?? 1, job.episode), index: job.episode,
+      episode_label: record?.index === job.episode ? record.episode_label : undefined,
+      revision, save_time: Date.now(), play_time: Math.floor(seconds), total_time: Math.floor(duration),
+    });
+  }
+  return <article className="cinema">
+    <nav className="cinema-nav"><Link className="back" to="/downloads?tab=cache"><ChevronLeft size={17} aria-hidden />{t('返回缓存列表', 'Back to cache')}</Link></nav>
+    {history.isError && <Problem retry={history.refetch}>{t('观看进度暂时无法同步', 'Watch progress is temporarily unavailable')}</Problem>}
+    <PlayerStage title={job.title} viewModes heading={<header className="cinema-heading"><div>
+      <h1>{job.title}</h1><div className="cinema-context">{job.sourceName || job.source} · {t(`第 ${job.episode} 集`, `Episode ${job.episode}`)}</div>
+    </div></header>}>
+      {history.isPending && !local ? <Waiting /> : <Media url={url} title={job.title} serverCached={job.status === 'ready'}
+        seek={explicitTime(params)} resume={record?.index === job.episode ? record.play_time : 0}
+        autoplay={loc.state?.autoplay === true} onProgress={save} />}
+    </PlayerStage>
+  </article>;
+}
+
 function SourcePlayer({
   source,
   id,
@@ -599,6 +681,8 @@ function SourcePlayer({
   matches,
   target,
   paused,
+  preferredCache,
+  failedCache,
   onInterruption,
   childUsername,
   childRevision,
@@ -616,16 +700,8 @@ function SourcePlayer({
     queryFn: ({ signal }) => api<Film>(detailUrl, { signal, cache: childUsername ? "no-store" : undefined }),
   });
   const film = verified ?? detail.data;
-  const key = `${source}+${id}`,
-    history = useApi<MediaVersion>(versionPath("/api/playrecords", key)),
-    stored = history.data?.record || undefined,
-    queued = unsent(user, key),
-    local =
-      history.data && queued?.revision !== history.data.revision
-        ? undefined
-        : queued,
-    record =
-      local && (!stored || local.save_time > stored.save_time) ? local : stored;
+  const key = `${source}+${id}`;
+  const { history, local, record } = useSourceRecord(user, key);
   // Keep the initial episode stable while this player's own saves update the query cache.
   const [start, setStart] = useState<{ key: string; index: number }>();
   const requested = explicitEpisode(params),
@@ -668,6 +744,8 @@ function SourcePlayer({
         matches={matches}
         target={target}
         paused={paused}
+        preferredCache={preferredCache}
+        failedCache={failedCache}
         onInterruption={onInterruption}
         record={record}
         initial={start.index}
@@ -710,6 +788,11 @@ function AdultPlayer() {
   const t = useText(),
     loc = useLocation(),
     [params] = useSearchParams();
+  const cacheJob = params.get("cacheJob");
+  if (cacheJob !== null) {
+    const user = client.getQueryData<Session>(["/api/session"])!.username;
+    return <CacheJobPlayer key={JSON.stringify([user, cacheJob])} user={user} jobId={cacheJob} />;
+  }
   const title = params.get("title") || params.get("stitle") || "";
   const source = params.get("source"),
     id = params.get("id");

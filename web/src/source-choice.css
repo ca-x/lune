@@ -452,3 +452,22 @@
   align-items: center;
   min-block-size: 44px;
 }
+
+.cache-suggestion {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .25rem .75rem;
+  padding: .5rem .875rem;
+  margin-block: .5rem;
+  border-inline-start: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  overflow-wrap: anywhere;
+}
+.cache-suggestion span { flex: 1 1 16rem; }
+.cache-suggestion button { min-height: 44px; padding-inline: .625rem; color: inherit; }
+.cache-suggestion button:first-of-type { color: var(--accent); font-weight: 600; }
+@media (prefers-reduced-motion: no-preference) {
+  .cache-suggestion { transition: opacity 150ms ease-out; }
+  @starting-style { .cache-suggestion { opacity: 0; } }
+}

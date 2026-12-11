@@ -11,6 +11,8 @@ import { Button, Empty, Problem } from "./ui";
 import {
   cachePercent,
   cachePlayLink,
+  canPlayCache,
+  useCacheAdFilter,
   cacheProgressLabel,
   cacheProblem,
   pauseCache,
@@ -63,6 +65,7 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
   const [removing, remove] = useState<CacheRow>();
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<unknown>();
+  const adFilter = useCacheAdFilter();
   const cache = useVideoCache(user, serverEnabled === true);
   const changed = false;
   const receipts = useQuery({
@@ -130,7 +133,7 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
           <div className="download-task-name"><strong dir="auto">{job.title}</strong><small>{t("服务器", "Server")}{t(` · 第 ${job.episode} 集`, ` · Episode ${job.episode}`)}</small></div>
           <div className="download-task-state"><CacheStatus job={job} t={t} /></div>
           <div className="download-instance-actions">
-            {job.status === "ready" && <Link className="secondary" to={cachePlayLink(job)} state={{ autoplay: true }}>{t("播放", "Play")}</Link>}
+            {canPlayCache(job, cache.data?.quality, adFilter) && <Link className="secondary" to={cachePlayLink(job)} state={{ autoplay: true }}>{job.status === "ready" ? t("播放", "Play") : t("边下边播", "Play while caching")}</Link>}
             {job.status === "paused" && <Button className="secondary" disabled={busy} onPress={() => void act(job, "resume")}>{t("继续", "Resume")}</Button>}
             {(job.status === "running" || job.status === "queued") && <Button className="secondary" disabled={busy} onPress={() => void act(job, "pause")}>{t("暂停", "Pause")}</Button>}
             {job.status !== "running" && job.status !== "queued" && <Button className="secondary" disabled={busy} onPress={() => remove(job)}>{t("删除", "Delete")}</Button>}

@@ -1,3 +1,4 @@
+import { matchesCacheAdFilter } from "../cacheAffinity";
 import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, client, query } from "../api";
@@ -13,6 +14,15 @@ export type CacheJob =
       id: string;
       title: string;
       extension: string;
+      year?: string | null;
+      episodeIdentity?: string | null;
+      sourceName?: string | null;
+      canStream?: boolean;
+      automatic?: boolean;
+      superseded?: boolean;
+      quality?: string;
+      durationSeconds?: number | null;
+      playableRanges?: [number, number][];
       filterAds?: boolean;
       filterFingerprint?: boolean;
       currentFilter?: boolean;
@@ -44,12 +54,14 @@ export type CacheList = {
 const base = "/api/video-cache";
 export const cacheKey = (user: string) => ["video-cache", user];
 
-export function cachePlayLink(job: CacheEpisode) {
-  return query("/play", { source: job.source, id: job.videoId, episode: job.episode });
+export function cachePlayLink(job: CacheEpisode & { id: string }) {
+  return query("/play", { source: job.source, id: job.videoId, episode: job.episode, cacheJob: job.id });
 }
 
 export function cachedMediaUrl(job: Extract<CacheJob, { bytes: number }>, user: string) {
-  const resource = job.extension === "hls" ? "index.m3u8" : `asset/1.${job.extension}`;
+  const resource = job.extension === "hls"
+    ? job.status === "ready" ? "index.m3u8" : "play.m3u8"
+    : `asset/1.${job.extension}`;
   return query(`${base}/${encodeURIComponent(job.id)}/${resource}`, { expectedUser: user });
 }
 
@@ -59,8 +71,12 @@ export function useCacheAdFilter() {
   return { enabled, fingerprint: enabled && learning };
 }
 
-export function matchesCacheAdFilter(job: Extract<CacheJob, { bytes: number }>, enabled: boolean, fingerprint: boolean) {
-  return job.extension !== "hls" || (job.currentFilter !== false && !!job.filterAds === enabled && !!job.filterFingerprint === fingerprint);
+export { matchesCacheAdFilter };
+
+export function canPlayCache(job: Extract<CacheJob, { bytes: number }>, quality: string | undefined,
+  filter: ReturnType<typeof useCacheAdFilter>) {
+  return job.quality === quality && matchesCacheAdFilter(job, filter.enabled, filter.fingerprint) &&
+    (job.status === "ready" || job.canStream === true);
 }
 
 /// Whole-episode size is only known once every segment lands, so an in-flight
@@ -115,8 +131,8 @@ export async function startEpisodeCache(user: string, episode: CacheEpisode) {
 
 // Playback asks the server to cache the episode being opened. The server plays
 // it back progressively while it downloads, so this never delays the start.
-function startPlaybackCache(user: string, episode: CacheEpisode, reason: "playback" | "prefetch") {
-  return downloadApi<CacheJob>(user, query(base, { expectedUser: user, [reason]: "true" }), {
+function startPlaybackCache(user: string, episode: CacheEpisode, reason: "playback" | "prefetch", failedCacheId?: string) {
+  return downloadApi<CacheJob>(user, query(base, { expectedUser: user, [reason]: "true", failedCacheId }), {
     method: "POST",
     body: JSON.stringify(episode),
   }).then(async () => {
@@ -135,6 +151,7 @@ export function usePlaybackCache(
   video: HTMLVideoElement | null,
   episode: CacheEpisode,
   episodes: number,
+  failedCacheId?: string,
 ) {
   const { source, videoId, episode: index } = episode;
   const { enabled: filterAds, fingerprint } = useCacheAdFilter();
@@ -144,8 +161,8 @@ export function usePlaybackCache(
     const key = JSON.stringify([user, source, videoId, index, filterAds, fingerprint]);
     if (queued.current.has(key)) return;
     queued.current.add(key);
-    void startPlaybackCache(user, { source, videoId, episode: index }, "playback");
-  }, [enabled, user, source, videoId, index, filterAds, fingerprint]);
+    void startPlaybackCache(user, { source, videoId, episode: index }, "playback", failedCacheId);
+  }, [enabled, user, source, videoId, index, filterAds, fingerprint, failedCacheId]);
   useEffect(() => {
     if (!enabled || !video || index >= episodes) return;
     const key = JSON.stringify([user, source, videoId, index + 1, filterAds, fingerprint]);

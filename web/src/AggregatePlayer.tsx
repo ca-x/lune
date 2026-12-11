@@ -9,7 +9,7 @@ import {
 } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { ChevronDown } from "lucide-react";
-import { api, client, query, safeMedia, type Session, type Film } from "./api";
+import { api, client, query, safeMedia, useApi, type Collection, type Site, type Session, type Film } from "./api";
 import { usePluginEnabled, useEnabledSourceKeys } from "./plugins";
 import {
   preferredSources,
@@ -17,6 +17,7 @@ import {
   rememberSource,
   sampleLabel,
   selectSmart,
+  signedRelayUrl,
   useProbeMode,
   type Probe,
 } from "./smartSources";
@@ -34,10 +35,12 @@ import {
   type SourceCandidate,
 } from "./sourceCandidates";
 import { useSourceSearch } from "./useSourceSearch";
-import { matchingEpisode, type PlaybackPosition } from "./sourceEpisodes";
+import { matchesCacheAdFilter, rankCachedSources, type CachedSource } from "./cacheAffinity";
+import { useCacheAdFilter, useVideoCache } from "./player-tools/videoCache";
+import { episodeIdentity, matchingEpisode, type PlaybackPosition } from "./sourceEpisodes";
 import { Button, Problem } from "./ui";
 import LoadingMascot from "./LoadingMascot";
-import { markSourceFailed, markSourceHealthy } from "./player-tools/sourceHealth";
+import { markSourceFailed, markSourceHealthy, recentlyFailed } from "./player-tools/sourceHealth";
 
 const MAX_ATTEMPTS = 8;
 type SourceRef = Pick<Film, "source" | "id">;
@@ -48,6 +51,8 @@ type Recovery = {
   locationKey: string;
 };
 type Round = {
+  cache?: CachedSource;
+  failedCacheId?: string;
   tried: string[];
   current?: SourceCandidate;
   film?: Film;
@@ -58,11 +63,11 @@ type Round = {
   paused?: boolean;
 };
 type Action =
-  | { type: "try"; candidate: SourceCandidate; manual?: boolean }
+  | { type: "try"; candidate: SourceCandidate; manual?: boolean; cache?: CachedSource }
   | { type: "loaded"; candidate: SourceCandidate; film: Film; episode?: number }
-  | { type: "failed"; candidate: SourceCandidate }
+  | { type: "failed"; candidate: SourceCandidate; cacheId?: string }
   | { type: "ready"; candidate: SourceCandidate; episode: number }
-  | { type: "interrupted"; recovery: Recovery }
+  | { type: "interrupted"; recovery: Recovery; cacheId?: string }
   | { type: "restore"; recovery: Recovery }
   | { type: "retry" }
   | { type: "revoked" };
@@ -77,6 +82,7 @@ function advance(round: Round, action: Action): Round {
     return {
       tried: [...new Set([...tried, candidateKey(film)])],
       recovery: action.recovery,
+      failedCacheId: action.cacheId,
     };
   }
   if (action.type === "restore") {
@@ -89,6 +95,8 @@ function advance(round: Round, action: Action): Round {
     const key = candidateKey(action.candidate);
     return {
       current: action.candidate,
+      cache: action.cache,
+      failedCacheId: round.failedCacheId,
       manual: action.manual,
       tried: [...new Set([...round.tried, key])],
       recovery,
@@ -98,7 +106,7 @@ function advance(round: Round, action: Action): Round {
   if (round.current !== action.candidate) return round;
   if (action.type === "loaded") return { ...round, film: action.film, episode: action.episode };
   if (action.type === "ready") return { ...round, ready: action.episode };
-  return { tried: round.tried, manual: round.manual, recovery };
+  return { tried: round.tried, manual: round.manual, recovery, failedCacheId: round.failedCacheId ?? action.cacheId };
 }
 export type AggregatePlayback = {
   autoplay: boolean;
@@ -111,6 +119,8 @@ export type AggregateMatches = ReturnType<typeof useSourceSearch> & {
   findMore?: () => void;
 };
 export type PlaybackSelection = SourceRef & {
+  preferredCache?: { episode: number; partial: boolean };
+  failedCache?: { id: string; episode: number };
   verified?: Film;
   matches?: AggregateMatches;
   startup?: AggregatePlayback;
@@ -200,26 +210,64 @@ export default function AggregatePlayer({
       ).filter((c) => permitted?.has(c.source)),
     [known, preferred, permitted, progress.results, matchTitle, matchTerm, matchYear],
   );
+  const episode = Math.max(
+    1,
+    Number(params.get("episode") || Number(params.get("index") || 0) + 1) || 1,
+  );
+  const cachePlugin = usePluginEnabled("server-video-download");
+  const cache = useVideoCache(user, cachePlugin === true && (!direct || smart));
+  const filter = useCacheAdFilter();
+  const site = useApi<Site>("/api/server-config");
+  const useRecordEpisode = !params.has("episode") && !params.has("index");
+  const useRecordTime = !params.has("t") && !params.has("time");
+  const needRecords = !direct && !recovery && !current && !!cache.data?.jobs.length && (useRecordEpisode || useRecordTime);
+  const records = useApi<Collection>("/api/playrecords", needRecords);
+  const [lookupExpired, setLookupExpired] = useState(false);
+  useEffect(() => {
+    if (current || direct && !recovering) return;
+    setLookupExpired(false);
+    const timer = window.setTimeout(() => setLookupExpired(true), 800);
+    return () => window.clearTimeout(timer);
+  }, [current, directKey, recovering]);
+  // An explicit episode number belongs to the catalogue source. An alternate
+  // source can put the same labeled episode at a different index.
+  const mapCatalogueEpisode = cachePlugin === true && !!resolved && fromCatalog && !useRecordEpisode && !recovery && !current &&
+    !!permitted?.has(resolved.source) && !!cache.data?.jobs.some(job => 'bytes' in job &&
+      job.source !== resolved.source && job.title === matchTitle && job.episodeIdentity !== 'single');
+  const catalogueDetail = useApi<Film>(query('/api/detail', { source: resolved?.source, id: resolved?.id }), mapCatalogueEpisode);
+  const referenceIdentity = recovery ? episodeIdentity(recovery.film, recovery.episode)
+    : mapCatalogueEpisode && catalogueDetail.data ? episodeIdentity(catalogueDetail.data, episode) : undefined;
+  const waitingForCache = !lookupExpired && (cachePlugin == null || cachePlugin && (cache.isPending ||
+    site.isPending || needRecords && records.isPending || mapCatalogueEpisode && catalogueDetail.isPending));
+  const picks = cachePlugin && cache.data && permitted ? rankCachedSources(cache.data.jobs, {
+    title: matchTitle, year: matchYear, candidates, permitted, quality: cache.data.quality,
+    partial: !!site.data?.videoCache?.playbackEligible, filterAds: filter.enabled, fingerprint: filter.fingerprint,
+    episode: recovery?.episode ?? episode, episodeIdentity: referenceIdentity,
+    seconds: recovery?.position.seconds ?? Math.max(0, Number(params.get("t") ?? params.get("time")) || 0),
+    duration: recovery?.position.duration, records: records.data, useRecordEpisode: !recovery && useRecordEpisode,
+    useRecordTime: !recovery && useRecordTime, excludeSource: recovery?.film.source,
+  }) : [];
+  const failedSources = picks.length ? recentlyFailed(user) : undefined;
+  const cachePick = picks.find(pick => !failedSources?.has(pick.job.source) && !tried.includes(candidateKey(pick.candidate)) &&
+    (!mapCatalogueEpisode || referenceIdentity || pick.job.source === resolved?.source));
+  const pendingCache = useRef(cachePick);
+  pendingCache.current = cachePick;
   const eligible = candidates.filter((c) =>
     !tried.includes(candidateKey(c)) && c.source !== recovery?.film.source,
   );
   const pending = useRef(eligible);
   pending.current = eligible;
-  const hasNext = eligible.length > 0 && tried.length < MAX_ATTEMPTS;
+  const hasNext = (!!cachePick || eligible.length > 0) && tried.length < MAX_ATTEMPTS;
   const allowed =
     current &&
     permitted?.has(current.source) &&
-    (ready || (recovery ? recovering : smart || round.manual || knownCurrent));
-  const startKnown = !!nextKnown && !tried.length;
+    (ready || (recovery ? recovering : smart || round.manual || knownCurrent || fromCatalog && round.cache));
+  const startKnown = !!nextKnown && (!tried.length || !!round.failedCacheId);
   // Search reports matches one source at a time. Wait for a second source or
   // the end of the search before choosing from a single early result.
   const canCompare = mode === "weight" || strategy === "saving" || progress.finished ||
     permitted?.size === 1 || new Set(eligible.map((candidate) => candidate.source)).size >= 2;
-  const automatic = (recovery ? recovering : !direct && (startKnown || smart && canCompare) && !rankError && !round.manual) && !current && hasNext;
-  const episode = Math.max(
-    1,
-    Number(params.get("episode") || Number(params.get("index") || 0) + 1) || 1,
-  );
+  const automatic = !waitingForCache && (recovery ? recovering : !direct && (startKnown || smart && (canCompare || !!cachePick)) && !rankError && !round.manual) && !current && hasNext;
   useEffect(() => {
     if (current && !allowed) dispatch({ type: "revoked" });
   }, [current, allowed]);
@@ -235,6 +283,10 @@ export default function AggregatePlayer({
   }, [smart, episode, user]);
   useEffect(() => {
     if (!automatic) return;
+    if (pendingCache.current) {
+      dispatch({ type: "try", candidate: pendingCache.current.candidate, cache: pendingCache.current });
+      return;
+    }
     if (!recovering && nextKnown) {
       dispatch({ type: "try", candidate: nextKnown });
       return;
@@ -291,6 +343,7 @@ export default function AggregatePlayer({
     };
   }, [
     automatic,
+    cachePick?.job.id,
     recovering,
     parallel,
     strategy,
@@ -341,6 +394,13 @@ export default function AggregatePlayer({
           dispatch({ type: "failed", candidate });
           return;
         }
+        const job = round.cache?.job;
+        if (job && ((episode && episode !== job.episode) || !film.episodes?.[job.episode - 1] ||
+          (job.episodeIdentity && episodeIdentity(film, job.episode) !== job.episodeIdentity) ||
+          (job.status !== "ready" && !signedRelayUrl(film.playback_urls?.[job.episode - 1])))) {
+          dispatch({ type: "failed", candidate });
+          return;
+        }
         client.setQueryData([url], film);
         dispatch({
           type: "loaded",
@@ -365,8 +425,8 @@ export default function AggregatePlayer({
     // Give the catalogue origin time to load through the signed relay after a direct attempt.
     const timer = window.setTimeout(() => {
       markSourceFailed(user, current.source);
-      dispatch({ type: "failed", candidate: current });
-    }, original ? 30_000 : 12_000);
+      dispatch({ type: "failed", candidate: current, cacheId: round.cache?.job.id });
+    }, round.cache && !round.cache.covered ? 4000 : original ? 30_000 : 12_000);
     return () => window.clearTimeout(timer);
   }, [current, film, ready, original, user]);
 
@@ -380,7 +440,7 @@ export default function AggregatePlayer({
     const updated = new URLSearchParams(params);
     updated.set("source", film.source);
     updated.set("id", film.id);
-    if (round.recovery || ["index", "t", "time"].some((name) => updated.has(name))) {
+    if (round.cache || round.recovery || ["index", "t", "time"].some((name) => updated.has(name))) {
       for (const name of ["index", "t", "time"]) updated.delete(name);
       updated.set("episode", String(ready));
     }
@@ -438,7 +498,8 @@ export default function AggregatePlayer({
   } : undefined;
   function onInterruption(film: Film, episode: number, position: PlaybackPosition) {
     if (!smart || !film.title.trim() || !permitted?.has(film.source)) return;
-    dispatch({ type: "interrupted", recovery: { film, episode, position, locationKey: loc.key } });
+    const failed = cache.data?.jobs.find(job => 'bytes' in job && job.source === film.source && job.videoId === film.id && job.episode === episode && !job.superseded && job.quality === cache.data?.quality && matchesCacheAdFilter(job, filter.enabled, filter.fingerprint));
+    dispatch({ type: "interrupted", cacheId: failed?.id, recovery: { film, episode, position, locationKey: loc.key } });
   }
   const stopped = recovery && exhausted && permitted?.has(recovery.film.source);
   let selection: PlaybackSelection | undefined;
@@ -447,6 +508,8 @@ export default function AggregatePlayer({
       source: film.source,
       id: film.id,
       verified: film,
+      preferredCache: round.cache && { episode: round.cache.job.episode, partial: round.cache.job.status !== "ready" },
+      failedCache: round.failedCacheId && ready ? { id: round.failedCacheId, episode: ready } : undefined,
       matches,
       paused: round.paused,
       target: round.recovery && round.episode
@@ -461,7 +524,7 @@ export default function AggregatePlayer({
         autoplay: !!recovery || loc.state?.autoplay !== false,
         onFailure: () => {
           markSourceFailed(user, current.source);
-          dispatch({ type: "failed", candidate: current });
+          dispatch({ type: "failed", candidate: current, cacheId: round.cache?.job.id });
         },
         onReady: (episode) => {
           markSourceHealthy(user, current.source);

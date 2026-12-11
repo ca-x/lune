@@ -478,3 +478,17 @@ fn tracking_links_only_numbered_and_ordered_episode_lists() {
         assert_eq!(numbered_latest_episode(labels.as_array().unwrap(), 3), None);
     }
 }
+
+#[test]
+fn source_cache_identity_uses_unique_labels_across_reordered_catalogues() {
+    let film = json!({"episodes":["a","b","c","d"],"episodes_titles":["Ｓ０２Ｅ０３","第 02 集","EP2","预告"]});
+    assert_eq!(episode_identity(&film, 0).as_deref(), Some("label:s2e3"));
+    assert_eq!(episode_identity(&film, 1), None);
+    assert_eq!(episode_identity(&film, 2), None);
+    assert_eq!(episode_identity(&film, 3).as_deref(), Some("label:预告"));
+    assert_eq!(episode_identity(&film, 4), None);
+    assert_eq!(
+        episode_identity(&json!({"episodes":["a"]}), 0).as_deref(),
+        Some("single")
+    );
+}

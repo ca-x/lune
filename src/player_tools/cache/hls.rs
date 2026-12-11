@@ -1,7 +1,7 @@
 //! Minimal HLS parsing for whole-episode caching. Only finished VOD playlists are accepted.
 use super::Error;
 use axum::http::StatusCode;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use url::Url;
 
 pub(super) type Result<T> = std::result::Result<T, Error>;
@@ -210,7 +210,13 @@ pub(super) fn parse(text: &str, base: &Url, quality: Quality) -> Result<Parsed> 
                 if key { AssetKind::Key } else { AssetKind::Map },
             )?;
             let asset = files[position].clone();
-            manifest.push_str(&line.replacen(uri, &asset.name, 1));
+            let field = format!("URI=\"{uri}\"");
+            let field = if line.contains(&field) {
+                field
+            } else {
+                format!("URI={uri}")
+            };
+            manifest.push_str(&line.replacen(&field, &format!("URI=\"{}\"", asset.name), 1));
             manifest.push('\n');
             continue;
         }
@@ -260,10 +266,76 @@ pub(super) fn parse(text: &str, base: &Url, quality: Quality) -> Result<Parsed> 
 }
 
 fn attribute<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let start = line.find(key)? + key.len();
-    let rest = &line[start..];
-    let end = rest.find([',', '"']).unwrap_or(rest.len());
-    Some(rest[..end].trim())
+    let mut fields = line.split_once(':')?.1;
+    let key = key.strip_suffix('=')?;
+    loop {
+        let (name, tail) = fields.split_once('=')?;
+        let (value, rest) = if let Some(quoted) = tail.strip_prefix('"') {
+            quoted.split_once('"')?
+        } else {
+            tail.split_at(tail.find(',').unwrap_or(tail.len()))
+        };
+        if name.trim() == key {
+            return Some(value.trim());
+        }
+        fields = rest.trim_start().strip_prefix(',')?.trim_start();
+    }
+}
+
+pub(super) struct Coverage {
+    pub(super) duration: f64,
+    pub(super) ranges: Vec<[f64; 2]>,
+}
+
+/// Seconds on the filtered playback timeline. A segment also needs its key and
+/// the initialization section, including the key in effect at map declaration.
+pub(super) fn coverage<'a>(
+    manifest: &str,
+    finished: impl Iterator<Item = &'a str>,
+) -> Option<Coverage> {
+    let finished: HashSet<_> = finished.collect();
+    let mut lines = manifest.lines().map(str::trim);
+    if lines.next() != Some("#EXTM3U") {
+        return None;
+    }
+    let mut ranges: Vec<[f64; 2]> = Vec::new();
+    let mut duration = 0.0;
+    let mut segment = None;
+    let mut key_cached = true;
+    let mut map_cached = true;
+    let mut ended = false;
+    for line in lines {
+        if let Some(inf) = line.strip_prefix("#EXTINF:") {
+            if segment.is_some() {
+                return None;
+            }
+            let seconds: f64 = inf.split(',').next()?.trim().parse().ok()?;
+            segment = Some(seconds);
+        } else if line.starts_with("#EXT-X-KEY:") {
+            key_cached = attribute(line, "METHOD=") == Some("NONE")
+                || finished.contains(attribute(line, "URI=")?);
+        } else if line.starts_with("#EXT-X-MAP:") {
+            map_cached = key_cached && finished.contains(attribute(line, "URI=")?);
+        } else if line == "#EXT-X-ENDLIST" {
+            ended = true;
+        } else if line.starts_with("#EXT-X-BYTERANGE:") {
+            return None;
+        } else if !line.is_empty() && !line.starts_with('#') {
+            let end: f64 = duration + segment.take()?;
+            if !end.is_finite() || end <= duration {
+                return None;
+            }
+            if key_cached && map_cached && finished.contains(line) {
+                if let Some(last) = ranges.last_mut().filter(|last| last[1] == duration) {
+                    last[1] = end;
+                } else {
+                    ranges.push([duration, end]);
+                }
+            }
+            duration = end;
+        }
+    }
+    (ended && duration > 0.0 && segment.is_none()).then_some(Coverage { duration, ranges })
 }
 
 fn local(
@@ -362,6 +434,54 @@ mod tests {
         assert_eq!(playlist.assets.len(), 2);
         assert!(playlist.manifest.contains("1.ts"));
         assert!(!playlist.manifest.contains("seg1.ts"));
+    }
+
+    #[test]
+    fn quoted_keys_and_init_maps_remain_playable_in_the_local_manifest() {
+        let raw = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"AES-128\"\n#EXT-X-MAP:URI=\"init,part.mp4\"\n#EXTINF:4.25,\ns.m4s\n#EXT-X-ENDLIST\n";
+        let Parsed::Media(playlist) = parse(raw, &base(), Quality::default()).unwrap() else {
+            panic!("expected a media playlist");
+        };
+        assert_eq!(playlist.assets[0].url.path(), "/a/AES-128");
+        assert_eq!(playlist.assets[1].url.path(), "/a/init,part.mp4");
+        assert!(
+            playlist
+                .manifest
+                .contains("#EXT-X-KEY:METHOD=AES-128,URI=\"1.key\"")
+        );
+        assert!(playlist.manifest.contains("#EXT-X-MAP:URI=\"2.mp4\""));
+    }
+
+    #[test]
+    fn coverage_follows_encryption_map_rotation_and_contiguous_segment_time() {
+        let manifest = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"map.key\"\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:3.5,\na.ts\n#EXTINF:6.5,\nb.ts\n#EXTINF:2,\nc.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"next.key\"\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n";
+        let names = ["init.mp4", "map.key", "a.ts", "b.ts", "next.key"];
+        let covered = coverage(manifest, names.into_iter()).unwrap();
+        assert_eq!(covered.duration, 16.0);
+        assert_eq!(covered.ranges, [[0.0, 10.0], [12.0, 16.0]]);
+        for missing in ["init.mp4", "map.key"] {
+            let covered =
+                coverage(manifest, names.into_iter().filter(|name| *name != missing)).unwrap();
+            assert!(covered.ranges.is_empty(), "missing {missing}");
+        }
+        let covered = coverage(
+            manifest,
+            names.into_iter().filter(|name| *name != "next.key"),
+        )
+        .unwrap();
+        assert_eq!(covered.ranges, [[0.0, 10.0]]);
+    }
+
+    #[test]
+    fn coverage_requires_a_complete_timeline() {
+        for invalid in ["NaN", "inf", "0", "-1", "invalid"] {
+            let manifest = format!("#EXTM3U\n#EXTINF:{invalid},\na.ts\n#EXT-X-ENDLIST\n");
+            assert!(
+                coverage(&manifest, ["a.ts"].into_iter()).is_none(),
+                "{invalid}"
+            );
+        }
+        assert!(coverage("#EXTM3U\na.ts\n#EXT-X-ENDLIST\n", ["a.ts"].into_iter()).is_none());
     }
 
     #[test]

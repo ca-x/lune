@@ -11,7 +11,7 @@ use crate::{
 };
 use axum::{
     Extension, Json, Router,
-    body::{Body, Bytes},
+    body::Body,
     extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::Response,
@@ -35,6 +35,7 @@ use tokio::{
     sync::{Mutex, Notify},
 };
 use tokio_util::{io::ReaderStream, sync::CancellationToken};
+use unicode_normalization::UnicodeNormalization;
 
 pub(crate) const PLUGIN: &str = "server-video-download";
 pub(crate) const KIND: &str = "server_video_download";
@@ -287,6 +288,13 @@ impl Cache {
         }
     }
 
+    async fn stop_job(&self, id: &str) {
+        self.queue.lock().await.retain(|item| item.id != id);
+        if let Some((_, stop)) = self.active.lock().await.get(id) {
+            stop.cancel();
+        }
+    }
+
     async fn queued(&self, id: &str) -> bool {
         self.queue.lock().await.iter().any(|item| item.id == id)
     }
@@ -335,45 +343,46 @@ impl Cache {
     /// Restart unfinished jobs left by a previous process. Completed entries and
     /// entries the user paused stay where they are.
     pub(crate) async fn resume(self: &Arc<Self>, state: &AppState) -> Result<()> {
-        let site = state.licenses.video_cache_task_limit();
-        let per_user = limits(&state.config().await?, site).2;
         let rows = storage::entities::entry::Entity::find()
             .filter(storage::entities::entry::Column::Kind.eq(KIND))
             .all(&state.db)
             .await?;
+        let mut pending = Vec::new();
+        let mut legacy = Vec::new();
         for row in rows {
-            let Ok(job) = decode(row.value) else {
-                continue;
-            };
-            if job.ready || job.paused || job.error.is_some() || !valid_id(&row.key) {
+            let Ok(job) = decode(row.value) else { continue };
+            if !valid_id(&row.key) {
                 continue;
             }
-            let Some(stop) = self.claim(&row.username, &row.key, per_user, site).await? else {
-                break;
-            };
-            let asset = match catalog::episode_address(
-                state,
-                &row.username,
-                &job.selection.source,
-                &job.selection.video_id,
-                job.selection.episode,
-            )
-            .await
-            {
-                Ok(asset) if asset.media_revision() == job.media_revision => asset,
-                _ => continue,
-            };
-            let runner = Runner {
-                state: state.clone(),
-                cache: self.clone(),
-                user: row.username,
-                digest: None,
-                id: row.key,
-                asset,
-                stop,
-            };
-            tokio::spawn(runner.run(job));
+            if !job.ready && !job.paused && !job.superseded && job.error.is_none() {
+                pending.push((
+                    job.created,
+                    Pending {
+                        id: row.key.clone(),
+                        user: row.username.clone(),
+                        digest: None,
+                        priority: false,
+                    },
+                ));
+            }
+            if job.source_name.is_none() {
+                legacy.push((row.username, row.key, job));
+            }
         }
+        pending.sort_by_key(|(created, _)| *created);
+        self.queue
+            .lock()
+            .await
+            .extend(pending.into_iter().map(|(_, item)| item));
+        self.kick(state);
+        let state = state.clone();
+        tokio::spawn(async move {
+            for (user, id, job) in legacy {
+                if let Err(error) = hydrate_metadata(&state, &user, &id, &job).await {
+                    tracing::debug!(%id, error = %error.1, "cache metadata refresh skipped");
+                }
+            }
+        });
         Ok(())
     }
 
@@ -408,14 +417,26 @@ impl Cache {
             let site = state.licenses.video_cache_task_limit();
             let per_user = limits(&state.config().await.ok().unwrap_or_default(), site).2;
             let next = {
-                let mut queue = self.queue.lock().await;
-                if queue.is_empty() {
-                    None
-                } else {
-                    // Playback work runs before batch work; each group keeps its order.
-                    let index = queue.iter().position(|item| item.priority).unwrap_or(0);
-                    Some(queue.remove(index))
+                let _gate = self.changes.lock().await;
+                let active = self.active.lock().await;
+                if site.is_some_and(|limit| active.len() >= limit) {
+                    return;
                 }
+                let mut queue = self.queue.lock().await;
+                let index = queue
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| {
+                        !active.contains_key(&item.id)
+                            && active
+                                .values()
+                                .filter(|(owner, _)| owner == &item.user)
+                                .count()
+                                < per_user
+                    })
+                    .min_by_key(|(_, item)| !item.priority)
+                    .map(|(index, _)| index);
+                index.map(|index| queue.remove(index))
             };
             let Some(pending) = next else { return };
             let Pending {
@@ -460,8 +481,16 @@ impl Cache {
             )
             .await
             {
-                Ok(asset) if asset.media_revision() == job.media_revision => asset,
+                Ok(asset)
+                    if asset.media_revision() == job.media_revision
+                        && asset.source_revision == job.source_revision =>
+                {
+                    asset
+                }
                 _ => {
+                    if let Err(error) = record_resolution_failure(state, &user, &id, &job).await {
+                        tracing::warn!(%id,error=%error.1,"cache source failure could not be saved");
+                    }
                     self.active.lock().await.remove(&id);
                     self.refresh_usage(&state.db).await.ok();
                     continue;
@@ -702,7 +731,7 @@ impl Cache {
             starting.remove(&key);
         }
     }
-    async fn job_ids(&self, db: &sea_orm::DatabaseConnection) -> Result<HashSet<String>> {
+    async fn job_ids(&self, db: &impl sea_orm::ConnectionTrait) -> Result<HashSet<String>> {
         let mut ids: HashSet<String> = storage::entities::entry::Entity::find()
             .filter(storage::entities::entry::Column::Kind.eq(KIND))
             .all(db)
@@ -771,6 +800,17 @@ struct Selection {
 struct Job {
     selection: Selection,
     title: String,
+    #[serde(default)]
+    year: Option<String>,
+    #[serde(default)]
+    episode_identity: Option<String>,
+    #[serde(default)]
+    source_name: Option<String>,
+    /// Legacy jobs have unknown provenance; treat them as explicit user selections.
+    #[serde(default)]
+    automatic: bool,
+    #[serde(default)]
+    superseded: bool,
     extension: String,
     source_revision: String,
     media_revision: String,
@@ -814,11 +854,58 @@ struct Job {
     plan: Option<live::Plan>,
 }
 
+fn normalized_title(title: &str) -> String {
+    title
+        .nfkc()
+        .collect::<String>()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl Job {
+    fn progressive_plan(&self) -> Option<&live::Plan> {
+        self.plan.as_ref().filter(|plan| {
+            !self.ready
+                && self.error.is_none()
+                && self.extension == "hls"
+                && progressive(plan)
+                && !plan.assets.is_empty()
+                && plan.media_revision == self.media_revision
+                && plan.source_revision == self.source_revision
+                && plan.filter_ads == self.filter_ads
+                && plan.ad_rules == self.ad_rules
+        })
+    }
+
+    fn same_episode(&self, title: &str, year: Option<&str>, episode: Option<&str>) -> bool {
+        year.is_some()
+            && year == self.year.as_deref()
+            && episode.is_some()
+            && episode == self.episode_identity.as_deref()
+            && !title.trim().is_empty()
+            && title.chars().count() < 160
+            && normalized_title(title) == normalized_title(&self.title)
+    }
+
+    fn preference(&self) -> (bool, bool, u64, u64) {
+        (self.ready, !self.paused, self.bytes, self.accessed)
+    }
+
+    fn can_handoff(&self, id: &str, failed_id: Option<&str>) -> bool {
+        self.automatic && !self.pinned && !self.paused && failed_id == Some(id)
+    }
+
+    fn fill_metadata(&mut self, asset: &EpisodeAddress) {
+        self.year.clone_from(&asset.year);
+        self.episode_identity.clone_from(&asset.episode_identity);
+        self.source_name = Some(asset.source.name.clone());
+    }
     async fn matches_filter(
         &self,
         filter: &ad_filter::Filter,
-        db: &sea_orm::DatabaseConnection,
+        db: &impl sea_orm::ConnectionTrait,
         user: &str,
     ) -> bool {
         self.extension != "hls"
@@ -857,6 +944,8 @@ struct Scope {
     /// The player queued the next episode ahead of time.
     #[serde(default)]
     prefetch: bool,
+    /// The exact cache whose playback failed before the new source produced frames.
+    failed_cache_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -951,9 +1040,15 @@ async fn view(cache: &Cache, id: &str, job: &Job) -> Value {
         "videoId": job.selection.video_id,
         "episode": job.selection.episode,
         "title": job.title,
+        "year": job.year,
+        "episodeIdentity": job.episode_identity,
+        "sourceName": job.source_name,
+        "automatic": job.automatic,
+        "superseded": job.superseded,
         "extension": job.extension,
         "filterAds": job.filter_ads,
         "filterFingerprint": job.ad_rules.learning(),
+        "quality": job.quality,
         "status": state,
         "bytes": job.bytes,
         "part": job.part,
@@ -999,8 +1094,30 @@ async fn list(
         }
         if accessible(&state, &user.username, &job).await? {
             let mut row = view(&cache, &id, &job).await;
-            row["currentFilter"] =
-                json!(job.matches_filter(&filter, &state.db, &user.username).await);
+            let current_filter = job.matches_filter(&filter, &state.db, &user.username).await;
+            row["currentFilter"] = json!(current_filter);
+            let can_stream = current_filter
+                && job.quality == quality
+                && state.licenses.progressive_video_cache()
+                && job.progressive_plan().is_some();
+            row["canStream"] = json!(can_stream);
+            if can_stream
+                && let Some(coverage) = match cache.board(&id) {
+                    Some(live) => live.coverage(),
+                    None => job.plan.as_ref().and_then(|plan| {
+                        hls::coverage(
+                            &plan.manifest,
+                            job.assets
+                                .iter()
+                                .filter(|asset| asset.bytes > 0)
+                                .map(|asset| asset.name.as_str()),
+                        )
+                    }),
+                }
+            {
+                row["durationSeconds"] = json!(coverage.duration);
+                row["playableRanges"] = json!(coverage.ranges);
+            }
             results.push(row);
         } else {
             let running = cache.active.lock().await.contains_key(&id);
@@ -1038,6 +1155,90 @@ async fn list(
     })))
 }
 
+async fn record_resolution_failure(
+    state: &AppState,
+    user: &str,
+    id: &str,
+    job: &Job,
+) -> Result<()> {
+    let _restore = account::background_write().await;
+    let tx = state.db.begin().await?;
+    storage::lock_viewer(&tx, user).await?;
+    let mut latest = get_job(&tx, user, id).await?;
+    if !latest.ready && !latest.paused && latest.media_revision == job.media_revision {
+        latest.error = Some("network".to_owned());
+        storage::put(
+            &tx,
+            user,
+            KIND,
+            id,
+            serde_json::to_value(latest).map_err(Error::internal)?,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn hydrate_metadata(state: &AppState, user: &str, id: &str, job: &Job) -> Result<()> {
+    let asset = catalog::episode_address(
+        state,
+        user,
+        &job.selection.source,
+        &job.selection.video_id,
+        job.selection.episode,
+    )
+    .await?;
+    if asset.media_revision() != job.media_revision
+        || asset.source_revision != job.source_revision
+        || normalized_title(&asset.title) != normalized_title(&job.title)
+    {
+        return Ok(());
+    }
+    let _restore = account::background_write().await;
+    let tx = state.db.begin().await?;
+    storage::lock_viewer(&tx, user).await?;
+    let mut latest = get_job(&tx, user, id).await?;
+    if latest.source_name.is_none()
+        && latest.media_revision == job.media_revision
+        && latest.source_revision == job.source_revision
+    {
+        latest.fill_metadata(&asset);
+        storage::put(
+            &tx,
+            user,
+            KIND,
+            id,
+            serde_json::to_value(latest).map_err(Error::internal)?,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Commit loss of ownership with the replacement, then cancel its local worker.
+async fn retire_owner(
+    tx: &sea_orm::DatabaseTransaction,
+    user: &str,
+    displaced: Option<(String, Job)>,
+) -> Result<Option<String>> {
+    let Some((id, mut job)) = displaced else {
+        return Ok(None);
+    };
+    job.superseded = true;
+    job.paused = !job.ready;
+    storage::put(
+        tx,
+        user,
+        KIND,
+        &id,
+        serde_json::to_value(job).map_err(Error::internal)?,
+    )
+    .await?;
+    Ok(Some(id))
+}
+
 async fn start(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -1051,7 +1252,6 @@ async fn start(
     if automatic && (!state.licenses.progressive_video_cache() || !playback_cache(&config)) {
         return Err(Error::forbidden());
     }
-    let quality = cache_quality(&config).name().to_owned();
     if selection.source.len() > 512 || selection.video_id.len() > 128 {
         return Err(Error::bad("Invalid video source or ID"));
     }
@@ -1074,56 +1274,100 @@ async fn start(
     authorize(&state, &user, &scope, &headers).await?;
     let filter = ad_filter::Filter::load(&state, &user.username).await?;
     let digest = account::session_digest(&headers)?;
+    let access = catalog::ArchiveAccess::load(&state, &config, &user.username).await?;
+    let tx = state.db.begin().await?;
+    storage::lock_viewer(&tx, &user.username).await?;
+    account::lock_live_session(&tx, &user.username, &headers).await?;
+    let config = storage::locked_config(&tx).await?;
+    if !plugins::preferences::enabled(&tx, &user.username, PLUGIN).await?
+        || !site_enabled(&config)
+        || automatic && !playback_cache(&config)
+    {
+        return Err(Error::forbidden());
+    }
+    let quality = cache_quality(&config).name().to_owned();
+    let revision = asset.media_revision();
+    let failed_id = scope.failed_cache_id.as_deref().filter(|_| scope.playback);
     let mut existing = None;
-    for (id, row) in storage::items(&state.db, &user.username, KIND).await? {
+    let mut winner: Option<(String, Job)> = None;
+    let mut displaced = None;
+    for (id, row) in storage::items(&tx, &user.username, KIND).await? {
         let job = decode(row)?;
-        if valid_id(&id)
-            && job.selection == selection
-            && job.matches_filter(&filter, &state.db, &user.username).await
-        {
+        if !valid_id(&id) {
+            continue;
+        }
+        let exact = job.selection == selection;
+        let related = automatic
+            && job.selection.source != selection.source
+            && (job.extension != "hls" || job.ad_rules.matches_mode(&filter, &selection.source))
+            && access.public_source(&job.selection.source)
+            && job.same_episode(
+                &asset.title,
+                asset.year.as_deref(),
+                asset.episode_identity.as_deref(),
+            );
+        if !(exact || related) || !job.matches_filter(&filter, &tx, &user.username).await {
+            continue;
+        }
+        let current = job.quality == quality
+            && access.permits(&job.selection.source, &job.source_revision, job.adult)
+            && (!exact || job.media_revision == revision);
+        if current && related && !job.superseded && job.can_handoff(&id, failed_id) {
+            displaced = Some((id, job));
+            continue;
+        }
+        if current && !job.superseded && job.error.is_none() && (automatic || !job.paused) {
+            // A pending row already owns the work even in the interval between commit and dispatch.
+            if winner
+                .as_ref()
+                .is_none_or(|(_, old)| job.preference() > old.preference())
+            {
+                winner = Some((id, job));
+            }
+        } else if exact && existing.is_none() {
             existing = Some((id, job));
-            break;
         }
     }
-    if let Some((id, job)) = &existing {
-        let current = view(&cache, id, job).await;
-        let same_asset = job.media_revision == asset.media_revision() && job.quality == quality;
-        if matches!(
-            current["status"].as_str(),
-            Some("running" | "ready" | "queued")
-        ) && same_asset
-            && accessible(&state, &user.username, job).await?
+    if let Some((id, mut job)) = winner {
+        if job.automatic && !automatic {
+            job.automatic = false;
+            storage::put(
+                &tx,
+                &user.username,
+                KIND,
+                &id,
+                serde_json::to_value(&job).map_err(Error::internal)?,
+            )
+            .await?;
+        }
+        let stop_id = retire_owner(&tx, &user.username, displaced).await?;
+        tx.commit().await?;
+        if let Some(stop_id) = stop_id {
+            cache.stop_job(&stop_id).await;
+        }
+        if scope.playback
+            && let Some(item) = cache
+                .queue
+                .lock()
+                .await
+                .iter_mut()
+                .find(|item| item.id == id)
         {
-            if scope.playback && current["status"] == "queued" {
-                if let Some(pending) = cache
-                    .queue
-                    .lock()
-                    .await
-                    .iter_mut()
-                    .find(|item| item.id == *id)
-                {
-                    pending.priority = true;
-                }
-                cache.kick(&state);
-            }
-            return Ok(Json(current));
+            item.priority = true;
+            cache.kick(&state);
         }
-        // Playing an episode the user paused does not resume its download.
-        if automatic
-            && same_asset
-            && (job.paused || (current["status"] == "paused" && job.error.is_none()))
-        {
-            return Ok(Json(current));
-        }
-        if current["status"] == "running" {
-            return Err(Error(
-                StatusCode::CONFLICT,
-                "Video cache still running".into(),
-            ));
-        }
+        return Ok(Json(view(&cache, &id, &job).await));
+    }
+    if let Some((id, _)) = &existing
+        && cache.active.lock().await.contains_key(id)
+    {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Video cache still running".into(),
+        ));
     }
     fs::create_dir_all(&cache.root).await.map_err(disk)?;
-    let paths = cache.job_ids(&state.db).await?;
+    let paths = cache.job_ids(&tx).await?;
     cache.collect_orphans(&paths).await?;
     if existing.is_none() && paths.len() >= MAX_CACHE_ENTRIES {
         return Err(full());
@@ -1132,6 +1376,7 @@ async fn start(
         || (format!("{:032x}", rand::random::<u128>()), None),
         |(id, job)| (id, Some(job)),
     );
+    let previous_was_automatic = previous.as_ref().is_none_or(|job| job.automatic);
     let preserve = previous.filter(|job| {
         job.media_revision == asset.media_revision()
             && job.source_revision == asset.source_revision
@@ -1141,6 +1386,11 @@ async fn start(
     let job = Job {
         selection,
         title: asset.title.clone(),
+        year: asset.year.clone(),
+        episode_identity: asset.episode_identity.clone(),
+        source_name: Some(asset.source.name.clone()),
+        automatic: automatic && previous_was_automatic,
+        superseded: false,
         extension: "hls".into(),
         adult: asset.adult,
         source_revision: asset.source_revision.clone(),
@@ -1173,14 +1423,7 @@ async fn start(
             return Err(full());
         }
     }
-    let tx = state.db.begin().await?;
-    storage::lock_viewer(&tx, &user.username).await?;
-    account::lock_live_session(&tx, &user.username, &headers).await?;
-    if !plugins::preferences::enabled(&tx, &user.username, PLUGIN).await?
-        || !site_enabled(&storage::locked_config(&tx).await?)
-    {
-        return Err(Error::forbidden());
-    }
+    let stop_id = retire_owner(&tx, &user.username, displaced).await?;
     storage::put(
         &tx,
         &user.username,
@@ -1190,6 +1433,9 @@ async fn start(
     )
     .await?;
     tx.commit().await?;
+    if let Some(stop_id) = stop_id {
+        cache.stop_job(&stop_id).await;
+    }
     // A batch pick queues behind the running episode instead of failing.
     {
         let mut queue = cache.queue.lock().await;
@@ -1242,8 +1488,16 @@ impl Runner {
             return Err(missing());
         }
         let mut value = serde_json::to_value(job).map_err(Error::internal)?;
+        value["accessed"] = json!(job.accessed.max(current.accessed));
         value["paused"] = Value::Bool(current.paused);
         value["pinned"] = Value::Bool(current.pinned);
+        value["superseded"] = Value::Bool(current.superseded);
+        value["automatic"] = Value::Bool(current.automatic);
+        if job.source_name.is_none() && current.source_name.is_some() {
+            value["sourceName"] = json!(current.source_name);
+            value["episodeIdentity"] = json!(current.episode_identity);
+            value["year"] = json!(current.year);
+        }
         storage::put(&tx, &self.user, KIND, &self.id, value).await?;
         tx.commit().await?;
         Ok(())
@@ -1303,25 +1557,9 @@ impl Runner {
             number: job.selection.episode,
         };
         let config = self.state.config().await?;
-        let quality = cache_quality(&config);
+        let quality = hls::Quality::from_name(&job.quality).unwrap_or_default();
         let path = self.cache.path(&self.id);
         fs::create_dir_all(path.join("media")).await.map_err(disk)?;
-        // Keep finished segments from an earlier attempt so a resume skips them.
-        let previous: HashMap<String, Asset> = job
-            .assets
-            .drain(..)
-            .map(|asset| (asset.name.clone(), asset))
-            .collect();
-        let previous_urls = job.plan.as_ref().map(|plan| {
-            plan.assets
-                .iter()
-                .map(|asset| (asset.name.as_str(), asset.url.as_str()))
-                .collect::<HashMap<_, _>>()
-        });
-        job.bytes = 0;
-        job.ready = false;
-        self.checkpoint(job).await?;
-
         let mut target = self.asset.address.clone();
         let mut playlist = None;
         for _ in 0..4 {
@@ -1407,13 +1645,25 @@ impl Runner {
                 })
                 .collect(),
         };
+        // Keep finished segments from an earlier attempt so a resume skips them.
+        let previous: HashMap<&str, &Asset> = job
+            .assets
+            .iter()
+            .map(|asset| (asset.name.as_str(), asset))
+            .collect();
+        let previous_urls = job.plan.as_ref().map(|plan| {
+            plan.assets
+                .iter()
+                .map(|asset| (asset.name.as_str(), asset.url.as_str()))
+                .collect::<HashMap<_, _>>()
+        });
         job.parts = plan.assets.len() as u64;
         job.part = 0;
         job.size = None;
         let board = Arc::new(live::Live::new(&self.user, &job.selection.source, plan));
         // Keep segments an earlier attempt or a viewer already stored.
         for (index, asset) in board.plan.assets.iter().enumerate() {
-            if let Some(done) = previous.get(&asset.name)
+            if let Some(done) = previous.get(asset.name.as_str())
                 && previous_urls
                     .as_ref()
                     .is_none_or(|urls| urls.get(asset.name.as_str()) == Some(&asset.url.as_str()))
@@ -1422,6 +1672,17 @@ impl Runner {
                 board.finish(index, done.bytes, done.sha256.clone());
             }
         }
+        job.assets = board
+            .finished()
+            .into_iter()
+            .map(|(name, bytes, sha256)| Asset {
+                name,
+                bytes,
+                sha256,
+            })
+            .collect();
+        job.bytes = job.assets.iter().map(|asset| asset.bytes).sum();
+        job.part = job.assets.len() as u64;
         job.plan = Some((*board.plan).clone());
         self.checkpoint(job).await?;
         self.cache.adopt(&self.id, &board);
@@ -1698,7 +1959,7 @@ impl Cache {
             let Ok(job) = serde_json::from_value::<Job>(row.value) else {
                 continue;
             };
-            if !job.ready {
+            if !job.ready && !job.superseded {
                 continue;
             }
             total = total.saturating_add(job.bytes);
@@ -1794,6 +2055,7 @@ async fn patch(
             expected_user: input.expected_user,
             playback: false,
             prefetch: false,
+            failed_cache_id: None,
         },
         &headers,
     )
@@ -1881,6 +2143,7 @@ async fn collect(
         expected_user: query.expected_user,
         playback: false,
         prefetch: false,
+        failed_cache_id: None,
     };
     authorize(&state, &user, &scope, &headers).await?;
     let filter = ad_filter::Filter::load(&state, &user.username).await?;
@@ -1957,6 +2220,12 @@ async fn live_asset(
     if !accessible(&state, &user.username, &job).await? {
         return Err(missing());
     }
+    let filter = ad_filter::Filter::load(&state, &user.username).await?;
+    if job.quality != cache_quality(&state.config().await?).name()
+        || !job.matches_filter(&filter, &state.db, &user.username).await
+    {
+        return Err(missing());
+    }
     // A completed job serves exactly like the asset route.
     if job.ready {
         return asset(
@@ -1969,12 +2238,8 @@ async fn live_asset(
         )
         .await;
     }
-    let board = (!job.paused).then(|| cache.board(&id)).flatten();
-    let plan = board
-        .as_ref()
-        .map(|board| (*board.plan).clone())
-        .or(job.plan.clone())
-        .ok_or_else(missing)?;
+    let plan = job.progressive_plan().ok_or_else(missing)?;
+    let board = if job.paused { None } else { cache.board(&id) };
     let index = plan.index(&name).ok_or_else(missing)?;
     let path = cache.media(&id).join(&name);
     if let Some(board) = &board {
@@ -1988,7 +2253,7 @@ async fn live_asset(
             None => match job.assets.iter().find(|asset| asset.name == name) {
                 Some(done) => live::Claim::Done(done.bytes),
                 // Without a running job nothing coordinates writers; just relay.
-                None => return relay_once(&state, &plan, index, &method, None).await,
+                None => return relay_once(&state, plan, index, &method, None).await,
             },
         };
         match claim {
@@ -2010,13 +2275,13 @@ async fn live_asset(
             }
             live::Claim::Busy => {
                 // A slow worker must not stall playback; read the source directly.
-                return relay_once(&state, &plan, index, &method, None).await;
+                return relay_once(&state, plan, index, &method, None).await;
             }
             live::Claim::Mine => break,
         }
     }
     let hold = live::Hold::new(board.ok_or_else(missing)?, index);
-    relay_once(&state, &plan, index, &method, Some((hold, path))).await
+    relay_once(&state, plan, index, &method, Some((hold, path))).await
 }
 
 /// Stream one asset from its source to the viewer. With a hold, the bytes are
@@ -2148,7 +2413,7 @@ async fn serve_file(
         .map_err(Error::internal)
 }
 
-async fn manifest(
+async fn manifest<const ALLOW_PARTIAL: bool>(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Query(scope): Query<Scope>,
@@ -2159,28 +2424,42 @@ async fn manifest(
     let cache = authorize(&state, &user, &scope, &headers).await?;
     let gate = cache.changes.lock().await;
     let job = get_job(&state.db, &user.username, &id).await?;
-    if !job.ready || !accessible(&state, &user.username, &job).await? {
+    if !accessible(&state, &user.username, &job).await?
+        || job.quality != cache_quality(&state.config().await?).name()
+    {
         return Err(missing());
     }
     let filter = ad_filter::Filter::load(&state, &user.username).await?;
     if !job.matches_filter(&filter, &state.db, &user.username).await {
         return Err(missing());
     }
-    let manifest = fs::read_to_string(cache.manifest(&id))
-        .await
-        .map_err(|_| missing())?;
+    let (text, names, route) = if job.ready {
+        let text = fs::read_to_string(cache.manifest(&id))
+            .await
+            .map_err(|_| missing())?;
+        (
+            text,
+            job.assets.iter().map(|asset| asset.name.clone()).collect(),
+            "asset",
+        )
+    } else if ALLOW_PARTIAL {
+        if !state.licenses.progressive_video_cache() {
+            return Err(Error::forbidden());
+        }
+        let plan = job.progressive_plan().ok_or_else(missing)?;
+        (plan.manifest.clone(), plan.names(), "live")
+    } else {
+        return Err(missing());
+    };
     authorize(&state, &user, &scope, &headers).await?;
     drop(gate);
-    if job.quality != cache_quality(&state.config().await?).name() {
-        return Err(missing());
-    }
     let mut usage = cache.usage.lock().await;
     usage.hits += 1;
     drop(usage);
     if let Err(error) = cache.touch(&state.db, &user.username, &id).await {
         tracing::warn!(id = %id, error = %error.1, "cache access time update failed");
     }
-    let rendered = rewrite_manifest(&manifest, &job.assets, &id, &user.username);
+    let rendered = catalog::rewrite_cache_manifest(&text, &names, &id, route, &user.username);
     let bytes = rendered.as_bytes();
     plugin_market::ad_skip_headers(Response::builder(), job.ad_skipped)
         .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
@@ -2190,73 +2469,9 @@ async fn manifest(
         .body(if method == Method::HEAD {
             Body::empty()
         } else {
-            Body::from(Bytes::from(rendered.into_bytes()))
+            Body::from(rendered)
         })
         .map_err(Error::internal)
-}
-
-/// The cached manifest stores bare asset names. Rewrite each URI to the
-/// `/api/video-cache/{id}/asset/{name}` route so the browser resolves segments
-/// against this job instead of `/api/video-cache/{name}`.
-fn rewrite_manifest(manifest: &str, assets: &[Asset], id: &str, username: &str) -> String {
-    let base = format!("/api/video-cache/{id}/asset/");
-    let user = urlencoding(username);
-    let targets: HashMap<&str, String> = assets
-        .iter()
-        .map(|asset| {
-            (
-                asset.name.as_str(),
-                format!("{base}{}?expectedUser={user}", asset.name),
-            )
-        })
-        .collect();
-
-    let mut rendered = String::with_capacity(manifest.len());
-    for line in manifest.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed == "#EXTM3U" {
-            rendered.push_str(line);
-        } else if !trimmed.starts_with('#') {
-            match targets.get(trimmed) {
-                Some(target) => rendered.push_str(target),
-                None => rendered.push_str(line),
-            }
-        } else if (trimmed.starts_with("#EXT-X-KEY:") || trimmed.starts_with("#EXT-X-MAP:"))
-            && let Some(start) = trimmed.find("URI=\"")
-        {
-            let value = &trimmed[start + 5..];
-            match value.find('"') {
-                Some(end) => {
-                    let name = &value[..end];
-                    match targets.get(name) {
-                        Some(target) => {
-                            rendered.push_str(&trimmed[..start + 5]);
-                            rendered.push_str(target);
-                            rendered.push_str(&value[end..]);
-                        }
-                        None => rendered.push_str(line),
-                    }
-                }
-                None => rendered.push_str(line),
-            }
-        } else {
-            rendered.push_str(line);
-        }
-        rendered.push('\n');
-    }
-    rendered
-}
-
-fn urlencoding(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 pub(super) fn routes() -> Router<AppState> {
@@ -2266,10 +2481,11 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/video-cache/collect", get(collect))
         .route(
             "/api/video-cache/{id}",
-            get(manifest).delete(remove).patch(patch),
+            get(manifest::<false>).delete(remove).patch(patch),
         )
         .route("/api/video-cache/{id}/pause", post(pause))
-        .route("/api/video-cache/{id}/index.m3u8", get(manifest))
+        .route("/api/video-cache/{id}/index.m3u8", get(manifest::<false>))
+        .route("/api/video-cache/{id}/play.m3u8", get(manifest::<true>))
         .route("/api/video-cache/{id}/asset/{name}", get(asset))
         .route("/api/video-cache/{id}/live/{name}", get(live_asset))
 }

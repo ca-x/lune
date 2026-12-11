@@ -8,6 +8,11 @@ fn job(ready: bool, bytes: u64, accessed: u64) -> Job {
             episode: 1,
         },
         title: "t".into(),
+        year: None,
+        episode_identity: None,
+        source_name: None,
+        automatic: false,
+        superseded: false,
         extension: "hls".into(),
         source_revision: "r".into(),
         media_revision: "m".into(),
@@ -260,4 +265,29 @@ async fn segment_accepts_a_complete_response_with_content_length() {
     assert_eq!(bytes, 16);
     assert_eq!(fs::read(path).await.unwrap(), b"complete segment");
     server.abort();
+}
+
+#[test]
+fn switched_sources_share_only_confirmed_episode_identity() {
+    let mut other = job(false, 700, 0);
+    other.year = Some("2026".into());
+    other.episode_identity = Some("label:e2".into());
+    assert!(other.same_episode(" Ｔ ", Some("2026"), Some("label:e2")));
+    assert!(!other.same_episode("t", Some("2025"), Some("label:e2")));
+    assert!(!other.same_episode("t", None, Some("label:e2")));
+    assert!(!other.same_episode("t", Some("2026"), Some("label:s2e2")));
+    assert!(!other.same_episode("t", Some("2026"), None));
+}
+
+#[test]
+fn failed_source_handoff_requires_exact_automatic_unpinned_owner() {
+    let mut old = job(false, 700, 1);
+    old.automatic = true;
+    assert!(old.can_handoff("cache-a", Some("cache-a")));
+    assert!(!old.can_handoff("cache-a", Some("unrelated")));
+    old.pinned = true;
+    assert!(!old.can_handoff("cache-a", Some("cache-a")));
+    old.pinned = false;
+    old.automatic = false;
+    assert!(!old.can_handoff("cache-a", Some("cache-a")));
 }

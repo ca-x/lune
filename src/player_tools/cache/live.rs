@@ -146,6 +146,22 @@ impl Live {
     pub(super) async fn changed(&self, bound: Duration) {
         let _ = tokio::time::timeout(bound, self.changed.notified()).await;
     }
+    pub(super) fn coverage(&self) -> Option<super::hls::Coverage> {
+        let done: Vec<_> = self
+            .board()
+            .done
+            .iter()
+            .map(|asset| asset.as_ref().is_some_and(|(bytes, _)| *bytes > 0))
+            .collect();
+        super::hls::coverage(
+            &self.plan.manifest,
+            self.plan
+                .assets
+                .iter()
+                .zip(done)
+                .filter_map(|(asset, done)| done.then_some(asset.name.as_str())),
+        )
+    }
     /// Finished assets as (name, bytes, sha256), in playlist order.
     pub(super) fn finished(&self) -> Vec<(String, u64, String)> {
         let board = self.board();

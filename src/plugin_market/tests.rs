@@ -390,10 +390,54 @@ async fn check_ad_filtered_cache(
         .await;
         assert_eq!(first, "before");
     }
+    let (body, _) = request(
+        &professional,
+        Method::GET,
+        "/api/video-cache?expectedUser=root",
+        cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let response: Value = serde_json::from_str(&body).unwrap();
+    let partial = response["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|job| job["id"] == filtered)
+        .unwrap();
+    assert_eq!(partial["playableRanges"], json!([[0.0, 12.0]]));
+    assert_eq!(partial["durationSeconds"], 24.0);
+    assert_eq!(partial["canStream"], true);
+    let explicit = format!("/api/video-cache/{filtered}/play.m3u8?expectedUser=root");
+    let (body, _) = request(
+        &professional,
+        Method::GET,
+        &explicit,
+        cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let first = body.lines().find(|line| line.starts_with('/')).unwrap();
+    assert!(first.contains(&format!("/{filtered}/live/")));
+    assert_eq!(
+        request(
+            &professional,
+            Method::GET,
+            first,
+            cookie,
+            Value::Null,
+            StatusCode::OK
+        )
+        .await
+        .0,
+        "before"
+    );
     fixture.block_tail.store(false, Ordering::Relaxed);
     fixture.tail_ready.close();
     wait_for_cache(app, cookie, &filtered, true).await;
-    for url in [playlist.to_owned(), cached_url(&filtered)] {
+    for url in [playlist.to_owned(), cached_url(&filtered), explicit] {
         let (body, headers) =
             request(app, Method::GET, &url, cookie, Value::Null, StatusCode::OK).await;
         assert_eq!(headers["x-lune-hls-ad-skipped"], "1");
@@ -1110,4 +1154,221 @@ async fn hls_filters_first_play_and_learns_from_real_cms_works() {
         "PASS filter off after learning: bypasses the filtered cache and returns 800 segments"
     );
     state.plugins.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn automatic_cache_coalesces_concurrent_sources_and_hands_off_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState {
+        owner: "root".into(),
+        db: crate::storage::connect("sqlite::memory:").await.unwrap(),
+        http: Default::default(),
+        catalog: Default::default(),
+        rooms: Default::default(),
+        licenses: Licenses::test_professional(),
+        plugins: crate::plugins::Runtime::start_with_cache(
+            crate::player_tools::Cache::with_data_dir(dir.path()),
+        )
+        .await
+        .unwrap(),
+    };
+    let cookie = fixture_session(&state, "root", 1, true).await;
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", socket.local_addr().unwrap());
+    let media_base = base.clone();
+    let tail = Arc::new(Semaphore::new(0));
+    let tail_gate = tail.clone();
+    let upstream = Router::new()
+        .route("/{source}/cms", get(move |axum::extract::Path(source): axum::extract::Path<String>| async move {
+            let media = format!("第01集${media_base}/{source}/first.m3u8#第02集${media_base}/{source}/second.m3u8");
+            Json(json!({"list":[{"vod_id":"1","vod_name":"Fixture","vod_year":"2024","vod_play_url":media}]}))
+        }))
+        .route("/{source}/first.m3u8", get(|| async { FIXTURE }))
+        .route("/{source}/second.m3u8", get(|| async { CLEAN }))
+        .route("/{source}/before.ts", get(|| async { "before" }))
+        .route("/{source}/ad.ts", get(|| async { "ad" }))
+        .route("/{source}/after.ts", get(move || async move {
+            let _ = tail_gate.acquire().await;
+            "after"
+        }));
+    let server = tokio::spawn(async move { axum::serve(socket, upstream).await.unwrap() });
+    crate::storage::save_config(
+        &state.db,
+        &json!({"api_site":{"a":{"api":format!("{base}/a/cms")},"b":{"api":format!("{base}/b/cms")}}}),
+    )
+    .await
+    .unwrap();
+    let app = crate::app(state);
+    request(
+        &app,
+        Method::PUT,
+        "/api/plugins",
+        &cookie,
+        json!({"id":crate::player_tools::ARCHIVE_PLUGIN,"enabled":true}),
+        StatusCode::OK,
+    )
+    .await;
+    async fn start(app: &Router, cookie: &str, source: &str, episode: u8, query: &str) -> Value {
+        let (body, _) = request(
+            app,
+            Method::POST,
+            &format!("/api/video-cache?expectedUser=root{query}"),
+            cookie,
+            json!({"source":source,"videoId":"1","episode":episode}),
+            StatusCode::OK,
+        )
+        .await;
+        serde_json::from_str(&body).unwrap()
+    }
+    const AUTO: &str = "&playback=true";
+    let (a, b) = tokio::join!(
+        start(&app, &cookie, "a", 1, AUTO),
+        start(&app, &cookie, "b", 1, AUTO)
+    );
+    assert_eq!(a["id"], b["id"]);
+    let old = a["id"].as_str().unwrap();
+    wait_for_cache(&app, &cookie, old, false).await;
+    let list = || async {
+        let (body, _) = request(
+            &app,
+            Method::GET,
+            "/api/video-cache?expectedUser=root",
+            &cookie,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        serde_json::from_str::<Value>(&body).unwrap()["jobs"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let rows = list().await;
+            if rows.iter().any(|row| {
+                row["id"] == old
+                    && row["playableRanges"]
+                        .as_array()
+                        .is_some_and(|ranges| !ranges.is_empty())
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("first owner has downloaded segments");
+    let other = if a["source"] == "a" { "b" } else { "a" };
+    let failure = format!("{AUTO}&failedCacheId={old}");
+    let replacement = start(&app, &cookie, other, 1, &failure).await;
+    assert_ne!(replacement["id"], old);
+    assert_eq!(replacement["source"], other);
+    assert_eq!(
+        start(&app, &cookie, other, 1, &failure).await["id"],
+        replacement["id"]
+    );
+    let replacement_id = replacement["id"].as_str().unwrap();
+    wait_for_cache(&app, &cookie, replacement_id, false).await;
+    assert!(
+        list()
+            .await
+            .iter()
+            .any(|row| row["id"] == replacement_id && row["canStream"] == true)
+    );
+    let play_url = format!("/api/video-cache/{replacement_id}/play.m3u8?expectedUser=root");
+    let (playlist, _) = request(
+        &app,
+        Method::GET,
+        &play_url,
+        &cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let segments: Vec<_> = playlist
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+        .collect();
+    assert_eq!(segments.len(), 3);
+    assert!(
+        segments
+            .iter()
+            .all(|line| line.starts_with(&format!("/api/video-cache/{replacement_id}/live/")))
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            segments[0],
+            &cookie,
+            Value::Null,
+            StatusCode::OK
+        )
+        .await
+        .0,
+        "before"
+    );
+    request(
+        &app,
+        Method::GET,
+        &play_url.replace("expectedUser=root", "expectedUser=other"),
+        &cookie,
+        Value::Null,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    tail.close();
+    wait_for_cache(&app, &cookie, replacement_id, true).await;
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            segments[2],
+            &cookie,
+            Value::Null,
+            StatusCode::OK
+        )
+        .await
+        .0,
+        "after"
+    );
+    let (completed, _) = request(
+        &app,
+        Method::GET,
+        &play_url,
+        &cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(completed.contains(&format!("/api/video-cache/{replacement_id}/asset/")));
+    let manual = start(&app, &cookie, "a", 2, "").await;
+    wait_for_cache(&app, &cookie, manual["id"].as_str().unwrap(), true).await;
+    let protected = start(
+        &app,
+        &cookie,
+        "b",
+        2,
+        &format!("{AUTO}&failedCacheId={}", manual["id"].as_str().unwrap()),
+    )
+    .await;
+    assert_eq!(protected["id"], manual["id"]);
+    let (body, _) = request(
+        &app,
+        Method::GET,
+        "/api/video-cache?expectedUser=root",
+        &cookie,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let listing: Value = serde_json::from_str(&body).unwrap();
+    let rows = listing["jobs"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let retired = rows.iter().find(|row| row["id"] == old).unwrap();
+    assert_eq!(retired["superseded"], true);
+    assert!(retired["bytes"].as_u64().unwrap() > 0);
+    assert_eq!(protected["superseded"], false);
+    server.abort();
 }

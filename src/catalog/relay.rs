@@ -220,7 +220,7 @@ async fn cached_vod(
 /// recursive substring replacement. Names like `1.ts` and `21.ts` are not
 /// unique substrings of each other, so a global `str::replace` corrupts both
 /// segment lines and already-rewritten URLs.
-fn rewrite_cache_manifest(
+pub(crate) fn rewrite_cache_manifest(
     manifest: &str,
     assets: &[String],
     id: &str,

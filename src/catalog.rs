@@ -8,6 +8,7 @@ mod mirrors;
 pub(crate) mod personal;
 mod plugins;
 mod relay;
+pub(crate) use relay::rewrite_cache_manifest;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -699,6 +700,8 @@ impl Catalog {
 }
 
 pub(crate) struct EpisodeAddress {
+    pub(crate) year: Option<String>,
+    pub(crate) episode_identity: Option<String>,
     pub(crate) title: String,
     pub(crate) source_revision: String,
     pub(crate) adult: bool,
@@ -715,6 +718,51 @@ impl EpisodeAddress {
 pub(crate) fn media_revision(address: &Url) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(address.as_str().as_bytes()))
+}
+
+/// Same identity as the player uses to align independently ordered source catalogues.
+fn episode_identity(video: &Value, index: usize) -> Option<String> {
+    let count = video["episodes"].as_array()?.len();
+    if index >= count {
+        return None;
+    }
+    if count == 1 {
+        return Some("single".into());
+    }
+    let labels = video["episodes_titles"].as_array()?;
+    let label = episode_label(labels.get(index)?.as_str()?);
+    if label.is_empty()
+        || labels
+            .iter()
+            .take(count)
+            .filter_map(Value::as_str)
+            .filter(|value| episode_label(value) == label)
+            .take(2)
+            .count()
+            != 1
+    {
+        return None;
+    }
+    Some(format!("label:{label}"))
+}
+
+fn episode_label(raw: &str) -> String {
+    static SEASON: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^s(?:eason\s*)?0*([0-9]+)[\s._-]*e(?:p(?:isode)?)?\s*0*([0-9]+)$")
+            .expect("season/episode pattern")
+    });
+    static ORDINAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:第\s*|e(?:p(?:isode)?)?[.\s-]*)?0*([0-9]+)\s*(?:集|话|期)?$")
+            .expect("episode ordinal pattern")
+    });
+    let normalized = raw.nfkc().collect::<String>().trim().to_lowercase();
+    if let Some(m) = SEASON.captures(&normalized) {
+        return format!("s{}e{}", &m[1], &m[2]);
+    }
+    if let Some(m) = ORDINAL.captures(&normalized) {
+        return format!("e{}", &m[1]);
+    }
+    normalized
 }
 
 /// Resolve one episode's upstream address without requiring a direct-file extension.
@@ -743,6 +791,11 @@ pub(crate) async fn episode_address(
         .ok_or_else(|| crate::Error::bad("Episode is unavailable"))?;
     let address = url(address)?;
     Ok(EpisodeAddress {
+        year: video["year"]
+            .as_str()
+            .filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))
+            .map(str::to_owned),
+        episode_identity: episode_identity(&video, index),
         title: video["title"]
             .as_str()
             .unwrap_or(id)
@@ -756,6 +809,33 @@ pub(crate) async fn episode_address(
     })
 }
 
+/// The user's visible source revisions, resolved before opening a cache write transaction.
+/// Personal archives can only satisfy an explicitly selected source.
+pub(crate) struct ArchiveAccess(Sources);
+
+impl ArchiveAccess {
+    pub(crate) async fn load(
+        state: &AppState,
+        config: &Value,
+        user: &str,
+    ) -> std::result::Result<Self, crate::Error> {
+        Ok(Self(Sources::for_user(state, config, user).await?))
+    }
+
+    pub(crate) fn permits(&self, key: &str, revision: &str, adult: bool) -> bool {
+        self.0.site(key).is_ok_and(|site| {
+            relay::fingerprint(site) == revision
+                && (!adult || self.0.include_adult_categories(site))
+        })
+    }
+
+    pub(crate) fn public_source(&self, key: &str) -> bool {
+        self.0
+            .site(key)
+            .is_ok_and(|site| site.personal_revision.is_none())
+    }
+}
+
 pub(crate) async fn permits_video_archive(
     state: &AppState,
     user: &str,
@@ -764,11 +844,9 @@ pub(crate) async fn permits_video_archive(
     adult: bool,
 ) -> std::result::Result<bool, crate::Error> {
     let config = state.config().await?;
-    let scope = Sources::for_user(state, &config, user).await?;
-    Ok(scope.site(key).is_ok_and(|source| {
-        relay::fingerprint(source) == source_revision
-            && (!adult || scope.include_adult_categories(source))
-    }))
+    Ok(ArchiveAccess::load(state, &config, user)
+        .await?
+        .permits(key, source_revision, adult))
 }
 fn http_failure(err: reqwest::Error) -> Failure {
     if err.is_timeout() {

@@ -9,6 +9,8 @@ import type { Text } from "./PlayerTools";
 import {
   cachePercent,
   cachePlayLink,
+  canPlayCache,
+  useCacheAdFilter,
   cacheProgressLabel,
   cacheKey,
   cacheProblem,
@@ -36,12 +38,14 @@ function when(value: number, lang: string) {
 
 function CacheRow({
   job,
+  playable,
   t,
   lang,
   busy,
   act,
 }: {
   job: Extract<CacheJob, { bytes: number }>;
+  playable: boolean;
   t: Text;
   lang: string;
   busy: boolean;
@@ -56,7 +60,7 @@ function CacheRow({
       <div className="download-task-name">
         <strong dir="auto">{job.title}</strong>
         <small>
-          {t(`第 ${job.episode} 集`, `Episode ${job.episode}`)}
+          {job.sourceName || job.source} · {t(`第 ${job.episode} 集`, `Episode ${job.episode}`)}
           {job.extension === "hls" && job.filterAds && ` · ${t("去广告模式", "Ad filter")}`} · {mib(job.bytes)}
           {job.total ? ` / ${mib(job.total)}` : ""} ·{" "}
           {t(`最近播放 ${when(job.accessed, lang)}`, `Last played ${when(job.accessed, lang)}`)}
@@ -76,13 +80,13 @@ function CacheRow({
         </strong>
         {(job.status === "running" || job.status === "queued") && (
           <div className="pt-transfer">
-            <progress aria-label={t("缓存进度", "Cache progress")} max={100} value={percent} />
-            <small>{cacheProgressLabel(job, percent)}</small>
+            <progress aria-label={t("缓存进度", "Cache progress")} max={100} value={percent ?? 0} />
+            <small>{job.status === "queued" && !job.bytes ? t("等待下载", "Waiting to download") : cacheProgressLabel(job, percent)}{job.parts > 0 && !job.total && percent !== undefined && ` · ${percent}%`}</small>
           </div>
         )}
       </div>
       <div className="download-instance-actions">
-        {job.status === "ready" && <Link className="secondary" to={cachePlayLink(job)} state={{ autoplay: true }}>{t("播放", "Play")}</Link>}
+        {playable && <Link className="secondary" to={cachePlayLink(job)} state={{ autoplay: true }}>{job.status === "ready" ? t("播放", "Play") : t("边下边播", "Play while caching")}</Link>}
         {job.status === "running" || job.status === "queued" ? (
           <Button className="secondary" disabled={busy} onPress={() => act("pause")}>
             {t("暂停", "Pause")}
@@ -105,6 +109,7 @@ function CacheRow({
 export default function CacheManager({ user }: { user: string }) {
   const t = useText();
   const lang = t("zh", "en");
+  const adFilter = useCacheAdFilter();
   const cache = useVideoCache(user, true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -180,6 +185,7 @@ export default function CacheManager({ user }: { user: string }) {
             <CacheRow
               key={job.id}
               job={job}
+              playable={canPlayCache(job, data?.quality, adFilter)}
               t={t}
               lang={lang}
               busy={busy}
