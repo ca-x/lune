@@ -39,7 +39,7 @@ export function ScreenLock({ art }: { art: Artplayer }) {
   }, [art, player, video]);
 
   if (!fullscreen) return null;
-  const label = locked ? t("解锁播放控件", "Unlock playback controls") : t("锁定播放控件", "Lock playback controls");
+  const label = locked ? t("解除防误触锁", "Disable input lock") : t("开启防误触锁", "Enable input lock");
   return createPortal(
     <button type="button" className="art-lune-screen-lock" aria-label={label} title={label} onClick={() => {
       const next = !art.isLock;

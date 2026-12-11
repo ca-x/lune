@@ -121,7 +121,7 @@ export default function PlayerTools({ account, nas = false, controls, bookmarkEp
   ];
   const settingsLabel = t("播放器设置", "Player settings");
   const bookmarkKey = `lune.playbackBookmarks:${JSON.stringify([account, props.source, props.id, bookmarkEpisode ?? props.episode])}`;
-  const pinLabel = t("固定播放控件", "Keep controls visible");
+  const pinLabel = t("始终显示控制栏", "Always show controls");
   useEffect(() => {
     if (open !== undefined && !panelOpen) close();
   }, [close, open, panelOpen]);

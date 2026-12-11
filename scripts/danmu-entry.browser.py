@@ -26,7 +26,7 @@ def run(args, playwright):
             page.locator('video').wait_for()
             page.wait_for_timeout(1200)
             danmu = page.get_by_role('button', name='弹幕', exact=True)
-            pin = page.get_by_role('button', name='固定播放控件', exact=True)
+            pin = page.get_by_role('button', name='始终显示控制栏', exact=True)
             check(pin.is_visible(), 'pin control should be visible')
             check(danmu.count() == 0 or not danmu.first.is_visible(), 'danmu visible while disabled')
             print('PASS  Pin visible and danmu hidden when disabled', flush=True)

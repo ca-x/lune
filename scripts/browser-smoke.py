@@ -177,7 +177,7 @@ def keyboard(page):
     groups.first.wait_for()
     check(groups.all_inner_texts()[:3] == ['General', 'Seek', 'Picture and sound'], f'unexpected groups {groups.all_inner_texts()}')
     check(page.locator('.player-tools .pt-fields').count() >= 4, 'settings fields are not grouped into cards')
-    pin = page.get_by_role('button', name='Keep controls visible', exact=True)
+    pin = page.get_by_role('button', name='Always show controls', exact=True)
     check(pin.is_visible(), 'keep-controls pin is missing')
     pin.click()
     check(pin.get_attribute('aria-pressed') == 'true', 'keep-controls pin did not activate')
