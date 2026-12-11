@@ -143,7 +143,7 @@ export default function ParentalControl() {
         : list.isPending || (enabled && children.isPending) ? (
           <ListSkeleton count={2} label={t("正在读取儿童账号…", "Loading child accounts…")} />
         ) : !enabled ? (
-          <Empty title={t("家长控制已关闭", "Parental controls are off")}
+          <Empty figure="access" title={t("家长控制已关闭", "Parental controls are off")}
             action={<Link className="text-action" to="/plugins"><ArrowLeft size={17} aria-hidden />{t("前往插件管理", "Manage plugins")}</Link>} />
         ) : children.isError ? <Problem retry={() => void children.refetch()}>{message(children.error)}</Problem> : family && (
           <SettingsTabs compact keyboardActivation="manual" label={t("家长控制设置", "Parental control settings")} selectedKey={selected}

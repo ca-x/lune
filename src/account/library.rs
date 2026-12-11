@@ -34,6 +34,8 @@ struct Key {
     keyword: Option<String>,
     save_time: Option<i64>,
     versioned: Option<bool>,
+    history: Option<bool>,
+    episode: Option<u64>,
     #[serde(rename = "operationId")]
     operation: Option<String>,
     #[serde(rename = "expectedUser")]
@@ -67,7 +69,7 @@ pub(super) fn routes() -> Router<AppState> {
         )
 }
 
-fn media_key(key: &str) -> Result<&str, Error> {
+pub(super) fn media_key(key: &str) -> Result<&str, Error> {
     if key.len() > 512
         || !key
             .split_once('+')
@@ -110,6 +112,18 @@ async fn read(
     } else {
         None
     };
+    if matches!(kind, Collection::Record) && query.history == Some(true) {
+        let tx = super::read_snapshot(&s.db).await?;
+        let mut rows = super::watch_history::read(&tx, &user.username).await?;
+        tx.commit().await?;
+        if let Some(child) = &child {
+            rows = child
+                .filter_by_key(&s, rows, |_, row| row["media_key"].as_str())
+                .await;
+            child.recheck(&s).await?;
+        }
+        return Ok(Json(Value::Object(rows)));
+    }
     if query.versioned == Some(true) {
         let key = media_key(query.key.as_deref().unwrap_or_default())?;
         let tx = super::read_snapshot(&s.db).await?;
@@ -257,10 +271,10 @@ pub(super) async fn save_media(
     let old = storage::item(&tx, user, kind.field(), key)
         .await?
         .unwrap_or_default();
-    if old["save_time"]
+    let older = old["save_time"]
         .as_i64()
-        .is_some_and(|previous| previous >= stamp)
-    {
+        .is_some_and(|previous| previous >= stamp);
+    if older && (!matches!(kind, Collection::Record) || old["index"] == value["index"]) {
         return Ok(true);
     }
     value["save_time"] = json!(stamp);
@@ -287,6 +301,14 @@ pub(super) async fn save_media(
             .or_else(|| value.get("original_episodes"))
             .cloned()
             .unwrap_or_else(|| value["total_episodes"].clone());
+        if !older && old["index"] != value["index"] {
+            super::watch_history::note(&tx, user, key, &old).await?;
+        }
+        super::watch_history::note(&tx, user, key, &value).await?;
+        if older {
+            tx.commit().await?;
+            return Ok(true);
+        }
         super::stats::note_record(&tx, user, &old, &value).await?;
     }
     storage::put(&tx, user, kind.field(), key, value).await?;
@@ -313,6 +335,11 @@ async fn delete_item(
         ));
     }
     let key = query.key.as_deref().map(media_key).transpose()?;
+    let episode = match query.episode {
+        Some(index) if matches!(kind, Collection::Record) && key.is_some() => Some(index),
+        Some(_) => return Err(Error::bad("指定集数时必须提供观看记录")),
+        None => None,
+    };
     let stamp = query.save_time.unwrap_or_else(now);
     if stamp <= 0 {
         return Err(Error::bad("无效的 save_time"));
@@ -321,6 +348,8 @@ async fn delete_item(
     storage::lock_viewer(&tx, &user.username).await?;
     let deleted = format!("deleted_{}", kind.field());
     let marker = key.map_or_else(|| "*".to_owned(), super::digest);
+    let operation_target =
+        episode.map_or_else(|| marker.clone(), |index| format!("{marker}:{index}"));
     let operation = if let Some(id) = query.operation {
         if id.is_empty() || id.len() > 128 {
             return Err(Error::bad("无效的删除请求标识"));
@@ -329,13 +358,13 @@ async fn delete_item(
     } else {
         query
             .save_time
-            .map(|time| format!("legacy:{marker}:{time}"))
+            .map(|time| format!("legacy:{operation_target}:{time}"))
     };
     if let Some(id) = operation {
         let operations = format!("delete_ops_{}", kind.field());
         let id = super::digest(&id);
         if let Some(existing) = storage::item(&tx, &user.username, &operations, &id).await? {
-            if existing != marker {
+            if existing != operation_target {
                 return Err(Error(
                     axum::http::StatusCode::CONFLICT,
                     "请求标识已用于其他记录".into(),
@@ -343,7 +372,14 @@ async fn delete_item(
             }
             return success();
         }
-        storage::put(&tx, &user.username, &operations, &id, json!(marker)).await?;
+        storage::put(
+            &tx,
+            &user.username,
+            &operations,
+            &id,
+            json!(operation_target),
+        )
+        .await?;
     }
     let old = storage::item(&tx, &user.username, &deleted, &marker)
         .await?
@@ -361,7 +397,14 @@ async fn delete_item(
         json!({"time":legacy,"epoch":super::library_revision::random()}),
     )
     .await?;
-    storage::remove(&tx, &user.username, kind.field(), key).await?;
+    if let Some((media, index)) = key.zip(episode) {
+        super::watch_history::remove_episode(&tx, &user.username, media, index).await?;
+    } else {
+        storage::remove(&tx, &user.username, kind.field(), key).await?;
+        if matches!(kind, Collection::Record) {
+            super::watch_history::remove(&tx, &user.username, key).await?;
+        }
+    }
     tx.commit().await?;
     success()
 }

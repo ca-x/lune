@@ -17,6 +17,7 @@ import { useLang, useText } from "./preferences";
 import { useViewPreferences } from "./viewPreferences";
 import { localizedSiteName, retranslateKnownMessage } from "./messages";
 import LoadingMascot from "./LoadingMascot";
+import HairlineFigure, { type HairlineScene } from "./HairlineFigure";
 export function Button({
   disabled,
   ...props
@@ -72,16 +73,16 @@ export function Empty({
   title,
   hint,
   action,
+  figure = "library",
 }: {
   title: string;
   hint?: string;
   action?: ReactNode;
+  figure?: HairlineScene;
 }) {
   return (
     <section className="empty">
-      <span className="empty-mark">
-        <Clapperboard size={28} strokeWidth={1.5} />
-      </span>
+      <HairlineFigure scene={figure} />
       <div>
         <h2>{title}</h2>
         {hint && <p>{hint}</p>}

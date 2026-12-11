@@ -55,7 +55,6 @@
 .download-task-list small { color: var(--muted); }
 .download-task-state .pt-transfer { grid-template-columns: minmax(0, 1fr); }
 .download-task-state progress { inline-size: 100%; max-inline-size: 16rem; }
-.download-empty { padding-block: clamp(2rem, 8vw, 5rem); text-align: center; }
 .download-player { width: 100%; max-block-size: 65vh; background: #000; border-radius: 0.6rem; }
 .download-dialog-actions { display: flex; flex-wrap: wrap; gap: 0.55rem; justify-content: end; }
 .download-editor textarea { inline-size: 100%; resize: vertical; overflow-wrap: anywhere; }

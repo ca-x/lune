@@ -1,0 +1,17 @@
+.hairline-figure {
+  --hairline-plate: var(--soft);
+  --hairline-hi: var(--accent);
+  --hairline-edge: var(--muted);
+  --hairline-mid: color-mix(in srgb, var(--muted) 65%, var(--soft));
+  --hairline-lo: var(--line);
+  --hairline-stroke: 1.15;
+  inline-size: clamp(4.25rem, 19vw, 8.25rem);
+  aspect-ratio: 5 / 4;
+  flex: none;
+}
+.search-help .hairline-figure {
+  --hairline-plate: var(--bg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .hairline-figure { pointer-events: none; }
+}

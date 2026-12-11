@@ -39,12 +39,10 @@ import {
   type Collection,
   type Film,
   type Site,
-  type Saved,
   type Source,
 } from "./api";
 import { Button, Empty, Grid, More, Poster, PosterViewButton, Problem } from "./ui";
 import { ListSkeleton } from "./ListSkeleton";
-import { useTabListLimit } from "./TabProgress";
 import { pageScrollElement, scrollPage } from "./pageScroll";
 
 import {
@@ -57,7 +55,8 @@ import {
 } from "./aggregateLibrary";
 import "./aggregateLibrary.css";
 import "./browse-categories.css";
-import "./watch-timeline.css";
+import WatchHistoryPage from "./WatchHistoryPage";
+import HairlineFigure from "./HairlineFigure";
 import "./mobile-library.css";
 import { useSavedFilms } from "./catalogPosters";
 import { HomeDouban } from "./HomeDouban";
@@ -449,14 +448,14 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
             {message(sources.error)}
           </Problem>
         ) : requested && !source ? (
-          <Empty
+          <Empty figure="sources"
             title={t("此片源不可用", "This source is unavailable")}
             action={
               <Link to="/">{t("浏览全部来源", "Browse all sources")}</Link>
             }
           />
         ) : !selected.length && sources.available ? (
-          <Empty title={t("播放源均已停用", "All playback sources are off")}
+          <Empty figure="sources" title={t("播放源均已停用", "All playback sources are off")}
             action={<More to="/playback-sources">{t("管理播放源", "Manage playback sources")}</More>} />
         ) : !selected.length ? (
           <div className="first-run">
@@ -783,7 +782,7 @@ function SearchResults({
         ) : loading ? (
           <ListSkeleton variant="posters" count={view === "list" ? 5 : 8} label={null} />
         ) : !failed ? (
-          <Empty
+          <Empty figure="no-results"
             title={t("没有找到匹配的影片", "No matching titles")}
             hint={t(
               "试试更短的片名，或换个关键词。",
@@ -857,7 +856,7 @@ function ResultSet({ term, fluid }: { term: string; fluid: boolean }) {
         )}
       />
       {unavailable && (
-        <Empty title={t("此片源不可用", "This source is unavailable")} />
+        <Empty figure="sources" title={t("此片源不可用", "This source is unavailable")} />
       )}
       {sources.isError && (
         <Problem retry={() => sources.refetch()}>
@@ -934,7 +933,7 @@ export function SearchView({ site }: { site: Site }) {
           ) : (
             !history.isPending && !history.data?.length && (
               <div className="search-help">
-                <SearchIcon size={26} />
+                <HairlineFigure scene="lookup" />
                 <p>
                   {t(
                     "输入片名，同时搜索已启用的影视源。",
@@ -951,102 +950,16 @@ export function SearchView({ site }: { site: Site }) {
   );
 }
 
-function WatchHistory({
-  films,
-  rows,
-  timeline,
-  manage,
-  remove,
-}: {
-  films: Film[];
-  rows: Collection;
-  timeline: boolean;
-  manage: boolean;
-  remove: (key: string) => void;
-}) {
-  const t = useText();
-  const available = useEnabledSourceKeys("playback");
-  const [limit, setLimit] = useTabListLimit(48);
-  const locale = t("zh-CN", "en-US");
-  const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "full" });
-  const timeFormat = new Intl.DateTimeFormat(locale, { timeStyle: "short", ...(!timeline && { dateStyle: "short" }) });
-  const days = new Map<string, { date?: Date; items: { key: string; film: Film; record: Saved; time?: Date }[] }>();
-  for (const film of films.slice(0, limit)) {
-    const key = `${film.source}+${film.id}`;
-    const record = rows[key];
-    if (!record) continue;
-    const parsed = new Date(record.save_time);
-    const time = record.save_time > 0 && Number.isFinite(parsed.getTime()) ? parsed : undefined;
-    const day = timeline ? (time?.toDateString() ?? "unknown") : "list";
-    let group = days.get(day);
-    if (!group) {
-      group = { date: time, items: [] };
-      days.set(day, group);
-    }
-    group.items.push({ key, film, record, time });
-  }
-  return (
-    <div className={timeline ? "watch-history watch-timeline" : "watch-history watch-list"}>
-      {[...days].map(([day, group]) => (
-        <section key={day} className="watch-day">
-          {timeline && <h2>{group.date ? dateFormat.format(group.date) : t("日期未知", "Unknown date")}</h2>}
-          <ol>
-            {group.items.map(({ key, film, record, time }) => {
-              const canPlay = available?.has(film.source);
-              const { total_time: duration = 0, play_time: position } = record;
-              const progress = duration > 0 && typeof position === "number" && Number.isFinite(position)
-                ? Math.min(100, Math.max(0, Math.round((position / duration) * 100)))
-                : undefined;
-              const details = [film.remarks, film.source_name, progress != null && t(`已看 ${progress}%`, `${progress}% watched`)].filter(Boolean).join(" · ");
-              const copy = (
-                <>
-                  <Poster film={film} />
-                  <div className="watch-copy">
-                    <strong>{film.title}</strong>
-                    {details && <small>{details}</small>}
-                    {!canPlay && <small>{t("片源不可用", "Source unavailable")}</small>}
-                  </div>
-                </>
-              );
-              return (
-                <li key={key}>
-                  {time && <time dateTime={time.toISOString()}>{timeFormat.format(time)}</time>}
-                  <div className="watch-entry">
-                    {canPlay ? (
-                      <Link className="watch-card" to={filmLink(film)} state={{ autoplay: true }}>{copy}</Link>
-                    ) : (
-                      <div className="watch-card">{copy}</div>
-                    )}
-                    {manage && (
-                      <Button className="icon-btn" aria-label={t(`移除 ${film.title}`, `Remove ${film.title}`)} onPress={() => remove(key)}>
-                        <Trash2 size={17} aria-hidden />
-                      </Button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        </section>
-      ))}
-      {films.length > limit && (
-        <Button className="secondary" onPress={() => setLimit((count) => count + 48)}>
-          {t("显示更早记录", "Show earlier history")}
-        </Button>
-      )}
-    </div>
-  );
+export function Personal({ kind }: { kind: "favorites" | "playrecords" }) {
+  return kind === "playrecords" ? <WatchHistoryPage /> : <Favorites />;
 }
 
-export function Personal({ kind }: { kind: "favorites" | "playrecords" }) {
+function Favorites() {
   const t = useText(),
-    history = kind === "playrecords",
-    url = "/api/" + kind,
+    url = "/api/favorites",
     rows = useApi<Collection>(url),
     [manage, setManage] = useState(false),
     [error, setError] = useState("");
-  const [params, setParams] = useSearchParams();
-  const timeline = params.get("view") !== "list";
   const films = useSavedFilms(rows.data);
   async function remove(key: string) {
     try {
@@ -1058,29 +971,11 @@ export function Personal({ kind }: { kind: "favorites" | "playrecords" }) {
   }
   return (
     <>
-      <div className={`page-intro${history ? " watch-intro" : ""}`}>
-        <h1>
-          {history
-            ? t("观看历史", "Watch history")
-            : t("我的收藏", "Favorites")}
-        </h1>
+      <div className="page-intro">
+        <h1>{t("我的收藏", "Favorites")}</h1>
         {!!films.length && (
-          <div className="inline-actions watch-view-actions">
-            {!history && !manage && <PosterViewButton />}
-            {history && (
-              <div className="watch-view-switch" role="group" aria-label={t("观看历史视图", "Watch history view")}>
-                <Button aria-pressed={timeline} onPress={() => setParams((current) => {
-                  const next = new URLSearchParams(current);
-                  next.delete("view");
-                  return next;
-                }, { preventScrollReset: true })}>{t("时间线", "Timeline")}</Button>
-                <Button aria-pressed={!timeline} onPress={() => setParams((current) => {
-                  const next = new URLSearchParams(current);
-                  next.set("view", "list");
-                  return next;
-                }, { preventScrollReset: true })}>{t("列表", "List")}</Button>
-              </div>
-            )}
+          <div className="inline-actions">
+            {!manage && <PosterViewButton />}
             <Button className="secondary" onPress={() => setManage(!manage)}>
               {manage ? <Check size={16} aria-hidden /> : <Trash2 size={16} aria-hidden />}
               {manage ? t("完成", "Done") : t("管理", "Manage")}
@@ -1090,30 +985,11 @@ export function Personal({ kind }: { kind: "favorites" | "playrecords" }) {
       </div>
       {error && <Problem>{error}</Problem>}
       {rows.isPending ? (
-        <ListSkeleton variant={history || manage ? "rows" : "posters"} />
+        <ListSkeleton variant={manage ? "rows" : "posters"} />
       ) : rows.isError ? (
         <Problem retry={() => rows.refetch()}>{message(rows.error)}</Problem>
       ) : !films.length ? (
-        <Empty
-          title={
-            history
-              ? t("暂无观看记录", "No watch history yet")
-              : t("还没有收藏影片", "No favorites yet")
-          }
-          hint={
-            history
-              ? t(
-                  "播放影片后，可在此继续观看。",
-                  "Resume titles here after you start watching.",
-                )
-              : t(
-                  "在播放页点击收藏，即可把影片加入片单。",
-                  "Save titles from the player to find them here.",
-                )
-          }
-        />
-      ) : history && rows.data ? (
-        <WatchHistory films={films} rows={rows.data} timeline={timeline} manage={manage} remove={remove} />
+        <Empty figure="favorites" title={t("还没有收藏影片", "No favorites yet")} hint={t("在播放页点击收藏，即可把影片加入片单。", "Save titles from the player to find them here.")} />
       ) : !manage ? (
         <Grid films={films} />
       ) : (

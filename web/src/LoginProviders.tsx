@@ -161,7 +161,7 @@ export default function LoginProviders() {
     {list.isError && <Problem retry={list.refetch}>{message(list.error)}</Problem>}
     {list.data && <>
       {!list.data.site && <Problem>{t("配置 HTTPS 站点地址（SITE_BASE）后，提供商才能接收登录回调。", "Set the HTTPS site address (SITE_BASE) to receive sign-in callbacks.")}</Problem>}
-      {!list.data.providers.length ? <Empty title={t("尚未配置登录提供商", "No login providers configured")} /> : <ul>
+      {!list.data.providers.length ? <Empty figure="access" title={t("尚未配置登录提供商", "No login providers configured")} /> : <ul>
         {list.data.providers.map((provider) => <li key={provider.id}>
           <div>
             <h3>{localizedOidcName(provider.name)}</h3>

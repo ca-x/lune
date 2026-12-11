@@ -8,6 +8,7 @@
 }
 .loading-mascot[data-size="medium"] { inline-size: 2.5rem; }
 .loading-mascot[data-size="large"] { inline-size: clamp(4.45rem, 8vw, 5.5rem); }
+.loading-mascot[data-size="scene"] { inline-size: 100%; }
 .loading-mascot > span {
   position: absolute;
   inset-block-start: calc(-100% * 235 / 240);
@@ -18,8 +19,16 @@
   transform: translateX(calc(-100% * 6 / 2172));
 }
 @media (prefers-reduced-motion: no-preference) {
-  .loading-mascot > span {
+  .loading-mascot:not([data-greeting]) > span {
     animation: mascot-wave 1.38s steps(1, end) 3;
+  }
+  .loading-mascot[data-greeting="wave"] > span {
+    animation: mascot-wave 1.02s steps(1, end);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading-mascot[data-greeting="wave"] > span {
+    transform: translateX(calc(-100% * 246 / 2172));
   }
 }
 /* Match the original sheet's uneven gutters without shifting the viewport. */

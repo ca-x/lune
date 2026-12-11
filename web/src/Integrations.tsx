@@ -1,7 +1,7 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import './integrations.css';
-import { Problem, Waiting } from './ui';
+import { Empty, Problem, Waiting } from './ui';
 import { ListSkeleton } from './ListSkeleton';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -14,8 +14,6 @@ import {
   FolderOpen,
   RadioTower,
   TvMinimalPlay,
-  Library,
-  Monitor,
   QrCode,
   Search,
 } from 'lucide-react';
@@ -118,22 +116,6 @@ function Feedback({
   if (error instanceof DOMException && error.name === 'TimeoutError')
     message = t('媒体服务响应超时，请重试。', 'The media server took too long to respond. Try again.');
   return <Problem retry={retry}>{message}</Problem>;
-}
-
-function Empty({ title, hint, device = false, action }: { title: string; hint?: string; device?: boolean; action?: ReactNode }) {
-  const Icon = device ? Monitor : Library;
-  return (
-    <div className="empty">
-      <span className="empty-mark" aria-hidden>
-        <Icon size={26} />
-      </span>
-      <div>
-        <h2>{title}</h2>
-        {hint && <p>{hint}</p>}
-        {action}
-      </div>
-    </div>
-  );
 }
 
 function SearchBox({ value, submit }: { value: string; submit: (value: string) => void }) {
@@ -493,7 +475,7 @@ function Emby() {
   if (!allowed.size && permissions?.emby.available)
     return (
       <section className="int-section">
-        <Empty title={t('Emby 服务器均已停用', 'All Emby servers are off')} />
+        <Empty figure="cloud" title={t('Emby 服务器均已停用', 'All Emby servers are off')} />
         <Link className="text-action" to="/plugins">
           {t('查看插件设置', 'View plugin settings')}
         </Link>
@@ -506,7 +488,7 @@ function Emby() {
 function NoEmbyServers() {
   const t = useText();
   return (
-    <Empty
+    <Empty figure="cloud"
       title={t('尚未连接 Emby', 'No Emby servers connected')}
       hint={t(
         '请管理员在站点配置中添加 Emby 服务器、用户 ID 和 API 密钥。',
@@ -703,8 +685,7 @@ function TVBox() {
   if (!status || result.isError) return <Feedback error={result.error} retry={result.refetch} />;
   if (!status.enabled || !config)
     return (
-      <Empty
-        device
+      <Empty figure="devices"
         title={t('电视订阅尚未启用', 'TVBox subscription is off')}
         action={owner ? settings : undefined}
         hint={owner ? t('启用电视订阅后，可在此连接电视或机顶盒。', 'Enable TVBox subscription to connect a TV or streaming box here.') : t(

@@ -706,9 +706,9 @@ function Browser({
   if ((id === 'shortdrama' || id === 'douban') && !permissions) {
     return plugins.isError ? <Problem retry={() => void plugins.refetch()}>{localizedError(plugins.error, t)}</Problem> : <DiscoveryListSkeleton provider={id} t={t} />;
   }
-  if (id === 'douban' && !douban) return <Empty title={t('豆瓣片单未启用', 'Douban catalog is off')} action={<Link className="text-action" to="/plugins">{t('打开插件页', 'Open plugins')}</Link>}/>;
+  if (id === 'douban' && !douban) return <Empty figure="discovery" title={t('豆瓣片单未启用', 'Douban catalog is off')} action={<Link className="text-action" to="/plugins">{t('打开插件页', 'Open plugins')}</Link>}/>;
   if (id === 'shortdrama' && !cms?.size) {
-    return <Empty title={t('服务未启用', 'Provider unavailable')} hint={t('当前账号没有已启用的影视源。', 'This account has no enabled video sources.')} />;
+    return <Empty figure="discovery" title={t('服务未启用', 'Provider unavailable')} hint={t('当前账号没有已启用的影视源。', 'This account has no enabled video sources.')} />;
   }
   if (!info?.available) {
     const hint =
@@ -720,7 +720,7 @@ function Browser({
         : info?.reason === 'unconfigured'
           ? t('管理员完成服务配置后即可使用。', 'This provider needs to be configured by the administrator.')
           : t('管理员已关闭此服务。', 'The administrator has turned this provider off.');
-    return <Empty title={t('服务未启用', 'Provider unavailable')} hint={hint} />;
+    return <Empty figure="discovery" title={t('服务未启用', 'Provider unavailable')} hint={hint} />;
   }
   const name = t(names[id][0], names[id][1]);
   const listing = data.error instanceof ApiError && data.error.status < 500 ? undefined : data.data;
@@ -752,7 +752,7 @@ function Browser({
     results = (
       <>
         {items.length === 0 ? (
-          <Empty
+          <Empty figure="discovery"
             title={t('没有找到结果', 'No results found')}
             hint={t('试试其他条件或关键词。', 'Try a different filter or search term.')}
           />

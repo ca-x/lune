@@ -1,89 +1,4 @@
-.watch-history {
-  max-inline-size: 54rem;
-  margin-inline: auto;
-}
-.watch-day + .watch-day {
-  margin-block-start: 1.6rem;
-}
-.watch-day h2 {
-  font-size: 1.1rem;
-  font-weight: 650;
-  margin-block: 0 0.6rem;
-}
-.watch-day ol {
-  list-style: none;
-  margin: 0;
-  border-inline-start: 1px solid var(--line);
-  padding-inline-start: clamp(0.85rem, 2.4vw, 1.45rem);
-}
-.watch-day li {
-  display: grid;
-  position: relative;
-  grid-template-columns: minmax(0, 5.1rem) minmax(0, 1fr);
-  align-items: start;
-  column-gap: 0.85rem;
-  padding-block: 0.45rem;
-}
-.watch-timeline .watch-day li::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: calc(-1 * clamp(0.85rem, 2.4vw, 1.45rem) - 4px);
-  inset-block-start: 1.15rem;
-  inline-size: 7px;
-  block-size: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.watch-day time {
-  padding-block-start: 0.3rem;
-  color: var(--muted);
-  font-size: 0.86rem;
-}
-.watch-entry {
-  grid-column: 2;
-  min-inline-size: 0;
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  border-block-end: 1px solid var(--line);
-  padding-block-end: 0.7rem;
-}
-.watch-entry > button {
-  flex: none;
-}
-.watch-card {
-  min-inline-size: 0;
-  display: grid;
-  flex: 1;
-  grid-template-columns: clamp(2.35rem, 7vw, 3.5rem) minmax(0, 1fr);
-  align-items: center;
-  gap: 0.7rem;
-  border-radius: 0.55rem;
-}
-.watch-card .poster {
-  border-radius: 0.45rem;
-}
-.watch-copy {
-  display: grid;
-  gap: 0.22rem;
-  overflow-wrap: anywhere;
-}
-.watch-copy small {
-  color: var(--muted);
-}
-.watch-history > button {
-  margin-block-start: 1.25rem;
-}
-@media (max-width: 35rem) {
-  .watch-day li {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 0.35rem;
-  }
-  .watch-entry {
-    grid-column: 1;
-  }
-}
-
+.watch-history,
 .watch-intro {
   max-inline-size: 54rem;
   margin-inline: auto;
@@ -107,13 +22,190 @@
   background: var(--accent-fill);
   color: var(--on-accent);
 }
-.watch-list ol {
-  border: 0;
+.watch-day + .watch-day {
+  margin-block-start: 1.75rem;
+}
+.watch-day h2 {
+  font-size: 1rem;
+  font-weight: 650;
+  margin-block: 0 0.65rem;
+}
+.watch-day > ol {
+  display: grid;
+  gap: 0.65rem;
+  list-style: none;
+  margin: 0;
   padding: 0;
 }
-@media (min-width: 35.01rem) {
-  .watch-list li {
-    grid-template-columns: minmax(0, 8rem) minmax(0, 1fr);
+.watch-timeline .watch-day > ol {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: clamp(0.8rem, 2.4vw, 1.45rem);
+}
+.watch-day > ol > li {
+  display: grid;
+  position: relative;
+  grid-template-columns: 5rem minmax(0, 1fr);
+  align-items: start;
+  gap: 0.35rem 0.8rem;
+}
+.watch-list .watch-day > ol > li {
+  grid-template-columns: 8rem minmax(0, 1fr);
+}
+.watch-timeline .watch-day > ol > li::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(-1 * clamp(0.8rem, 2.4vw, 1.45rem) - 4px);
+  inset-block-start: 1.08rem;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.watch-item-time {
+  padding-block-start: 0.7rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+.watch-entry {
+  grid-column: 2;
+  min-inline-size: 0;
+  border: 1px solid var(--line);
+  border-radius: 0.82rem;
+  background: var(--panel);
+}
+.watch-entry-main {
+  display: flex;
+  align-items: center;
+  border-radius: inherit;
+}
+.watch-card {
+  min-inline-size: 0;
+  flex: 1;
+  display: grid;
+  grid-template-columns: clamp(2.65rem, 8vw, 3.4rem) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem;
+  border-radius: inherit;
+}
+.watch-card .poster {
+  border-radius: 0.45rem;
+}
+.watch-card .poster-play {
+  display: none;
+}
+.watch-copy {
+  display: grid;
+  gap: 0.18rem;
+  overflow-wrap: anywhere;
+}
+.watch-copy strong {
+  font-size: clamp(0.97rem, 2.5vw, 1.08rem);
+  line-height: 1.3;
+}
+.watch-copy small,
+.watch-sources small {
+  color: var(--muted);
+}
+.watch-episode {
+  font-size: 0.88rem;
+  line-height: 1.35;
+}
+.watch-copy progress {
+  inline-size: min(100%, 13rem);
+  block-size: 0.28rem;
+  margin-block-start: 0.15rem;
+  accent-color: var(--accent-fill);
+}
+.watch-play {
+  display: grid;
+  place-items: center;
+  inline-size: 2.45rem;
+  block-size: 2.45rem;
+  border: 1px solid var(--line);
+  color: var(--accent);
+  border-radius: 50%;
+}
+.watch-card:is(:hover, :focus-visible) .watch-play {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+.watch-remove {
+  flex: none;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  margin-inline-end: 0.45rem;
+}
+.watch-sources {
+  margin-inline: 0.6rem;
+  border-block-start: 1px solid var(--line);
+}
+.watch-sources summary {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-block-size: 44px;
+  inline-size: fit-content;
+  padding-inline: 0.3rem 0.6rem;
+  border-radius: 0.45rem;
+  color: var(--text);
+  font-size: 0.86rem;
+  list-style: none;
+  cursor: pointer;
+}
+.watch-sources summary::-webkit-details-marker {
+  display: none;
+}
+.watch-sources[open] summary svg {
+  transform: rotate(90deg);
+}
+.watch-sources ul {
+  display: grid;
+  gap: 0.15rem;
+  list-style: none;
+  margin: 0;
+  padding: 0 0.25rem 0.5rem;
+}
+.watch-sources li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-block-start: 1px solid var(--line);
+}
+.watch-sources li > :is(a, div) {
+  display: grid;
+  align-content: center;
+  gap: 0.16rem;
+  flex: 1;
+  min-block-size: 44px;
+  min-inline-size: 0;
+  padding: 0.35rem 0.4rem;
+  overflow-wrap: anywhere;
+}
+.watch-sources small {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.65rem;
+  font-variant-numeric: tabular-nums;
+}
+.watch-earlier {
+  margin-block-start: 1.25rem;
+}
+@media (max-width: 35rem) {
+  .watch-day > ol > li,
+  .watch-list .watch-day > ol > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .watch-entry {
+    grid-column: 1;
+  }
+  .watch-item-time {
+    padding-block-start: 0;
+  }
+  .watch-timeline .watch-day > ol > li::before {
+    inset-block-start: 0.4rem;
   }
 }
 @media (forced-colors: active) {

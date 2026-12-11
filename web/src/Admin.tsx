@@ -284,7 +284,7 @@ function SourceSetup({ config, edit, mode, saved }: {
             ))}
           </select>
         </label>
-      ) : <Empty title={t("暂无站点 CMS 播放源", "No site CMS sources configured")} />)}
+      ) : <Empty figure="sources" title={t("暂无站点 CMS 播放源", "No site CMS sources configured")} />)}
       {(adding || source) && <form className="source-form cms-source-form" key={selected} onSubmit={(e) => {
         e.preventDefault();
         const form = e.currentTarget;

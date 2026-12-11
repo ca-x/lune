@@ -51,12 +51,14 @@ export type Saved = {
   year: string;
   save_time: number;
   index?: number;
+  episode_label?: string;
   play_time?: number;
   total_time?: number;
   total_episodes: number;
   search_title?: string;
 };
 export type Collection = Record<string, Saved>;
+export const watchHistoryPath = "/api/playrecords?history=true";
 export type Listing = {
   items: Film[];
   source: Source;
@@ -143,13 +145,13 @@ export type MediaVersion = { record: Saved | null; revision: string };
 export function versionPath(collection: string, key: string) {
   return query(collection, { key, versioned: "true" });
 }
-export async function deleteMedia(collection: string, key: string) {
+export async function deleteMedia(collection: string, key: string, episode?: number) {
   const operationId = Array.from(
     crypto.getRandomValues(new Uint32Array(4)),
     (value) => value.toString(16).padStart(8, "0"),
   ).join("");
   const expectedUser = client.getQueryData<Session>(["/api/session"])?.username;
-  await api(query(collection, { key, operationId, expectedUser }), {
+  await api(query(collection, { key, episode, operationId, expectedUser }), {
     method: "DELETE",
   });
   await client.invalidateQueries({ queryKey: [versionPath(collection, key)] });
@@ -176,21 +178,22 @@ export function filmLink(film: Pick<Film, "id" | "source">) {
 export function savedFilms(data?: Collection): Film[] {
   return Object.entries(data || {})
     .sort((a, b) => b[1].save_time - a[1].save_time)
-    .map(([key, record]) => {
-      const sep = key.indexOf("+");
-      return {
-        source: key.slice(0, sep),
-        id: key.slice(sep + 1),
-        source_name: record.source_name,
-        title: record.title,
-        poster: record.cover || record.poster || "",
-        poster_source: record.cover_source,
-        year: record.year,
-        remarks: record.index
-          ? text(`第 ${record.index} 集`, `Episode ${record.index}`)
-          : undefined,
-      };
-    });
+    .map(([key, record]) => savedFilm(key, record));
+}
+export function savedFilm(key: string, record: Saved): Film {
+  const sep = key.indexOf("+");
+  return {
+    source: key.slice(0, sep),
+    id: key.slice(sep + 1),
+    source_name: record.source_name,
+    title: record.title,
+    poster: record.cover || record.poster || "",
+    poster_source: record.cover_source,
+    year: record.year,
+    remarks: record.index
+      ? text(`第 ${record.index} 集`, `Episode ${record.index}`)
+      : undefined,
+  };
 }
 export function message(error: unknown) {
   if (error instanceof ApiError) return localizedError(error.message, error.status);

@@ -219,6 +219,8 @@ async fn contract(uri: &str) {
         assert_eq!(get(&app, path, &alice).await["home+1"]["save_time"], 202);
     }
     versioned_deletes(&app, &bob).await;
+    let other_device = cookie("bob").await;
+    concurrent_episode_history(&app, db, &bob, &other_device).await;
     let stats = "/api/user/my-stats";
     let before = get(&app, stats, &alice).await;
     assert_eq!(before["totalWatchTime"], 50.0);
@@ -247,6 +249,10 @@ async fn contract(uri: &str) {
     assert_eq!(get(&app, stats, &alice).await["totalWatchTime"], 40.0);
     let allowed_emby = playback_rules(&app, &owner, &staff, &alice, &bob).await;
     view_choices(&app, &owner, &staff, &alice, &bob).await;
+    let history_entries = storage::items(db, "alice", super::super::watch_history::KIND)
+        .await
+        .unwrap();
+    assert!(!history_entries.is_empty());
     let backup = call(
         &app,
         Method::POST,
@@ -302,6 +308,12 @@ async fn contract(uri: &str) {
     )
     .await;
     let fresh_cookie = cookie("alice").await;
+    assert_eq!(
+        storage::items(db, "alice", super::super::watch_history::KIND)
+            .await
+            .unwrap(),
+        history_entries
+    );
     assert_eq!(
         get(&app, ALICE_VIEWS, &fresh_cookie).await,
         json!({"catalogView":"standard","playerView":"standard"})
@@ -704,6 +716,98 @@ async fn versioned_deletes(app: &Router, user: &str) {
     save("home+fast", &fresh, stamp + 10, S::PRECONDITION_FAILED).await;
     let fresh = get(app, &version("home+queued"), user).await["revision"].clone();
     save("home+queued", &fresh, stamp - 300_000, S::OK).await;
+}
+
+async fn concurrent_episode_history(
+    app: &Router,
+    db: &sea_orm::DatabaseConnection,
+    first_device: &str,
+    second_device: &str,
+) {
+    use axum::http::StatusCode as S;
+    let path = "/api/playrecords";
+    let history = "/api/playrecords?history=true";
+    let media = "home+concurrent";
+    let base = now() + 1_000;
+    let record = |index, at, position| {
+        json!({
+            "title":"The Tides","source_name":"Home","index":index,
+            "total_episodes":4,"save_time":at,"play_time":position
+        })
+    };
+    storage::put(db, "bob", "record", media, record(1, base, 30))
+        .await
+        .unwrap();
+    let media_query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("key", media)
+        .finish();
+    let resume = format!("{path}?{media_query}&versioned=true");
+    let revision = get(app, &resume, first_device).await["revision"].clone();
+    let save = |second, index, at, position, status| {
+        let device = if second { second_device } else { first_device };
+        let body = json!({"key":media,"revision":revision,"record":record(index, at, position)});
+        // The two sessions use the same account and can reach the server in either order.
+        call(app, Method::POST, path, device, body, status)
+    };
+    tokio::join!(
+        save(false, 2, base + 1, 51, S::OK),
+        save(true, 3, base + 2, 83, S::OK)
+    );
+    save(true, 2, base - 1, 1, S::OK).await;
+    let history_rows = |data: Value| {
+        data.as_object()
+            .unwrap()
+            .values()
+            .filter(|row| row["media_key"] == media)
+            .map(|row| {
+                (
+                    row["index"].as_u64().unwrap(),
+                    row["play_time"].as_u64().unwrap(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(
+        history_rows(get(app, history, second_device).await),
+        [(1, 30), (2, 51), (3, 83)].into()
+    );
+    assert_eq!(get(app, &resume, first_device).await["record"]["index"], 3);
+
+    let delete = format!("{path}?{media_query}&episode=3&operationId=history-episode");
+    call(
+        app,
+        Method::DELETE,
+        &delete,
+        first_device,
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    call(
+        app,
+        Method::DELETE,
+        &delete,
+        second_device,
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    save(true, 3, base + 3, 90, S::PRECONDITION_FAILED).await;
+    assert_eq!(
+        history_rows(get(app, history, first_device).await),
+        [(1, 30), (2, 51)].into()
+    );
+    assert_eq!(get(app, &resume, second_device).await["record"]["index"], 2);
+    call(
+        app,
+        Method::DELETE,
+        &format!("{path}?{media_query}"),
+        second_device,
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    assert!(history_rows(get(app, history, first_device).await).is_empty());
 }
 
 async fn restore_with_queued_write(

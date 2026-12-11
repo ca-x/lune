@@ -107,7 +107,7 @@ export function SourcePreferences({ kind = "playback", standalone = false }: { k
       ) : list.isError ? (
         <Problem retry={list.refetch}>{message(list.error)}</Problem>
       ) : !sources.length ? (
-        <Empty title={kind === "iptv" ? t("暂无可配置的直播源", "No live TV sources available") : t("暂无可配置的播放源", "No playback sources available")} />
+        <Empty figure={kind === "iptv" ? "live" : "sources"} title={kind === "iptv" ? t("暂无可配置的直播源", "No live TV sources available") : t("暂无可配置的播放源", "No playback sources available")} />
       ) : (
         <>
           <div className="playback-bulk">

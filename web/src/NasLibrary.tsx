@@ -176,7 +176,7 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
   }
   if (!sources.length)
     return (
-      <Empty
+      <Empty figure="storage"
         title={t("还没有存储连接", "No storage connections yet")}
         hint={
           owner
@@ -200,7 +200,7 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
     );
   if (!source)
     return (
-      <Empty
+      <Empty figure="storage"
         title={t("此来源不可用", "Source unavailable")}
         action={
           <Link className="text-action" to="/nas">
@@ -335,7 +335,7 @@ function Files({ sources, owner }: { sources: Source[]; owner: boolean }) {
                   })}
                 </ul>
               ) : (
-                <Empty
+                <Empty figure="storage"
                   title={
                     term || filtered
                       ? t("没有匹配的条目", "No matching items")
@@ -462,7 +462,7 @@ export default function NasLibrary() {
           <ListSkeleton label={t("正在加载 本地片库…", "Loading local library…")} />
         )
       ) : !enabled ? (
-        <Empty
+        <Empty figure="storage"
           title={t("本地片库未启用", "Local library is off")}
           hint={t(
             "在插件页启用后即可浏览。",

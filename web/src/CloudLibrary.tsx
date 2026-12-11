@@ -65,7 +65,7 @@ function Browser({ kind, user, instance, selector }: { kind: CloudLibraryKind; u
       {items.isPending ? <ListSkeleton label={t("正在加载文件…", "Loading files…")} /> : items.isError ? <Problem retry={expiredPath ? undefined : items.refetch}>
         {expiredPath ? t("目录已变更，请返回根目录。", "This folder has changed. Return to the root folder.") : message(items.error)}
       </Problem> : <>
-        {!items.data.items.length ? <Empty title={t("此页没有文件夹或视频", "No folders or videos on this page")} /> :
+        {!items.data.items.length ? <Empty figure="cloud" title={t("此页没有文件夹或视频", "No folders or videos on this page")} /> :
           <ul className="cloud-library-list" role="list">
             {items.data.items.map((item) => <li key={item.id ?? item.name}>
               <Button className="cloud-library-item" onPress={() => {
@@ -148,7 +148,7 @@ function Library({ kind, user, embedded, availableInstanceIds }: Options & { use
         selected={instance} choose={select} changed={changed} />}
       {instance ? <Browser key={`${instance}:${revision}`} kind={kind} user={user} instance={instance} selector={selector} />
         : selector && <div className="cloud-library-toolbar">{selector}</div>}
-      {!instance && (!managesAccounts || instances.length > 0) && <Empty title={selected
+      {!instance && (!managesAccounts || instances.length > 0) && <Empty figure="cloud" title={selected
         ? t("该账号不可用", "This account is unavailable")
         : t("没有可访问的影库", "No libraries available")} />}
     </>
@@ -166,7 +166,7 @@ export default function CloudLibrary({ kind, embedded = false, availableInstance
       {changed ? <DownloadAccountChanged /> : list.isPending ? <CloudLibraryInstancesSkeleton kind={kind} /> : list.isError ? <Problem retry={list.refetch}>{message(list.error)}</Problem>
         : permissions?.enabled.has(kind) ? <Library key={JSON.stringify([user, kind, embedded])} kind={kind} user={user} embedded={embedded}
           availableInstanceIds={availableInstanceIds} />
-        : <Empty title={t("此影库插件尚未启用", "This library plugin is disabled")}
+        : <Empty figure="cloud" title={t("此影库插件尚未启用", "This library plugin is disabled")}
           action={<Link className="text-action" to="/plugins">{t("打开插件", "Open plugins")}</Link>} />}
     </div>
   );

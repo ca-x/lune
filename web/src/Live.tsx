@@ -403,7 +403,7 @@ export default function Live() {
           </div>
         )}
         {!matches.length && (
-          <Empty
+          <Empty figure="live"
             title={
               favoritesOnly &&
               !channels.some((channel) =>
@@ -499,9 +499,9 @@ export default function Live() {
           {message(sources.error)}
         </Problem>
       ) : !source && sources.available ? (
-        <Empty title={t("直播源均已停用", "All live TV sources are off")} />
+        <Empty figure="live" title={t("直播源均已停用", "All live TV sources are off")} />
       ) : !source ? (
-        <Empty
+        <Empty figure="live"
           title={t("暂无直播源", "No live sources")}
           hint={t(
             "添加直播订阅后，可在这里收看频道。",

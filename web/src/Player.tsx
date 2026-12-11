@@ -274,6 +274,7 @@ function Watch({
       revision,
       save_time: Date.now(),
       index: episode,
+      episode_label: film.episodes_titles?.[episode - 1]?.trim().slice(0, 256),
       play_time: Math.floor(seconds),
       total_time: Math.floor(duration),
     });
@@ -549,7 +550,7 @@ function Watch({
               onProgress={savePosition}
             />
           ) : (
-            <Empty title={t("暂无可播放的剧集", "No playable episodes")} />
+            <Empty figure="playback" title={t("暂无可播放的剧集", "No playable episodes")} />
           )}
       </PlayerStage>
       {!provisional && episodes.length > 1 && (

@@ -301,7 +301,7 @@ export default function PluginsPage() {
       ) : list.isError ? (
         <Problem retry={list.refetch}>{message(list.error)}</Problem>
       ) : !entries.length ? (
-        <Empty title={t("暂无可用插件", "No plugins available")} />
+        <Empty figure="plugins" title={t("暂无可用插件", "No plugins available")} />
       ) : (
         groups.map(({ kind, label, Icon }) => {
           const rows = entries.filter(

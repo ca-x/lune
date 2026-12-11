@@ -454,6 +454,9 @@ async fn restore_checked(
             crate::catalog::personal::KIND => {
                 crate::catalog::personal::valid_backup_entry(&item.key, &item.value)
             }
+            super::watch_history::KIND => {
+                super::watch_history::valid_backup(&item.key, &item.value)
+            }
             "stats" | "favorite" | "record" | "skip" | "episode_skip" | "reminder" => {
                 item.value.is_object()
             }

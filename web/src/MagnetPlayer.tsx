@@ -682,7 +682,7 @@ export default function MagnetPlayer() {
           <Waiting />
         )
       ) : !permissions.enabled.has("magnet-player") ? (
-        <Empty
+        <Empty figure="playback"
           title={t("磁力播放器未启用", "Magnet player is off")}
           hint={t(
             "在插件页启用后即可从磁力链接播放视频。",

@@ -454,7 +454,7 @@ export default function Connections() {
       ) : list.isError ? (
         <Problem retry={list.refetch}>{explain(list.error)}</Problem>
       ) : !list.data.sources.length ? (
-        <Empty
+        <Empty figure="storage"
           title={t("还没有存储连接", "No storage connections yet")}
           hint={t(
             "添加 SMB、WebDAV 或服务器已挂载的目录，然后扫描文件。",

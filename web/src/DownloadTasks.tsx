@@ -7,7 +7,7 @@ import { downloadApi } from "./DownloadAction";
 import IdentityDialog from "./IdentityDialog";
 import { ListSkeleton } from "./ListSkeleton";
 import { useLang, useText } from "./preferences";
-import { Button, Problem } from "./ui";
+import { Button, Empty, Problem } from "./ui";
 import {
   cachePercent,
   cachePlayLink,
@@ -121,7 +121,7 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
               {Number.isFinite(task.at) && Math.abs(task.at) <= 8.64e15 && <small>{date.format(task.at)}</small>}</div>
           </li>;
         })}
-      </ul> : <p className="download-empty">{t("暂无远程投递。", "No remote submissions yet.")}</p> : <>
+      </ul> : <Empty figure="cloud" title={t("暂无远程投递", "No remote submissions yet")} /> : <>
       {!hasTasks && tasksPending && <ListSkeleton label={t("正在加载下载任务…", "Loading download tasks…")} />}
       {serverEnabled && cache.isError && <Problem retry={cache.refetch}>{cacheProblem(cache.error, t)}</Problem>}
       {hasTasks ? <ul className="download-task-list" role="list">
@@ -136,7 +136,7 @@ export default function DownloadTasks({ user, serverEnabled }: { user: string; s
             {job.status !== "running" && job.status !== "queued" && <Button className="secondary" disabled={busy} onPress={() => remove(job)}>{t("删除", "Delete")}</Button>}
           </div>
         </li>)}
-      </ul> : !tasksPending && (!serverEnabled || cache.isSuccess) && <p className="download-empty">{selected === "done" ? t("暂无已完成的下载。", "No completed downloads yet.") : t("暂无进行中的下载。", "No downloads in progress.")}</p>}
+      </ul> : !tasksPending && (!serverEnabled || cache.isSuccess) && <Empty figure="downloads" title={selected === "done" ? t("暂无已完成的下载", "No completed downloads yet") : t("暂无进行中的下载", "No downloads in progress")} />}
     </>}
     {actionError != null && !removing && <Problem>{cacheProblem(actionError, t)}</Problem>}
     {removing && <IdentityDialog title={t("删除服务器下载", "Delete server download")} busy={busy} onDismiss={() => remove(undefined)}>

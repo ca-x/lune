@@ -186,7 +186,7 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
             </li>
           );
         })}
-      </ul> : (!unavailable || rows.length > 0) && <Empty title={search.trim() ? t("没有匹配的插件", "No matching plugins") : t("暂无可用插件", "No plugins available")} />}
+      </ul> : (!unavailable || rows.length > 0) && <Empty figure="plugins" title={search.trim() ? t("没有匹配的插件", "No matching plugins") : t("暂无可用插件", "No plugins available")} />}
       <p className="sr-only" role="status">{change.isPending ? t("正在处理插件…", "Updating plugins…") : change.isSuccess ? t("插件变更已保存", "Plugin change saved") : ""}</p>
     </section>
   );

@@ -119,12 +119,12 @@ export function CustomCollection({
     return <Navigate replace to="/discover?provider=douban" />;
   const skeleton = <ListSkeleton variant="posters" label={t("正在加载分类影片…", "Loading collection titles…")} />;
   if (!permissions) return plugins.isError ? <Problem retry={plugins.refetch}>{message(plugins.error)}</Problem> : skeleton;
-  if (!douban) return <Empty title={t('豆瓣片单未启用', 'Douban catalog is off')} action={<Link className="text-action" to="/plugins">{t('打开插件页', 'Open plugins')}</Link>}/>;
+  if (!douban) return <Empty figure="discovery" title={t('豆瓣片单未启用', 'Douban catalog is off')} action={<Link className="text-action" to="/plugins">{t('打开插件页', 'Open plugins')}</Link>}/>;
   if (loading) return skeleton;
   if (!category)
     return (
       <>
-        <Empty
+        <Empty figure="discovery"
           title={t("未找到此分类", "Collection unavailable")}
           action={
             <Link className="text-action" to="/">
@@ -194,7 +194,7 @@ export function CustomCollection({
               ))}
             </div>
           ) : (
-            <Empty title={t("暂无影片", "No titles yet")} />
+            <Empty figure="discovery" title={t("暂无影片", "No titles yet")} />
           ))}
           {list.isError && <Problem retry={() => list.refetch()}>{message(list.error)}</Problem>}
         </>

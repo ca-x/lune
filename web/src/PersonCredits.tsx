@@ -152,7 +152,7 @@ export default function PersonCredits() {
             )}
           </>
         ) : (
-          <Empty
+          <Empty figure="discovery"
             title={t("没有找到该身份的相关影视作品", "No film or series credits found")}
             hint={t("请核对姓名，或切换演员、导演身份。", "Check the name or switch the credit role.")}
             action={<Button className="secondary" onPress={() => navigate(-1)}>{t("返回上一页", "Go back")}</Button>}

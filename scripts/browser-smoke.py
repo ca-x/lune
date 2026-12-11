@@ -336,6 +336,48 @@ def featured_titles(page):
     print('PASS  Featured title carousel, keyboard navigation and Library selection through playback', flush=True)
 
 
+def grouped_watch_history(page):
+    from playwright.sync_api import expect
+
+    base = {
+        'title': 'Harbor Report', 'year': '2026', 'total_episodes': 8,
+        'total_time': 2400, 'cover': '',
+    }
+    stamp = page.evaluate('Date.now()') + 1000
+    for source, name, episode, label, offset, position in (
+        ('fast', 'Observatory', 1, 'Arrival', 2, 100),
+        ('fast', 'Observatory', 2, 'The Crossing', 1, 320),
+        ('slow', 'Archive', 4, 'The Crossing', 0, 670),
+    ):
+        check(page.request.post('/api/playrecords', data={
+            'key': f'{source}+history-fixture',
+            'record': {**base, 'source_name': name, 'index': episode,
+                       'episode_label': label, 'save_time': stamp - offset, 'play_time': position},
+        }).ok, 'could not save grouped history fixture')
+
+    page.goto('/history')
+    cards = page.locator('.watch-card').filter(has_text='Harbor Report')
+    expect(cards).to_have_count(2)
+    latest = cards.first
+    check(parse_qs(urlsplit(latest.get_attribute('href')).query) == {
+        'source': ['slow'], 'id': ['history-fixture'], 'episode': ['4'], 't': ['670'],
+    }, 'the grouped card lost the newest source, episode or progress')
+    sources = latest.locator('xpath=../..').locator('details')
+    trigger = sources.locator('summary')
+    trigger.focus()
+    page.keyboard.press('Enter')
+    expect(sources.get_by_text('Last played', exact=True)).to_be_visible()
+    alternate = sources.get_by_role('link', name=re.compile('Observatory'))
+    expect(alternate).to_have_attribute('href', re.compile(r'source=fast.*episode=2.*t=320'))
+    page.get_by_role('button', name='List', exact=True).click()
+    expect(cards).to_have_count(2)
+    viewport = page.viewport_size
+    page.set_viewport_size({'width': 320, 'height': 780})
+    assert_layout(page, latest)
+    page.set_viewport_size(viewport)
+    print('PASS  Watch history groups sources, keeps distinct episodes and resumes each source at its own position', flush=True)
+
+
 def desktop(page, app, upstream):
     from playwright.sync_api import expect
 
@@ -438,6 +480,7 @@ def desktop(page, app, upstream):
     print('PASS  Desktop language/theme, structured site settings, progressive search, favorite and resume after restart', flush=True)
     keyboard(page)
     fullscreen_title(page)
+    grouped_watch_history(page)
 
 
 def mobile(page, app, upstream):

@@ -101,11 +101,15 @@ export function usePlaybackPoster(
 }
 
 export function useSavedFilms(collection?: Collection) {
+  return useSavedFilmArt(useMemo(() => savedFilms(collection), [collection]));
+}
+
+export function useSavedFilmArt(films: Film[]) {
   const { user, configVersion, permissions } = usePlugins();
   const allowed = permissions?.playback.keys;
   return useMemo(() => {
     let lookup: ReturnType<typeof cachedArt> | undefined;
-    return savedFilms(collection).map((film) => {
+    return films.map((film) => {
       if (!allowed?.has(film.source)) return { ...film, poster: "" };
       if (artwork(film.poster, film.poster_source || film.source, allowed))
         return film;
@@ -117,5 +121,5 @@ export function useSavedFilms(collection?: Collection) {
         poster_source: known?.source,
       };
     });
-  }, [collection, allowed, user, configVersion]);
+  }, [films, allowed, user, configVersion]);
 }

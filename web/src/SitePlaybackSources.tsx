@@ -72,7 +72,7 @@ function BulkSources({ sources, apply, busy, notice }: {
   return (
     <section className="site-source-bulk">
       <h2>{t("批量维护", "Bulk maintenance")}</h2>
-      {!sources.length ? <Empty title={t("暂无站点播放源", "No site playback sources")} /> : (
+      {!sources.length ? <Empty figure="sources" title={t("暂无站点播放源", "No site playback sources")} /> : (
         <>
           <search>
             <label>

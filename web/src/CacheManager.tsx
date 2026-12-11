@@ -4,7 +4,7 @@ import { HardDriveDownload, Pin, PinOff, Trash2 } from "lucide-react";
 import { client } from "./api";
 import { ListSkeleton } from "./ListSkeleton";
 import { useText } from "./preferences";
-import { Button, Problem } from "./ui";
+import { Button, Empty, Problem } from "./ui";
 import type { Text } from "./PlayerTools";
 import {
   cachePercent,
@@ -188,9 +188,8 @@ export default function CacheManager({ user }: { user: string }) {
           ))}
         </ul>
       ) : (
-        <p className="download-empty">
-          {t("还没有缓存。在播放器的「视频缓存」里选择剧集。", "No cached episodes yet. Pick episodes under Video cache in the player.")}
-        </p>
+        <Empty figure="storage" title={t("还没有缓存", "No cached episodes yet")}
+          hint={t("在播放器的「视频缓存」里选择剧集。", "Pick episodes under Video cache in the player.")} />
       )}
       <div className="download-instance-actions">
         {confirmClear ? (

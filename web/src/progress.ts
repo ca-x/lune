@@ -3,6 +3,7 @@ import {
   client,
   post,
   versionPath,
+  watchHistoryPath,
   type Collection,
   type Saved,
 } from "./api";
@@ -116,10 +117,10 @@ function enqueue(user: string, key: string, record: Saved) {
   } catch {
     volatile.set(name, draft);
   }
-  // Coalesce within one film and captured revision. A volatile write must
+  // Coalesce within one episode and captured revision. A volatile write must
   // never evict a durable one before the server has accepted it.
   const versions = readVersions(user, key)
-    .filter((row) => row.record.revision === record.revision)
+    .filter((row) => row.record.revision === record.revision && row.record.index === record.index)
     .sort(compare);
   const newest = versions.at(-1);
   const durable = versions
@@ -138,10 +139,8 @@ export function remember(user: string, key: string, record: Saved) {
     client.getQueryData<{ username: string }>(["/api/session"])?.username ===
     user
   )
-    client.setQueryData<Collection>(["/api/playrecords"], (data) => ({
-      ...data,
-      [key]: record,
-    }));
+    client.setQueryData<Collection>(["/api/playrecords"], (data) =>
+      (data?.[key]?.save_time ?? 0) > record.save_time ? data : { ...data, [key]: record });
   void flush(user);
 }
 export async function flush(user: string, refresh = false) {
@@ -198,6 +197,8 @@ export async function flush(user: string, refresh = false) {
     active.delete(user);
     // A save can arrive while the browser is releasing the cross-tab lock.
     if (again.delete(user)) void flush(user, refresh);
+    if (synced && client.getQueryData<{ username: string }>(["/api/session"])?.username === user)
+      void client.invalidateQueries({ queryKey: [watchHistoryPath] });
     if (
       synced &&
       refresh &&

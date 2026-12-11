@@ -281,7 +281,7 @@ export function LiveSourceSetup({
                 </details>
               </li>
             ))}
-          </ul> : <Empty title={t("暂无站点直播源", "No site live TV sources configured")} />)}
+          </ul> : <Empty figure="live" title={t("暂无站点直播源", "No site live TV sources configured")} />)}
           {error && <Problem>{error}</Problem>}
           {status && <p role="status">{status}</p>}
         </>
@@ -327,7 +327,7 @@ export function LiveSourceChecks() {
         ) : sources.isError ? (
           <Problem retry={sources.refetch}>{message(sources.error)}</Problem>
         ) : !current ? (
-          <Empty
+          <Empty figure="live"
             title={t("暂无已启用的直播源", "No enabled live TV sources")}
           />
         ) : (

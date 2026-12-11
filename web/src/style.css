@@ -594,15 +594,9 @@ html:lang(en) .brand {
   background: var(--soft);
   border-radius: 12px;
 }
-.empty-mark {
-  width: 64px;
-  height: 64px;
-  display: grid;
-  place-items: center;
-  color: var(--accent);
-  background: var(--panel);
-  border-radius: 14px;
-  flex-shrink: 0;
+.empty > div:last-child {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
 }
 .empty p,
 .first-run p {
@@ -1088,10 +1082,6 @@ html:lang(en) .brand {
   .empty {
     padding: 25px 18px;
     gap: 14px;
-  }
-  .empty-mark {
-    width: 44px;
-    height: 44px;
   }
   .first-run {
     min-height: 236px;

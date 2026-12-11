@@ -620,9 +620,18 @@ impl ChildLibrary {
         state: &AppState,
         rows: serde_json::Map<String, Value>,
     ) -> serde_json::Map<String, Value> {
+        self.filter_by_key(state, rows, |key, _| Some(key)).await
+    }
+
+    pub(crate) async fn filter_by_key(
+        &self,
+        state: &AppState,
+        rows: serde_json::Map<String, Value>,
+        media_key: impl for<'a> Fn(&'a str, &'a Value) -> Option<&'a str> + Copy,
+    ) -> serde_json::Map<String, Value> {
         use futures_util::{StreamExt, stream};
         let mut checks = stream::iter(rows.into_iter().map(|(key, value)| async move {
-            self.permits(state, &key, &value)
+            self.permits(state, media_key(&key, &value)?, &value)
                 .await
                 .then_some((key, value))
         }))

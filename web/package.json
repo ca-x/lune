@@ -1,7 +1,7 @@
 {
   "name": "lune-web",
   "private": true,
-  "version": "0.3.49",
+  "version": "0.3.50",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,6 +9,7 @@
     "check": "tsc -b"
   },
   "dependencies": {
+    "@lucasmarkes/hairline": "0.5.1",
     "@tanstack/react-query": "^5.108.4",
     "animal-island-ui": "4.0.2",
     "artplayer": "5.4.0",

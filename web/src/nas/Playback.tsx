@@ -182,7 +182,7 @@ export default function NasPlayback() {
   const canonical = id && source ? query(`/api/nas/items/${encodeURIComponent(id)}`, { source }) : "";
   const playback = useNasRead<Playback>("items", enabled === true ? canonical : "", metadata);
   if (enabled === undefined || (enabled && canonical && playback.isPending)) return <Waiting />;
-  if (!enabled || !canonical) return <Empty title={t("没有可播放的视频", "No video to play")}
+  if (!enabled || !canonical) return <Empty figure="playback" title={t("没有可播放的视频", "No video to play")}
     action={<BackToNas source={source} />} />;
   if (playback.isError) return <><BackToNas source={source} /><Problem retry={playback.refetch}>{explain(playback.error)}</Problem></>;
   if (!playback.data) return null;

@@ -295,7 +295,7 @@ export default function HlsAdSettings() {
     </header>
     {list.isError && <Problem retry={() => void list.refetch()}>{message(list.error)}</Problem>}
     {list.isPending && <Waiting />}
-    {list.isSuccess && !plugin && <Empty title={t("HLS 去广告插件不可用", "HLS ad filter unavailable")}
+    {list.isSuccess && !plugin && <Empty figure="filter" title={t("HLS 去广告插件不可用", "HLS ad filter unavailable")}
       action={<Link className="text-action" to="/plugins?tab=market">{t("打开插件市场", "Open plugin market")}</Link>} />}
     {plugin && <div className="hls-option-panel">
       <PluginSwitch key={`${user}:${plugin.id}`} user={user} plugin={plugin} label={t("启用 HLS 去广告", "Enable HLS ad filtering")}

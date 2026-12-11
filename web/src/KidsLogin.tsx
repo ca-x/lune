@@ -144,7 +144,7 @@ export default function KidsLogin({ site, profiles, redirect, adultUrl }: {
               description={t("请让家长从右上角登录并添加账号。", "Ask a grown-up to sign in above and add one.")} />
           )}
         </Card>
-        <KidsScene />
+        <KidsScene interactive />
       </main>
     </div>
   );

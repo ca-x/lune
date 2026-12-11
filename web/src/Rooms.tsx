@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useLang } from './preferences';
 import { ListSkeleton } from './ListSkeleton';
+import { Empty } from './ui';
 
 const base = '/api/watch-room';
 const roomPath = (id: string) => `${base}/rooms/${encodeURIComponent(id)}`;
@@ -1436,7 +1437,7 @@ function Lobby({ settings, enter }: { settings: Settings; enter: (id: string) =>
                 ))}
               </ul>
             ) : (
-              <p className="wr-empty">{t('暂无公开房间。', 'No public rooms yet.')}</p>
+              <Empty figure="rooms" title={t('暂无公开房间', 'No public rooms yet')} />
             )}
           </section>
           {!!owned.length && (
