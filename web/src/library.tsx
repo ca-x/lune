@@ -583,7 +583,8 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
                 )}
               </div>
             )}
-            <SourceNotice failures={list.failures} retry={list.retry} />
+            <SourceNotice failures={list.failures} retry={list.retry} sourceName={source?.name}
+              showAll={source && (sources.data?.length ?? 0) > 1 ? () => filter({ source: "", type_id: "", genre: "", page: "1" }) : undefined} />
             {((pageCount ?? 0) > 1 || page > 1 || hasNextPage) && (
               <nav className="pagination" aria-label={t("片库翻页", "Library pages")}>
                 <Button

@@ -23,6 +23,27 @@ const FIXTURE: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXTINF:12,\nbefore.ts
 const CLEAN: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXTINF:12,\nbefore.ts\n#EXT-X-ENDLIST\n";
 
 #[tokio::test]
+async fn market_download_uses_configured_forward_proxy() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let proxy = Router::new().fallback(|uri: axum::http::Uri| async move {
+        assert_eq!(uri.host(), Some("market-fixture.invalid"));
+        "sample asset"
+    });
+    let task = tokio::spawn(async move { axum::serve(listener, proxy).await.unwrap() });
+    let mut network = Network {
+        download: vec![format!("http://{address}/")],
+        github_release: Vec::new(),
+    };
+    network.normalize().unwrap();
+    let bytes = fetch(&network, "http://market-fixture.invalid/sample", 128)
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"sample asset");
+    task.abort();
+}
+
+#[tokio::test]
 async fn catalog_retries_failures_and_retains_verified_listings() {
     let cache = CatalogCache::<Vec<&str>>::default();
     let offline = |_| async { Err(Error::upstream("GitHub unavailable")) };
@@ -575,6 +596,42 @@ async fn public_release_install_relay_and_remove() {
     .unwrap();
     let app = crate::app(state.clone());
 
+    let net = "/api/plugins/market/network";
+    let routes =
+        json!({"download":["http://localhost:3128"],"githubRelease":["https://mirror.example/"]});
+    request(
+        &app,
+        Method::PUT,
+        net,
+        &admin,
+        routes.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    request(
+        &app,
+        Method::GET,
+        net,
+        &admin,
+        Value::Null,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    request(&app, Method::PUT, net, &cookie, routes, StatusCode::OK).await;
+    let (saved, _) = request(&app, Method::GET, net, &cookie, Value::Null, StatusCode::OK).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&saved).unwrap()["githubRelease"][0],
+        "https://mirror.example"
+    );
+    request(
+        &app,
+        Method::PUT,
+        net,
+        &cookie,
+        json!({"download":[],"githubRelease":[]}),
+        StatusCode::OK,
+    )
+    .await;
     let bundle = std::env::var_os("LUNE_TEST_PLUGIN_RELEASE_DIR").map(std::path::PathBuf::from);
     let market = if bundle.is_none() {
         let (body, _) = request(
@@ -679,6 +736,131 @@ async fn public_release_install_relay_and_remove() {
                 .iter()
                 .any(|p| p["id"] == "vod")
         );
+        if let Ok(url) = std::env::var("LUNE_TEST_ADULT_SUBSCRIPTION") {
+            let (body, _) = request(
+                &app,
+                Method::PUT,
+                "/api/plugins/content-source",
+                &cookie,
+                json!({"url":url}),
+                StatusCode::OK,
+            )
+            .await;
+            let config: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(config["subscriptions"][0]["hiddenAdultSources"], true);
+            assert!(config["providers"].as_array().unwrap().is_empty());
+            let original = state.config().await.unwrap();
+            let mut allowed = original.clone();
+            allowed["SiteConfig"]["ShowAdultContent"] = json!(true);
+            crate::storage::save_config(&state.db, &allowed)
+                .await
+                .unwrap();
+            let (body, _) = request(
+                &app,
+                Method::GET,
+                "/api/plugins/content-source",
+                &cookie,
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await;
+            let visible: Value = serde_json::from_str(&body).unwrap();
+            let providers = visible["providers"].as_array().unwrap();
+            assert!(!providers.is_empty());
+            assert!(providers.iter().all(|p| p["mature"] == true));
+            crate::storage::save_config(&state.db, &original)
+                .await
+                .unwrap();
+        }
+        if let Ok(url) = std::env::var("LUNE_TEST_CONTENT_SUBSCRIPTION") {
+            request(
+                &app,
+                Method::PUT,
+                "/api/plugins/content-source",
+                &cookie,
+                json!({"url":url}),
+                StatusCode::OK,
+            )
+            .await;
+            let provider = std::env::var("LUNE_TEST_CONTENT_PROVIDER").unwrap();
+            let query = std::env::var("LUNE_TEST_CONTENT_QUERY").unwrap();
+            let source = format!("content-source:{provider}");
+            let path = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("source", &source)
+                .append_pair("q", &query)
+                .finish();
+            let (body, _) = request(
+                &app,
+                Method::GET,
+                &format!("/api/source-browser/search?{path}"),
+                &cookie,
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await;
+            let results: Value = serde_json::from_str(&body).unwrap();
+            let id = results["items"][0]["id"]
+                .as_str()
+                .expect("expected a search hit");
+            let (body, _) = request(
+                &app,
+                Method::GET,
+                &format!("/api/detail?source={source}&id={id}"),
+                &cookie,
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await;
+            let film: Value = serde_json::from_str(&body).unwrap();
+            let marker = film["episodes"][0]
+                .as_str()
+                .expect("expected a playable episode");
+            let (_, headers) = request(
+                &app,
+                Method::GET,
+                marker,
+                &cookie,
+                Value::Null,
+                StatusCode::TEMPORARY_REDIRECT,
+            )
+            .await;
+            let mut path = headers[header::LOCATION].to_str().unwrap().to_owned();
+            for _ in 0..4 {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(&path)
+                            .header(header::COOKIE, &cookie)
+                            .header(header::RANGE, "bytes=0-65535")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert!(
+                    response.status().is_success(),
+                    "media response {}",
+                    response.status()
+                );
+                let mut stream = response.into_body().into_data_stream();
+                let chunk = stream.next().await.unwrap().unwrap();
+                if !chunk.starts_with(b"#EXTM3U") {
+                    assert!(!chunk.is_empty());
+                    break;
+                }
+                let mut manifest = chunk.to_vec();
+                while let Some(chunk) = stream.next().await {
+                    manifest.extend_from_slice(&chunk.unwrap());
+                }
+                path = std::str::from_utf8(&manifest)
+                    .unwrap()
+                    .lines()
+                    .find(|line| line.starts_with("/api/"))
+                    .unwrap()
+                    .to_owned();
+            }
+        }
     }
     let loaded = Runtime::load_dir(plugin_dir.clone());
     assert!(loaded.module(HLS, false).is_none());

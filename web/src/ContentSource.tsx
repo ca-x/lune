@@ -16,11 +16,17 @@ import { Empty, Problem, Waiting } from "./ui";
 import "./content-source.css";
 
 const endpoint = "/api/plugins/content-source";
-type Provider = { id: string; name: string; sourceKey: string };
+type Provider = {
+  id: string;
+  name: string;
+  sourceKey: string;
+  mature?: boolean;
+};
 type Subscription = {
   id: string;
   url: string;
   autoUpdate: boolean;
+  hiddenAdultSources?: boolean;
   lastSuccessAt: number | null;
   providers: Provider[];
 };
@@ -284,7 +290,7 @@ function Manage({ user, config }: { user: string; config: Config }) {
                     })
                   }
                 />
-                {t("自动更新", "Automatic updates")}
+                <span>{t("自动更新", "Automatic updates")}</span>
               </label>
               {entry.lastSuccessAt && (
                 <p className="content-refresh-time">
@@ -300,26 +306,51 @@ function Manage({ user, config }: { user: string; config: Config }) {
                   </time>
                 </p>
               )}
-              {!!entry.providers.length && (
-                <ul>
-                  {entry.providers.map((item) => (
-                    <li key={item.id}>
-                      {enabled?.has(item.sourceKey) ? (
-                        <Link
-                          className="text-action"
-                          to={query("/source-browser", {
-                            source: item.sourceKey,
-                          })}
-                        >
-                          {item.name}<PluginSourceIcon />
-                        </Link>
-                      ) : (
-                        <span>{item.name}<PluginSourceIcon /></span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+              {entry.hiddenAdultSources && (
+                <p className="content-refresh-time">
+                  {t(
+                    "当前账号已隐藏此订阅中的 18+ 片源。",
+                    "This account hides 18+ sources in this subscription.",
+                  )}
+                </p>
               )}
+              {[false, true].map((mature) => {
+                const group = entry.providers.filter(
+                  (p) => Boolean(p.mature) === mature,
+                );
+                if (!group.length) return null;
+                return (
+                  <section key={String(mature)}>
+                    <h4>
+                      {mature
+                        ? t("18+ 片源", "18+ sources")
+                        : t("普通片源", "General sources")}
+                    </h4>
+                    <ul>
+                      {group.map((item) => (
+                        <li key={item.id}>
+                          {enabled?.has(item.sourceKey) ? (
+                            <Link
+                              className="text-action"
+                              to={query("/source-browser", {
+                                source: item.sourceKey,
+                              })}
+                            >
+                              {item.name}
+                              <PluginSourceIcon />
+                            </Link>
+                          ) : (
+                            <span>
+                              {item.name}
+                              <PluginSourceIcon />
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                );
+              })}
             </article>
           );
         })}

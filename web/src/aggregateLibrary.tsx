@@ -216,7 +216,11 @@ export function AggregateGrid({
 export function SourceNotice({
   failures,
   retry,
+  sourceName,
+  showAll,
 }: {
+  sourceName?: string;
+  showAll?: () => void;
   failures: number;
   retry: () => void;
 }) {
@@ -225,7 +229,7 @@ export function SourceNotice({
   return (
     <div className="search-status aggregate-notice">
       <span role="status">
-        {t(
+        {sourceName ? t(`「${sourceName}」未能加载影片`, `Could not load titles from ${sourceName}`) : t(
           `${failures} 个片源暂时不可用`,
           `${failures} ${failures === 1 ? "source" : "sources"} unavailable`,
         )}
@@ -233,6 +237,7 @@ export function SourceNotice({
       <button className="text-action" onClick={retry}>
         {t("重试", "Retry")}
       </button>
+      {showAll && <button className="text-action" onClick={showAll}>{t("查看全部片源", "Browse all sources")}</button>}
     </div>
   );
 }

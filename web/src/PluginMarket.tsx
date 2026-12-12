@@ -24,6 +24,89 @@ type Release = {
   license: "free" | "professional";
   update_available: boolean;
 };
+type Network = { download: string[]; githubRelease: string[] };
+function NetworkSettings({
+  user,
+  network,
+}: {
+  user: string;
+  network?: Network;
+}) {
+  const t = useText();
+  const [download, setDownload] = useState(network?.download.join("\n") ?? "");
+  const [release, setRelease] = useState(
+    network?.githubRelease.join("\n") ?? "",
+  );
+  const lines = (value: string) =>
+    value
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  const save = useMutation({
+    mutationFn: () =>
+      api<Network>(query(`${endpoint}/network`, { expectedUser: user }), {
+        method: "PUT",
+        body: JSON.stringify({
+          download: lines(download),
+          githubRelease: lines(release),
+        }),
+      }),
+    onSuccess: (next) => {
+      client.setQueryData([endpoint, "network", user], next);
+      void client.invalidateQueries({queryKey:[endpoint,user]});
+    },
+  });
+  return (
+    <details className="market-network">
+      <summary>{t("下载代理设置", "Download proxy settings")}</summary>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          save.mutate();
+        }}
+      >
+        <p>
+          {t(
+            "每行一个服务器。下载代理使用 HTTP 或 HTTPS 正向代理；GitHub Release 加速地址使用 HTTPS 前缀。插件包先尝试加速地址，再按顺序尝试下载代理，最后直连。",
+            "Enter one server per line. Use HTTP or HTTPS forward proxies for downloads and HTTPS URL prefixes for GitHub release mirrors. Release assets try mirrors first, then download proxies, then a direct connection.",
+          )}
+        </p>
+        <label>
+          {t("下载代理", "Download proxies")}
+          <textarea
+            rows={3}
+            value={download}
+            onChange={(e) => {
+              save.reset();
+              setDownload(e.target.value);
+            }}
+          />
+        </label>
+        <label>
+          {t("GitHub Release 加速代理", "GitHub release mirrors")}
+          <textarea
+            rows={3}
+            value={release}
+            onChange={(e) => {
+              save.reset();
+              setRelease(e.target.value);
+            }}
+          />
+        </label>
+        <button className="secondary" disabled={save.isPending}>
+          {t("保存代理设置", "Save proxy settings")}
+        </button>
+        {save.isSuccess && (
+          <span role="status">
+            {t("代理设置已保存", "Proxy settings saved")}
+          </span>
+        )}
+        {save.isError && <Problem>{message(save.error)}</Problem>}
+      </form>
+    </details>
+  );
+}
+
 type Market = {
   plugins: Release[];
   installed: Release[];
@@ -82,6 +165,7 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
       return error || data?.unavailable || data?.topicUnavailable ? retryInterval : refreshInterval;
     },
   });
+  const network = useQuery({queryKey:[endpoint,"network",user],enabled:owner,queryFn:({signal})=>api<Network>(query(`${endpoint}/network`,{expectedUser:user}),{signal,cache:"no-store"})});
   const refreshMarket = () => {
     if (market.isFetching) return;
     refreshRequested.current = true;
@@ -121,6 +205,8 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
   });
   return (
     <section className="plugin-market" aria-label={t("插件市场", "Plugin market")}>
+      {owner && network.data && <NetworkSettings key={user} user={user} network={network.data} />}
+      {owner && network.isError && <Problem retry={network.refetch}>{message(network.error)}</Problem>}
       <div className="plugin-market-toolbar">
         <label className="plugin-market-search">
           <Search size={18} aria-hidden />

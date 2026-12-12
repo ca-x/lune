@@ -247,7 +247,7 @@ async fn summary(state: &AppState, user: &str) -> Result<Json<Value>, Error> {
         items
             .iter()
             .filter(|p| scope.permits(&p.key(), p.mature))
-            .map(|p| json!({"key":p.key(),"sourceKey":p.key(),"id":p.id,"name":p.name}))
+            .map(|p| json!({"key":p.key(),"sourceKey":p.key(),"id":p.id,"name":p.name,"mature":p.mature}))
             .collect::<Vec<_>>()
     };
     let (raw_presets, _) = call(engine, json!({"op":"presets"})).await?;
@@ -258,7 +258,7 @@ async fn summary(state: &AppState, user: &str) -> Result<Json<Value>, Error> {
         .filter(|v| v["mature"] != true || scope.permits_adult())
         .map(|v| json!({"id":v["id"],"name":v["name"],"url":v["url"],"mature":v["mature"]}))
         .collect();
-    let subscriptions:Vec<_>=snapshots.iter().map(|(id,cfg)|json!({"id":id,"url":cfg.url,"autoUpdate":cfg.auto_update,"lastSuccessAt":cfg.last_success_at,"providers":describe(&cfg.providers)})).collect();
+    let subscriptions:Vec<_>=snapshots.iter().map(|(id,cfg)|json!({"id":id,"url":cfg.url,"autoUpdate":cfg.auto_update,"lastSuccessAt":cfg.last_success_at,"hiddenAdultSources":!scope.permits_adult() && cfg.providers.iter().any(|p|p.mature),"providers":describe(&cfg.providers)})).collect();
     Ok(Json(
         json!({"providers":describe(&distinct(&snapshots)),"subscriptions":subscriptions,"presets":presets}),
     ))

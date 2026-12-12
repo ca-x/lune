@@ -46,7 +46,7 @@ pub(crate) const HLS: &str = "hls-ad-filter";
 pub(crate) const CONTENT: &str = "content-source";
 const PARENTAL: &str = "parental-control";
 
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+fn market_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(6))
         .timeout(Duration::from_secs(25))
@@ -70,9 +70,9 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
             }
         }))
         .user_agent("LUNE Plugin Market")
-        .build()
-        .expect("plugin HTTP client")
-});
+}
+static HTTP: LazyLock<reqwest::Client> =
+    LazyLock::new(|| market_builder().build().expect("plugin HTTP client"));
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Plugin {
@@ -276,12 +276,104 @@ impl Catalog {
     }
 }
 
-async fn fetch(url: &str, limit: usize) -> Result<Vec<u8>, Error> {
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Network {
+    download: Vec<String>,
+    github_release: Vec<String>,
+}
+impl Network {
+    async fn load(state: &AppState) -> Result<Self, Error> {
+        crate::storage::setting_value(&state.db, "plugin_market_network")
+            .await?
+            .map(serde_json::from_value)
+            .transpose()
+            .map(|v| v.unwrap_or_default())
+            .map_err(Error::internal)
+    }
+    fn normalize(&mut self) -> Result<(), Error> {
+        for (list, mirror) in [
+            (&mut self.download, false),
+            (&mut self.github_release, true),
+        ] {
+            if list.len() > 12 {
+                return Err(Error::bad("Maximum 12 servers per list"));
+            }
+            for item in list.iter_mut() {
+                let url =
+                    url::Url::parse(item.trim()).map_err(|_| Error::bad("Invalid proxy URL"))?;
+                if !url.has_host()
+                    || item.len() > 2048
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                    || !(url.scheme() == "https" || !mirror && url.scheme() == "http")
+                    || (mirror && url.authority().contains('@'))
+                    || (!mirror && url.path() != "/")
+                {
+                    return Err(Error::bad("Invalid proxy URL"));
+                }
+                *item = url.as_str().trim_end_matches('/').to_owned();
+            }
+            let mut seen = std::collections::HashSet::new();
+            list.retain(|v| seen.insert(v.clone()));
+        }
+        Ok(())
+    }
+}
+async fn read_network(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(check): Query<ViewerCheck>,
+) -> Result<Json<Network>, Error> {
+    manage(&user, &check)?;
+    Ok(Json(Network::load(&state).await?))
+}
+async fn write_network(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(check): Query<ViewerCheck>,
+    Json(mut network): Json<Network>,
+) -> Result<Json<Network>, Error> {
+    manage(&user, &check)?;
+    network.normalize()?;
+    crate::storage::save_setting(
+        &state.db,
+        "plugin_market_network",
+        &serde_json::to_value(&network).map_err(Error::internal)?,
+    )
+    .await?;
+    OFFICIAL_INDEX.expire().await;
+    TOPIC_INDEX.expire().await;
+    Ok(Json(network))
+}
+async fn fetch(network: &Network, url: &str, limit: usize) -> Result<Vec<u8>, Error> {
+    if url.starts_with("https://github.com/")
+        && (url.contains("/releases/download/") || url.contains("/releases/latest/download/"))
+    {
+        for mirror in &network.github_release {
+            if let Ok(bytes) = fetch_with(&HTTP, &format!("{mirror}/{url}"), limit).await {
+                return Ok(bytes);
+            }
+        }
+    }
+    for proxy in &network.download {
+        let proxy = reqwest::Proxy::all(proxy).map_err(|_| Error::bad("Invalid download proxy"))?;
+        let client = market_builder()
+            .proxy(proxy)
+            .build()
+            .map_err(Error::internal)?;
+        if let Ok(bytes) = fetch_with(&client, url, limit).await {
+            return Ok(bytes);
+        }
+    }
+    fetch_with(&HTTP, url, limit).await
+}
+async fn fetch_with(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>, Error> {
     fn unavailable(error: reqwest::Error) -> Error {
         tracing::debug!(error = %error.without_url(), "Plugin repository request failed");
         Error::upstream("Plugin repository is unavailable")
     }
-    let request = HTTP.get(url);
+    let request = client.get(url);
     let mut response = request
         .try_clone()
         .expect("bodyless plugin request")
@@ -313,7 +405,7 @@ async fn fetch(url: &str, limit: usize) -> Result<Vec<u8>, Error> {
     Ok(data)
 }
 
-async fn latest(repository: &str) -> Result<(Catalog, Proof), Error> {
+async fn latest(network: &Network, repository: &str) -> Result<(Catalog, Proof), Error> {
     #[derive(Deserialize)]
     struct Release {
         tag_name: String,
@@ -321,8 +413,15 @@ async fn latest(repository: &str) -> Result<(Catalog, Proof), Error> {
     if !valid_repository(repository) {
         return Err(Error::bad("Invalid GitHub repository"));
     }
+    if !network.github_release.is_empty() {
+        let base = format!("https://github.com/{repository}/releases/latest/download");
+        if let Ok(verified) = read_catalog(network, repository, &base, None).await {
+            return Ok(verified);
+        }
+    }
     let release: Release = serde_json::from_slice(
         &fetch(
+            network,
             &format!("https://api.github.com/repos/{repository}/releases/latest"),
             MANIFEST_LIMIT,
         )
@@ -334,13 +433,22 @@ async fn latest(repository: &str) -> Result<(Catalog, Proof), Error> {
         return Err(invalid());
     }
     let base = format!("https://github.com/{repository}/releases/download/{tag}");
+    read_catalog(network, repository, &base, Some(tag)).await
+}
+
+async fn read_catalog(
+    network: &Network,
+    repository: &str,
+    base: &str,
+    tag: Option<&str>,
+) -> Result<(Catalog, Proof), Error> {
     let urls =
         [CATALOG, SIGNATURE, CERTIFICATE, CERT_SIGNATURE].map(|asset| format!("{base}/{asset}"));
     let (catalog, signature, certificate, certificate_signature) = tokio::try_join!(
-        fetch(&urls[0], MANIFEST_LIMIT),
-        fetch(&urls[1], 64),
-        fetch(&urls[2], 4096),
-        fetch(&urls[3], 64),
+        fetch(network, &urls[0], MANIFEST_LIMIT),
+        fetch(network, &urls[1], 64),
+        fetch(network, &urls[2], 4096),
+        fetch(network, &urls[3], 64),
     )?;
     let proof = Proof {
         catalog,
@@ -349,13 +457,15 @@ async fn latest(repository: &str) -> Result<(Catalog, Proof), Error> {
         certificate_signature,
     };
     let catalog = proof.verify()?;
-    if !catalog.repository.eq_ignore_ascii_case(repository) || &catalog.tag != tag {
+    if !catalog.repository.eq_ignore_ascii_case(repository)
+        || tag.is_some_and(|tag| catalog.tag != tag)
+    {
         return Err(invalid());
     }
     Ok((catalog, proof))
 }
 
-async fn discover() -> Result<Vec<String>, Error> {
+async fn discover(network: &Network) -> Result<Vec<String>, Error> {
     #[derive(Deserialize)]
     struct Repositories {
         items: Vec<Repository>,
@@ -366,6 +476,7 @@ async fn discover() -> Result<Vec<String>, Error> {
         full_name: String,
     }
     let data = fetch(
+        network,
         "https://api.github.com/search/repositories?q=topic%3Alune-plugins+is%3Apublic&per_page=20",
         1024 * 1024,
     )
@@ -436,8 +547,8 @@ type TopicCatalog = BTreeMap<String, Vec<Listing>>;
 static OFFICIAL_INDEX: LazyLock<CatalogCache<Vec<Listing>>> = LazyLock::new(CatalogCache::default);
 static TOPIC_INDEX: LazyLock<CatalogCache<TopicCatalog>> = LazyLock::new(CatalogCache::default);
 
-async fn repository_listings(repository: &str) -> Result<Vec<Listing>, Error> {
-    let (catalog, _) = latest(repository).await?;
+async fn repository_listings(network: &Network, repository: &str) -> Result<Vec<Listing>, Error> {
+    let (catalog, _) = latest(network, repository).await?;
     Ok(catalog
         .plugins
         .iter()
@@ -445,14 +556,17 @@ async fn repository_listings(repository: &str) -> Result<Vec<Listing>, Error> {
         .collect())
 }
 
-async fn topic_listings(mut prior: TopicCatalog) -> Result<(TopicCatalog, bool), Error> {
+async fn topic_listings(
+    network: &Network,
+    mut prior: TopicCatalog,
+) -> Result<(TopicCatalog, bool), Error> {
     // Commit the repositories that finish even when another repository is slow.
     let deadline = Instant::now() + Duration::from_secs(10);
-    let repos = discover().await?;
+    let repos = discover(network).await?;
     prior.retain(|repo, _| repos.contains(repo));
     let mut releases = stream::iter(repos)
         .map(|repo| async move {
-            let listings = repository_listings(&repo).await;
+            let listings = repository_listings(network, &repo).await;
             (repo, listings)
         })
         .buffer_unordered(4);
@@ -495,11 +609,12 @@ async fn list(
     Query(query): Query<MarketQuery>,
 ) -> Result<Json<Market>, Error> {
     query.viewer.verify(&user)?;
+    let network = Network::load(&state).await?;
     let ((mut plugins, unavailable), (topic, topic_unavailable)) = tokio::join!(
         OFFICIAL_INDEX.get(query.refresh, |_| async {
-            Ok((repository_listings(REPOSITORY).await?, false))
+            Ok((repository_listings(&network, REPOSITORY).await?, false))
         }),
-        TOPIC_INDEX.get(query.refresh, topic_listings),
+        TOPIC_INDEX.get(query.refresh, |prior| topic_listings(&network, prior)),
     );
     plugins.extend(topic.into_values().flatten());
     plugins.sort_by(|a, b| (&a.id, &a.repository).cmp(&(&b.id, &b.repository)));
@@ -536,7 +651,8 @@ async fn install(
     manage(&user, &check)?;
     let capability = Capability::supported(&input.id)
         .ok_or_else(|| Error::bad("Plugin is unsupported by this LUNE version"))?;
-    let (catalog, proof) = latest(&input.repository).await?;
+    let network = Network::load(&state).await?;
+    let (catalog, proof) = latest(&network, &input.repository).await?;
     if input.release != catalog.tag {
         if input.repository.eq_ignore_ascii_case(REPOSITORY) {
             OFFICIAL_INDEX.expire().await;
@@ -561,6 +677,7 @@ async fn install(
         .get(&platform())
         .ok_or_else(|| Error::bad("Plugin does not support this platform"))?;
     let bytes = fetch(
+        &network,
         &format!(
             "https://github.com/{}/releases/download/{}/{}",
             catalog.repository, catalog.tag, binary.name
@@ -641,6 +758,10 @@ pub(crate) fn ad_skip_headers(
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/plugins/market", get(list).post(install))
+        .route(
+            "/api/plugins/market/network",
+            get(read_network).put(write_network),
+        )
         .route("/api/plugins/market/{id}", delete(remove))
         .merge(hls::settings::routes())
         .merge(content::routes())

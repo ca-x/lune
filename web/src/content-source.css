@@ -108,3 +108,23 @@
   font-size: 0.875rem;
   color: var(--muted);
 }
+
+.content-subscription-entry .content-auto {
+  display: inline-flex;
+  inline-size: auto;
+  flex-flow: row nowrap;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.content-auto input[type="checkbox"] {
+  width: 1.1rem;
+  height: 1.1rem;
+  min-width: 0;
+  min-height: 0;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.content-subscription-entry h4 {
+  margin-block: 1rem 0.25rem;
+}
