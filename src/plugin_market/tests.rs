@@ -134,7 +134,7 @@ struct CacheFixture {
     tail_ready: Semaphore,
 }
 
-fn try_install_bundle(state: &AppState, directory: &Path, id: &str) -> Result<Listing, Error> {
+fn signed_bundle(directory: &Path, id: &str) -> (Proof, Vec<u8>) {
     let read = |name: &str| std::fs::read(directory.join(name)).unwrap();
     let proof = Proof {
         catalog: read(CATALOG),
@@ -151,12 +151,15 @@ fn try_install_bundle(state: &AppState, directory: &Path, id: &str) -> Result<Li
     let binary = &plugin.binaries[&platform()];
     assert_eq!(catalog.repository, REPOSITORY);
     assert!(matches!(plugin.license, Requirement::Professional));
-    state.plugins.market().install(
-        id,
-        Capability::supported(id).unwrap(),
-        proof,
-        &read(&binary.name),
-    )
+    (proof, read(&binary.name))
+}
+
+fn try_install_bundle(state: &AppState, directory: &Path, id: &str) -> Result<Listing, Error> {
+    let (proof, bytes) = signed_bundle(directory, id);
+    state
+        .plugins
+        .market()
+        .install(id, Capability::supported(id).unwrap(), proof, &bytes)
 }
 
 fn install_from_bundle(state: &AppState, directory: &Path, id: &str) {
@@ -221,7 +224,50 @@ async fn signed_page_upgrade_survives_restart_and_rejects_downgrade() {
             StatusCode::OK,
         )
         .await;
-        let new = try_install_bundle(&state, Path::new(&current), id).unwrap();
+        let settings = "/api/plugins/market/updates?expectedUser=root";
+        let selection = json!({"hours":6,"selected":{(id):REPOSITORY}});
+        request(
+            &app,
+            Method::PUT,
+            settings,
+            &cookie,
+            selection.clone(),
+            StatusCode::OK,
+        )
+        .await;
+        updates::check_current(&state, &old).await.unwrap();
+        request(
+            &app,
+            Method::PUT,
+            settings,
+            &cookie,
+            json!({"hours":0,"selected":{}}),
+            StatusCode::OK,
+        )
+        .await;
+        assert!(updates::check_current(&state, &old).await.is_err());
+        request(
+            &app,
+            Method::PUT,
+            settings,
+            &cookie,
+            selection,
+            StatusCode::OK,
+        )
+        .await;
+        let (proof, bytes) = signed_bundle(Path::new(&current), id);
+        let Json(new) = apply_install(
+            &state,
+            id.into(),
+            Capability::supported(id).unwrap(),
+            available.license,
+            proof,
+            bytes,
+            Origin::Automatic(&old),
+        )
+        .await
+        .unwrap();
+        assert!(updates::check_current(&state, &old).await.is_err());
         assert_ne!(old.version, new.version);
         assert!(new.page.as_deref().is_some_and(|html| !html.is_empty()));
         assert!(try_install_bundle(&state, Path::new(&previous), id).is_err());

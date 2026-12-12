@@ -5,6 +5,7 @@ mod runtime;
 #[cfg(test)]
 mod tests;
 mod transfer;
+pub(crate) mod updates;
 
 use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
@@ -125,7 +126,7 @@ struct Certificate {
     key: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Proof {
     catalog: Vec<u8>,
     signature: Vec<u8>,
@@ -790,13 +791,32 @@ async fn install(
     {
         return Err(Error::forbidden());
     }
+    let bytes = download(&network, &catalog, plugin, input.operation.as_deref()).await?;
+    apply_install(
+        &state,
+        input.id,
+        capability,
+        plugin.license,
+        proof,
+        bytes,
+        Origin::Market,
+    )
+    .await
+}
+
+async fn download(
+    network: &Network,
+    catalog: &Catalog,
+    plugin: &Plugin,
+    operation: Option<&str>,
+) -> Result<Vec<u8>, Error> {
     let binary = plugin
         .binaries
         .get(&platform())
         .ok_or_else(|| Error::bad("Plugin does not support this platform"))?;
-    let progress = transfer::start(input.operation.as_deref()).await?;
+    let progress = transfer::start(operation).await?;
     let bytes = fetch_tracked(
-        &network,
+        network,
         &format!(
             "https://github.com/{}/releases/download/{}/{}",
             catalog.repository, catalog.tag, binary.name
@@ -808,8 +828,14 @@ async fn install(
     if let Some(progress) = progress {
         progress.verifying();
     }
-    apply_install(&state, input.id, capability, plugin.license, proof, bytes).await
+    Ok(bytes)
 }
+enum Origin<'a> {
+    Upload,
+    Market,
+    Automatic(&'a Listing),
+}
+
 async fn apply_install(
     state: &AppState,
     id: String,
@@ -817,11 +843,17 @@ async fn apply_install(
     license: Requirement,
     proof: Proof,
     bytes: Vec<u8>,
+    origin: Origin<'_>,
 ) -> Result<Json<Listing>, Error> {
     let market = state.plugins.market();
     let _change = market.change().await;
     if !license.available(state.licenses.professional_plugins()) {
         return Err(Error::forbidden());
+    }
+    match origin {
+        Origin::Automatic(old) => updates::check_current(state, old).await?,
+        Origin::Upload => updates::forget(state, &id).await?,
+        Origin::Market => (),
     }
     let runtime = market.clone();
     let row = tokio::task::spawn_blocking(move || runtime.install(&id, capability, proof, &bytes))
@@ -840,6 +872,7 @@ async fn remove(
     manage(&user, &check)?;
     let market = state.plugins.market();
     let _change = market.change().await;
+    updates::forget(&state, &id).await?;
     if id == PARENTAL && market.installed(&id) {
         // Disable child access and revoke sessions before removing the binary.
         crate::plugins::preferences::set_enabled(&state.db, &state.owner, &id, false, &headers)
@@ -893,6 +926,10 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route("/api/plugins/market/{id}", delete(remove))
         .route("/api/plugins/market/network/test", post(test_network))
+        .route(
+            "/api/plugins/market/updates",
+            get(updates::read).put(updates::write),
+        )
         .merge(transfer::routes())
         .merge(hls::settings::routes())
         .merge(content::routes())

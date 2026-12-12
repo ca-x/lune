@@ -25,6 +25,61 @@ type Release = {
   update_available: boolean;
 };
 type Network = { download: string[]; githubRelease: string[] };
+type Schedule = { hours: number; selected: Record<string, string> };
+type UpdateSettings = { schedule: Schedule; checked: number; results: Record<string, string> };
+
+function AutomaticUpdates({ user, installed }: { user: string; installed: Release[] }) {
+  const t = useText();
+  const url = query(`${endpoint}/updates`, { expectedUser: user });
+  const queryKey = [endpoint, "updates", user];
+  const [draft, setDraft] = useState<Schedule>();
+  const settings = useQuery({ queryKey, queryFn: ({ signal }) => api<UpdateSettings>(url, { signal, cache: "no-store" }), refetchInterval: 60_000 });
+  const save = useMutation({
+    mutationFn: (value: Schedule) => api<UpdateSettings>(url, { method: "PUT", body: JSON.stringify(value) }),
+    onSuccess: (value) => {
+      client.setQueryData(queryKey, value);
+      setDraft(undefined);
+    },
+  });
+  const value = draft ?? settings.data?.schedule;
+  const statuses: Record<string, string> = {
+    current: t("已是最新", "Up to date"), unsupported: t("平台或授权不支持", "Platform or license unsupported"),
+    catalog_failed: t("获取或验证目录失败", "Catalog fetch or verification failed"), install_failed: t("下载或安装失败", "Download or installation failed"),
+  };
+  return <details className="market-network market-updates">
+    <summary>{t("插件自动更新", "Automatic plugin updates")}</summary>
+    {settings.isError && <Problem retry={settings.refetch}>{message(settings.error)}</Problem>}
+    {value && <form onSubmit={event => { event.preventDefault(); save.mutate(value); }}>
+      <label>{t("检查频率", "Check frequency")}
+        <select value={value.hours} disabled={save.isPending} onChange={event => setDraft({ ...value, hours: Number(event.target.value) })}>
+          <option value={0}>{t("关闭", "Off")}</option>
+          <option value={24}>{t("每天", "Daily")}</option>
+          {[12, 6].map(hours => <option key={hours} value={hours}>{t(`每 ${hours} 小时`, `Every ${hours} hours`)}</option>)}
+        </select>
+      </label>
+      {value.hours > 0 && <>
+        <small>{t("只更新勾选的插件。手动上传后需重新勾选。", "Only selected plugins update. Select again after uploading from files.")}</small>
+        {installed.map(plugin => {
+          const result = settings.data?.results[plugin.id];
+          return <label className="market-update-choice" key={plugin.id}>
+            <input type="checkbox" disabled={save.isPending} checked={value.selected[plugin.id] === plugin.repository} onChange={event => {
+              const selected = { ...value.selected };
+              if (event.target.checked) selected[plugin.id] = plugin.repository;
+              else delete selected[plugin.id];
+              setDraft({ ...value, selected });
+            }} />
+            {pluginInfo(plugin, t).name}
+            {result && <small>{statuses[result] ?? result}</small>}
+          </label>;
+        })}
+        {!!settings.data?.checked && <small>{t("上次检查：", "Last checked: ")}{new Date(settings.data.checked * 1000).toLocaleString()}</small>}
+      </>}
+      <button disabled={!draft || save.isPending || (value.hours > 0 && !Object.keys(value.selected).length)}>{t("保存", "Save")}</button>
+      {save.isSuccess && !draft && <span role="status">{t("设置已保存", "Settings saved")}</span>}
+      {save.isError && <Problem>{message(save.error)}</Problem>}
+    </form>}
+  </details>;
+}
 function ProxyTest({ user, addresses, mirror = false }: { user: string; addresses: string[]; mirror?: boolean }) {
   const t = useText();
   const test = useMutation({
@@ -276,6 +331,7 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
   const t = useText();
   const [search, setSearch] = useState("");
   const refreshRequested = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
   const market = useQuery({
     queryKey: [endpoint, user],
     queryFn: ({ signal }) => {
@@ -293,9 +349,11 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
   });
   const network = useQuery({queryKey:[endpoint,"network",user],enabled:owner,queryFn:({signal})=>api<Network>(query(`${endpoint}/network`,{expectedUser:user}),{signal,cache:"no-store"})});
   const refreshMarket = () => {
-    if (market.isFetching) return;
+    if (market.isFetching || refreshing) return;
+    setRefreshing(true);
     refreshRequested.current = true;
-    void market.refetch({ cancelRefetch: false });
+    void Promise.all([market.refetch({ cancelRefetch: false }), new Promise(resolve => setTimeout(resolve, 650))])
+      .finally(() => setRefreshing(false));
   };
   const change = useMutation({
     mutationFn: async ({ plugin, remove, operation }: Change) => {
@@ -335,6 +393,7 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
     <section className="plugin-market" aria-label={t("插件市场", "Plugin market")}>
       {manual}
       {settings}
+      {owner && data.installed.length > 0 && <AutomaticUpdates key={JSON.stringify(data.installed.map(item => [item.id, item.repository, item.version]))} user={user} installed={data.installed} />}
       {owner && network.isError && <Problem retry={network.refetch}>{message(network.error)}</Problem>}
       <div className="plugin-market-toolbar">
         <label className="plugin-market-search">
@@ -343,14 +402,14 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
           <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("搜索插件", "Search plugins")} />
         </label>
         <TooltipTrigger delay={350}>
-          <Button type="button" className="icon-btn plugin-action" aria-label={t("刷新市场", "Refresh market")} isPending={market.isFetching} onPress={refreshMarket}>
+          <Button type="button" className="icon-btn plugin-action market-refresh" aria-label={t("刷新市场", "Refresh market")} isPending={refreshing || market.isFetching} onPress={refreshMarket}>
             <RefreshCw size={17} aria-hidden />
           </Button>
           <Tooltip className="plugin-tip" offset={5}>{t("刷新市场", "Refresh market")}</Tooltip>
         </TooltipTrigger>
       </div>
       <p className={unavailable ? "plugin-market-notice" : "sr-only"} role="status">
-        {unavailable ? t("插件目录暂时无法完整刷新，稍后会自动重试。", "The plugin catalog could not fully refresh. Retrying automatically.") : ""}
+        {refreshing ? t("正在刷新插件市场…", "Refreshing plugin market…") : unavailable ? t("插件目录暂时无法完整刷新，稍后会自动重试。", "The plugin catalog could not fully refresh. Retrying automatically.") : ""}
       </p>
       {results.length ? <ul className="plugin-market-list">
         {results.map((plugin) => {

@@ -119,6 +119,7 @@ async fn upload(
         plugin.license,
         proof,
         take(&filename)?,
+        Origin::Upload,
     )
     .await
 }

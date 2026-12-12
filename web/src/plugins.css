@@ -334,6 +334,23 @@
 .market-network button {
   justify-self: start;
 }
+.market-updates .market-update-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.market-refresh[data-pending] {
+  cursor: progress;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .market-refresh[data-pending] svg {
+    animation: market-refresh 650ms linear infinite;
+  }
+}
+@keyframes market-refresh {
+  to { transform: rotate(1turn); }
+}
 .market-picker {
   display: flex;
   flex-wrap: wrap;
