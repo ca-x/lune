@@ -1,12 +1,15 @@
 //! Local child accounts are governed by the site owner's opt-in.
 
 mod backup;
+mod exhaustion;
 mod playback;
 mod schedule;
 #[cfg(test)]
 mod tests;
 
 pub(super) use backup::{Archive, ScheduleArchive};
+use exhaustion::Action;
+pub(super) use exhaustion::check_session;
 pub(crate) use playback::viewing_time;
 
 use std::collections::{HashMap, HashSet};
@@ -226,6 +229,10 @@ async fn login(
     if !unchanged || current.is_none_or(|row| row.banned || row.hash != CHILD_VIEWER) {
         return Err(Error::unauthorized());
     }
+    if exhaustion::refresh(&tx, name, None, super::now()).await? {
+        tx.commit().await?;
+        return Err(Error(StatusCode::FORBIDDEN, QUOTA_EXHAUSTED.into()));
+    }
     let token = super::issue_session(&tx, name, COOKIE_PREFIX).await?;
     tx.commit().await?;
     super::with_cookie(json!({"ok":true}), &token, super::SESSION_SECONDS)
@@ -236,6 +243,7 @@ async fn login(
 struct Rules {
     display_name: String,
     daily_minutes: Option<i32>,
+    exhaustion_action: Option<Action>,
     blocked_keywords: Vec<String>,
     viewing: Option<ViewingRules>,
 }
@@ -528,6 +536,7 @@ enum EditSection {
     Time {
         #[serde(deserialize_with = "Deserialize::deserialize")]
         time_policy_id: Option<String>,
+        exhaustion_action: Option<Action>,
     },
     Content {
         blocked_keywords: Vec<String>,
@@ -541,6 +550,7 @@ struct Changes {
     display_name: Option<String>,
     secret: Option<String>,
     daily_minutes: Option<i32>,
+    exhaustion_action: Option<Action>,
     blocked_keywords: Option<Vec<String>>,
     viewing: Option<ViewingChange>,
 }
@@ -577,6 +587,7 @@ struct Child {
     display_name: String,
     daily_minutes: i32,
     legacy_daily_minutes: i32,
+    exhaustion_action: Action,
     blocked_keywords: Value,
     viewing: ViewingRules,
     used_seconds: i64,
@@ -603,6 +614,7 @@ async fn children(
         .all(&tx)
         .await?;
     let policies = schedule::list(&tx).await?;
+    let logout = exhaustion::list(&tx).await?;
     tx.commit().await?;
     let now = super::now();
     let minutes: HashMap<_, _> = policies
@@ -621,6 +633,7 @@ async fn children(
             let (used_seconds, remaining_seconds) =
                 playback::usage(usage.remove(&row.username), daily_minutes, now);
             Ok(Child {
+                exhaustion_action: Action::from_logout(logout.contains_key(&row.username)),
                 username: row.username,
                 display_name: row.display_name,
                 daily_minutes,
@@ -633,7 +646,7 @@ async fn children(
         })
         .collect::<Result<Vec<_>, Error>>()?;
     Ok(Json(
-        json!({"children": children, "timePolicies": policies}),
+        json!({"children": children, "timePolicies": policies, "exhaustionActionSupported": true}),
     ))
 }
 
@@ -681,11 +694,15 @@ async fn create(
         daily_minutes: Set(schedule::DEFAULT_MINUTES),
         ..Default::default()
     };
+    let action = rules.exhaustion_action;
     rules.apply(&mut child);
     child.insert(&tx).await.map_err(nickname_error)?;
     viewing
         .store(&tx, name, super::library_revision::random())
         .await?;
+    if action == Some(Action::Logout) {
+        exhaustion::refresh(&tx, name, action, super::now()).await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -705,6 +722,7 @@ async fn edit(
         display_name: Some(rules.display_name),
         secret: input.secret,
         daily_minutes: rules.daily_minutes,
+        exhaustion_action: rules.exhaustion_action,
         blocked_keywords: Some(rules.blocked_keywords),
         viewing: rules.viewing.map(ViewingChange::Full),
     };
@@ -729,7 +747,11 @@ async fn edit_section(
             secret,
             ..Default::default()
         },
-        EditSection::Time { time_policy_id } => Changes {
+        EditSection::Time {
+            time_policy_id,
+            exhaustion_action,
+        } => Changes {
+            exhaustion_action,
             viewing: Some(ViewingChange::Time(time_policy_id)),
             ..Default::default()
         },
@@ -819,6 +841,9 @@ async fn update_child(
     if changed || viewing != previous {
         viewing.store(&tx, &name, revision).await?;
     }
+    if stop || changes.exhaustion_action.is_some() {
+        exhaustion::refresh(&tx, &name, changes.exhaustion_action, super::now()).await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -859,6 +884,7 @@ pub(crate) async fn revoke_all(tx: &DatabaseTransaction) -> Result<(), Error> {
     for profile in profiles {
         storage::lock_viewer(tx, &profile.username).await?;
         playback::finish(tx, &profile.username, None).await?;
+        exhaustion::refresh(tx, &profile.username, None, super::now()).await?;
         super::revoke(tx, &profile.username).await?;
     }
     Ok(())
@@ -870,6 +896,7 @@ pub(super) async fn logout(state: &AppState, digest: String) -> Result<(), Error
     if let Some(current) = session::Entity::find_by_id(&digest).one(&tx).await? {
         storage::lock_viewer(&tx, &current.username).await?;
         playback::finish(&tx, &current.username, Some(&digest)).await?;
+        exhaustion::refresh(&tx, &current.username, None, super::now()).await?;
         session::Entity::delete_by_id(digest).exec(&tx).await?;
     }
     tx.commit().await?;

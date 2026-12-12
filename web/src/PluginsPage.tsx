@@ -20,6 +20,7 @@ import {
 import { parentalLogin } from "./sessionScope";
 import { ListSkeleton } from "./ListSkeleton";
 import PluginMarket from "./PluginMarket";
+import PluginPage from "./PluginPage";
 import SettingsTabs from "./SettingsTabs";
 import { Empty, Problem } from "./ui";
 import "./plugins.css";
@@ -82,7 +83,7 @@ function settingsPath(plugin: Plugin, owner: boolean) {
     case "nas-library": return owner && plugin.enabled ? "/nas?section=connections" : undefined;
     case "qbittorrent":
     case "openlist": return owner && plugin.enabled ? `/downloads?tab=${plugin.id}` : undefined;
-    case "server-video-download": return plugin.enabled ? "/downloads" : undefined;
+    case "server-video-download": return plugin.enabled ? "/downloads?tab=cache" : undefined;
     case "xiaoya": return owner && plugin.enabled ? "/admin?section=sources&sourcesTab=add" : undefined;
     case "dropbox":
     case "pan123": return plugin.enabled ? `/${plugin.id}` : undefined;
@@ -90,57 +91,26 @@ function settingsPath(plugin: Plugin, owner: boolean) {
   }
 }
 
-function SmartSourceSettings({ user, enabled, id, labelledBy }: {
-  user: string; enabled: boolean; id: string; labelledBy: string;
+function SmartSourceSettings({ user, plugin, id, labelledBy }: {
+  user: string; plugin: Plugin; id: string; labelledBy: string;
 }) {
   const t = useText();
   const parallel = useParallelSources();
   const mirrors = useDefaultSegmentMirrors(user);
   const mode = useProbeMode();
   const mirrorSupport = useMirrorSupport();
-  const parallelStatus = !enabled
-    ? t("开启智能选源后生效。", "Takes effect when smart source selection is on.")
-    : mode !== "desktop"
-      ? t("当前设备或网络使用省流选源策略。", "This device or connection uses a low-data selection strategy.")
-      : undefined;
-  const mirrorStatus = mirrorSupport === "low-data"
-    ? t("当前网络为省流或 2G，镜像已暂停。", "Mirrors are paused on Data Saver or 2G connections.")
-    : mirrorSupport === "unsupported"
-      ? t("当前浏览器不支持镜像播放所需的媒体能力。", "This browser lacks the media support needed for mirror playback.")
-      : undefined;
-  const choices = [
-    {
-      key: "parallel",
-      name: t("并行准备候选片源", "Prepare sources in parallel"),
-      description: t("桌面端遇到慢源时，最多同时准备 4 个候选，可能多用流量。",
-        "Prepare up to four candidates when a source is slow on desktop. This may use more data."),
-      status: parallelStatus,
-      selected: parallel,
-      change: setParallelSources,
-    },
-    {
-      key: "mirrors",
-      name: t("默认使用已验证分段镜像", "Use verified segment mirrors by default"),
-      description: t("适用于站长已配置 SHA-256 分段校验的 HLS 剧集。可在播放器的「播放」或「视频下载」中单独选择。",
-        "Available for HLS episodes with SHA-256 segment verification set up by the site owner. Choose a route per episode in Playback or Video downloads."),
-      status: mirrorStatus,
-      selected: mirrors,
-      change: (value: boolean) => setDefaultSegmentMirrors(user, value),
-    },
-  ];
+  async function change(method: string, params: unknown) {
+    if (method !== "playback.preference" || !params || typeof params !== "object" ||
+      !("value" in params) || typeof params.value !== "boolean" || !("key" in params)) throw new Error("Invalid preference");
+    if (params.key === "parallel") setParallelSources(params.value);
+    else if (params.key === "mirrors") setDefaultSegmentMirrors(user, params.value);
+    else throw new Error("Unknown preference");
+  }
   return (
     <div id={id} role="group" aria-labelledby={labelledBy} className="smart-source-settings">
-      <p>{t("这些偏好保存在当前浏览器。", "These preferences are saved in this browser.")}</p>
-      {choices.map(({ key, name, description, status, selected, change }) => (
-        <Switch className="plugin-toggle" key={key} isSelected={selected} onChange={change}
-          aria-labelledby={`${id}-${key}-label`} aria-describedby={`${id}-${key}-hint`}>
-          <span className="plugin-label">
-            <span id={`${id}-${key}-label`}>{name}</span>
-            <small id={`${id}-${key}-hint`}>{description}{status && <> {status}</>}</small>
-          </span>
-          <span className="plugin-switch" aria-hidden="true"><i /></span>
-        </Switch>
-      ))}
+      <PluginPage plugin={plugin} user={user}
+        title={t("智能选源设置", "Smart source selection settings")} onCall={change}
+        state={{ enabled: plugin.enabled, parallel, mirrors, mode, support: mirrorSupport }} />
     </div>
   );
 }
@@ -159,7 +129,7 @@ function PluginRow({ plugin, user }: { plugin: Plugin; user: string }) {
     ? t(...fixed[plugin.id])
     : plugin.name || plugin.id.slice(prefix.length + 1);
   const info = plugin.id === "ai-recommend";
-  const smart = plugin.id === "smart-source";
+  const smart = plugin.id === "smart-source" && !!plugin.page;
   const settings = settingsPath(plugin, owner);
   const actions = info || !!settings || smart;
   const settingsLabel = t(`${label}设置`, `${label} settings`);
@@ -235,7 +205,7 @@ function PluginRow({ plugin, user }: { plugin: Plugin; user: string }) {
         </Switch>
       </div>
       {smart && (showSmartSettings ? (
-        <SmartSourceSettings user={user} enabled={plugin.enabled} id={`${id}-settings`} labelledBy={id} />
+        <SmartSourceSettings user={user} plugin={plugin} id={`${id}-settings`} labelledBy={id} />
       ) : <div id={`${id}-settings`} hidden />)}
       <span className="sr-only" role="status">
         {pending

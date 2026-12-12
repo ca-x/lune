@@ -100,7 +100,7 @@ def session_context(browser, client, width, zh=False):
     ctx = browser.new_context(locale='zh-CN' if zh else 'en-US', viewport={'width': width, 'height': 800},
                               service_workers='block', reduced_motion='reduce')
     ctx.add_cookies([{'name': c.name, 'value': c.value, 'url': client.origin} for c in client.cookies])
-    ctx.add_init_script("localStorage.setItem('lune.language', '%s')" % ('zh' if zh else 'en'))
+    ctx.add_init_script("if (window === top) localStorage.setItem('lune.language', '%s')" % ('zh' if zh else 'en'))
     return ctx
 
 
@@ -221,11 +221,13 @@ def verify(browser, app, upstream, daemon, args):
     other_tab = admin.new_page()
     oa.get_by_role('tab', name='qBittorrent').press('Enter')
     other_tab.goto(origin + '/downloads?tab=qbittorrent', wait_until='domcontentloaded')
-    expect(other_tab.get_by_text('No download instances configured.')).to_be_visible()
+    settings = oa.frame_locator('iframe[title="qBittorrent"]')
+    peer = other_tab.frame_locator('iframe[title="qBittorrent"]')
+    expect(peer.get_by_text('No download instances configured.')).to_be_visible()
 
     def add(name, path, shared):
-        oa.get_by_role('button', name='Add instance', exact=True).click()
-        dialog = oa.get_by_role('dialog')
+        settings.get_by_role('button', name='Add instance', exact=True).click()
+        dialog = settings.get_by_role('dialog')
         dialog.get_by_label('Instance name').fill(name)
         dialog.get_by_label('Web UI URL').fill(endpoint + '/' + path)
         dialog.get_by_label('Username').fill('local-adapter')
@@ -253,7 +255,8 @@ def verify(browser, app, upstream, daemon, args):
             expect(dialog.get_by_text('Connected successfully.')).to_have_count(0)
         dialog.get_by_role('button', name='Save instance').click()
         expect(dialog).to_have_count(0)
-        expect(oa.get_by_text('Saved ' + name + '.', exact=True)).to_be_visible()
+        expect(settings.get_by_text('Saved ' + name + '.', exact=True)).to_be_visible()
+        expect(peer.get_by_role('button', name='Edit ' + name)).to_be_visible()
 
     add('Home archive', 'private', False)
     expect(other_tab.get_by_role('button', name='New task', exact=True)).to_be_visible()
@@ -323,8 +326,8 @@ def verify(browser, app, upstream, daemon, args):
     oa.reload(wait_until='domcontentloaded')
     # Only owners can load and edit connection details. Empty credentials never echo back.
     oa.get_by_role('tab', name='qBittorrent').click()
-    oa.get_by_role('button', name='Edit Household').click()
-    edit = oa.get_by_role('dialog')
+    settings.get_by_role('button', name='Edit Household').click()
+    edit = settings.get_by_role('dialog')
     expect(edit.get_by_label('Password', exact=True)).to_have_value('')
     expect(edit.get_by_text('Leave blank to keep the saved password.')).to_be_visible()
     edit.get_by_role('button', name='Test connection').click()
@@ -341,14 +344,16 @@ def verify(browser, app, upstream, daemon, args):
     mb.reload(wait_until='domcontentloaded')
     expect(mb.get_by_role('button', name='新建任务', exact=True)).to_have_count(0)
     assert not mb.get_by_role('tab', name='qBittorrent').count()
-    oa.get_by_role('button', name='Remove Household').click()
-    oa.get_by_role('dialog').get_by_role('button', name='Remove instance').click()
-    expect(oa.get_by_text('Removed Household.', exact=True)).to_be_visible()
+    settings.get_by_role('button', name='Remove Household').click()
+    settings.get_by_role('dialog').get_by_role('button', name='Remove instance').click()
+    expect(settings.get_by_text('Removed Household.', exact=True)).to_be_visible()
+    expect(peer.get_by_role('button', name='Edit Household')).to_have_count(0)
     expect(oa.get_by_role('button', name='New task', exact=True)).to_be_visible()
-    oa.get_by_role('button', name='Edit Home archive').click()
-    expect(oa.get_by_label('Password', exact=True)).to_have_value('')
+    settings.get_by_role('button', name='Edit Home archive').click()
+    expect(settings.get_by_label('Password', exact=True)).to_have_value('')
+    assert settings.locator('body').evaluate('body => body.scrollWidth <= body.clientWidth')
     oa.keyboard.press('Escape')
-    expect(oa.get_by_role('dialog')).to_have_count(0)
+    expect(settings.get_by_role('dialog')).to_have_count(0)
     owned = owner.json('/api/qbittorrent/instances?expectedUser=' + user)['instances']
     discovered = member.json('/api/downloads/providers?expectedUser=' + member_name)
     assert len(owned) == 1 and owned[0]['hasPassword'] and 'password' not in owned[0]

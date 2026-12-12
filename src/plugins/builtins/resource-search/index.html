@@ -1,0 +1,108 @@
+<!doctype html>
+<style>
+  form { max-inline-size:40rem; border-top:1px solid var(--line); padding-block:1.25rem .25rem }
+  h2,legend { font-size:1.125rem; font-weight:650; padding:0; margin:0 }
+  p { margin:0; font-size:.875rem; color:var(--muted) }
+  fieldset { padding:0; margin:1.5rem 0 0; min-width:0; border:none }
+  fieldset p { margin-block:.4rem .75rem }
+  label,footer { display:flex; align-items:center; gap:.75rem; min-height:3rem }
+  label { cursor:pointer }
+  label:has(input:disabled) { cursor:not-allowed; color:var(--muted) }
+  input { flex:none; width:1.25rem; height:1.25rem; margin:0; accent-color:var(--accent-fill); cursor:inherit }
+  fieldset label { border-top:1px solid var(--line) }
+  fieldset label:last-child { border-bottom:1px solid var(--line) }
+  small { margin-inline-start:auto; text-align:end; max-inline-size:20ch; color:var(--muted) }
+  footer { margin-top:1.25rem; flex-wrap:wrap }
+  button { min-height:3rem }
+  [role=alert] { color:var(--issue) }
+</style>
+<form>
+  <h2></h2>
+  <label><input type="checkbox" id="age" aria-describedby="help"><span></span></label>
+  <p id="help"></p>
+  <fieldset aria-describedby="hint"><legend></legend><p id="hint"></p></fieldset>
+  <footer><button class="primary" disabled></button><span role="status"></span></footer>
+  <p role="alert" hidden></p>
+</form>
+<script>
+  const text = (zh, en) => lune.lang === 'zh' ? zh : en;
+  const form = document.querySelector('form');
+  const age = document.querySelector('#age');
+  const fieldset = document.querySelector('fieldset');
+  const save = document.querySelector('button');
+  const status = document.querySelector('[role=status]');
+  const problem = document.querySelector('[role=alert]');
+  const conflict = text('搜索设置已更新。请核对当前选择后再保存。','Search settings have changed. Review the current selection before saving.');
+  form.setAttribute('aria-label',text('资源搜索设置','Resource search settings'));
+  document.querySelector('h2').textContent = text('年龄确认','Age confirmation');
+  age.nextElementSibling.textContent = text('我已经满了18岁','I am 18 or older');
+  document.querySelector('#help').textContent = text('此确认仅对当前账号生效。取消确认并保存后，所选成人引擎也会移除。','This confirmation applies to your account. Clearing it and saving also removes any selected adult engines.');
+  document.querySelector('legend').textContent = text('搜索引擎','Search engines');
+  document.querySelector('#hint').textContent = text('搜索只使用已勾选且可用的引擎。','Search uses the engines you select when they are available.');
+  save.textContent = text('保存设置','Save settings');
+  let config, blocked, syncing, pending = false, feedback = '';
+  let rows = [];
+  function dirty() {
+    return age.checked !== config.adultConfirmed || rows.some(({input}) => input.checked !== config.selectedEngines.includes(input.value));
+  }
+  function refresh() {
+    age.disabled = blocked || syncing || pending;
+    for (const {engine, input, detail} of rows) {
+      const locked = engine.adult && !age.checked;
+      if (locked) input.checked = false;
+      input.disabled = age.disabled || locked || !engine.available;
+      detail.textContent = [engine.adult && text('成人','Adult'), !engine.available ? text('暂不可用','Unavailable') : locked && text('请先确认年龄','Confirm your age')].filter(Boolean).join(' · ');
+    }
+    save.disabled = age.disabled || !dirty();
+    status.textContent = pending ? text('正在保存搜索设置…','Saving search settings…') : syncing ? text('正在同步搜索设置…','Syncing search settings…') : feedback || (dirty() ? text('有未保存的更改。','You have unsaved changes.') : '');
+  }
+  function reset() {
+    age.checked = config.adultConfirmed;
+    for (const {input} of rows) input.checked = config.selectedEngines.includes(input.value);
+  }
+  window.addEventListener('lune:state', ({detail}) => {
+    blocked = detail.blocked;
+    syncing = detail.saving;
+    if (config?.revision !== detail.config.revision || JSON.stringify(config.engines) !== JSON.stringify(detail.config.engines)) {
+      if (config && !pending && dirty()) feedback = conflict;
+      config = detail.config;
+      fieldset.querySelectorAll('label').forEach(label => label.remove());
+      rows = config.engines.map((engine, index) => {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = engine.id;
+        const name = document.createElement('span');
+        name.dir = 'auto';
+        name.textContent = engine.id === 'mikan' ? text('蜜柑计划', engine.name) : engine.id === 'dmhy' ? text('动漫花园',engine.name) : engine.name;
+        const detail = document.createElement('small');
+        name.id = `name-${index}`;
+        detail.id = `detail-${index}`;
+        input.setAttribute('aria-labelledby', name.id);
+        input.setAttribute('aria-describedby', detail.id);
+        label.append(input,name,detail);
+        fieldset.append(label);
+        return {engine,input,detail};
+      });
+      reset();
+    }
+    refresh();
+  });
+  form.onchange = () => { problem.hidden = true; feedback = ''; refresh(); };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    pending = true;
+    refresh();
+    try {
+      const selectedEngines = rows.filter(({input}) => input.checked).map(({input}) => input.value);
+      const saved = await lune.call('search.configure',{revision:config.revision,adultConfirmed:age.checked,selectedEngines});
+      if (saved) config = saved;
+      feedback = text('搜索设置已保存。','Search settings saved.');
+    } catch (error) {
+      if (['403','412'].includes(error.message)) reset();
+      problem.hidden = false;
+      problem.textContent = error.message === '412' ? conflict : error.message === '403' ? text('请先确认已满18岁，再选择成人引擎。','Confirm that you are 18 or older before selecting adult engines.') : text('无法保存搜索设置。请重试。','Could not save search settings. Try again.');
+    } finally { pending = false; refresh(); }
+  };
+</script>

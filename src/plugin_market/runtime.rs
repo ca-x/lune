@@ -406,6 +406,15 @@ impl Runtime {
         rows
     }
 
+    pub(crate) fn page(&self, id: &str, professional: bool) -> Option<String> {
+        let installed = self.installed.read().ok()?;
+        let row = &installed.get(id)?.row;
+        if !row.license.available(professional) {
+            return None;
+        }
+        row.page.clone()
+    }
+
     pub(super) fn module(&self, id: &str, professional: bool) -> Option<Arc<Module>> {
         let installed = self.installed.read().ok()?;
         let entry = installed.get(id)?;
@@ -423,6 +432,7 @@ impl Runtime {
         let row = Listing {
             id: HLS.into(),
             name: "HLS ad filter".into(),
+            page: None,
             description: String::new(),
             repository: String::new(),
             release: "v0.0.0".into(),
@@ -458,6 +468,7 @@ impl Runtime {
         let row = Listing {
             id: PARENTAL.into(),
             name: "Parental controls".into(),
+            page: None,
             description: String::new(),
             repository: String::new(),
             release: "v0.0.0".into(),

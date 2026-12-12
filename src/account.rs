@@ -338,8 +338,11 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User, Err
 }
 pub(crate) async fn session_user(state: &AppState, digest: &str) -> Result<User, Error> {
     let viewer = session_viewer(&state.db, &state.owner, digest).await?;
-    if viewer.role == "child" && parental::module(state).is_none() {
-        return Err(Error::unauthorized());
+    if viewer.role == "child" {
+        if parental::module(state).is_none() {
+            return Err(Error::unauthorized());
+        }
+        parental::check_session(state, &viewer.username, digest).await?;
     }
     Ok(viewer)
 }

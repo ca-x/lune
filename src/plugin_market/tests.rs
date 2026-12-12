@@ -122,7 +122,7 @@ struct CacheFixture {
     tail_ready: Semaphore,
 }
 
-fn install_from_bundle(state: &AppState, directory: &Path, id: &str) {
+fn try_install_bundle(state: &AppState, directory: &Path, id: &str) -> Result<Listing, Error> {
     let read = |name: &str| std::fs::read(directory.join(name)).unwrap();
     let proof = Proof {
         catalog: read(CATALOG),
@@ -139,16 +139,118 @@ fn install_from_bundle(state: &AppState, directory: &Path, id: &str) {
     let binary = &plugin.binaries[&platform()];
     assert_eq!(catalog.repository, REPOSITORY);
     assert!(matches!(plugin.license, Requirement::Professional));
-    state
+    state.plugins.market().install(
+        id,
+        Capability::supported(id).unwrap(),
+        proof,
+        &read(&binary.name),
+    )
+}
+
+fn install_from_bundle(state: &AppState, directory: &Path, id: &str) {
+    try_install_bundle(state, directory, id).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires LUNE_TEST_PLUGIN_PREVIOUS_DIR and LUNE_TEST_PLUGIN_RELEASE_DIR signed bundles"]
+async fn signed_page_upgrade_survives_restart_and_rejects_downgrade() {
+    let previous = std::env::var("LUNE_TEST_PLUGIN_PREVIOUS_DIR").unwrap();
+    let current = std::env::var("LUNE_TEST_PLUGIN_RELEASE_DIR").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState {
+        owner: "root".into(),
+        db: crate::storage::connect("sqlite::memory:").await.unwrap(),
+        http: Default::default(),
+        catalog: Default::default(),
+        rooms: Default::default(),
+        licenses: Licenses::test_ultimate(),
+        plugins: crate::plugins::Runtime::start()
+            .await
+            .unwrap()
+            .with_test_market(dir.path().to_owned()),
+    };
+    let cookie = fixture_session(&state, "root", 1, true).await;
+    let app = crate::app(state.clone());
+    let catalog: Catalog =
+        serde_json::from_slice(&std::fs::read(Path::new(&current).join(CATALOG)).unwrap()).unwrap();
+    let mut listings: Vec<_> = catalog
         .plugins
-        .market()
-        .install(
-            id,
-            Capability::supported(id).unwrap(),
-            proof,
-            &read(&binary.name),
+        .iter()
+        .map(|plugin| catalog.listing(plugin))
+        .collect();
+    let mut updated = Vec::new();
+    for id in [HLS, PARENTAL, CONTENT] {
+        let old = try_install_bundle(&state, Path::new(&previous), id).unwrap();
+        mark_updates(&mut listings, &state.plugins.market().list());
+        let available = listings.iter().find(|item| item.id == id).unwrap();
+        if available.version == old.version {
+            assert!(!available.update_available);
+            continue;
+        }
+        assert!(available.update_available);
+        updated.push(id);
+        request(
+            &app,
+            Method::PUT,
+            "/api/plugins",
+            &cookie,
+            json!({"id":id,"enabled":true}),
+            StatusCode::OK,
         )
-        .unwrap();
+        .await;
+        let endpoint = format!("/api/plugins/{id}/host/v1");
+        let write = json!({"expectedUser":"root","command":{"method":"settings.write","revision":0,"values":{"from":old.version}}});
+        request(
+            &app,
+            Method::POST,
+            &endpoint,
+            &cookie,
+            write,
+            StatusCode::OK,
+        )
+        .await;
+        let new = try_install_bundle(&state, Path::new(&current), id).unwrap();
+        assert_ne!(old.version, new.version);
+        assert!(new.page.as_deref().is_some_and(|html| !html.is_empty()));
+        assert!(try_install_bundle(&state, Path::new(&previous), id).is_err());
+        let restored = Runtime::load_dir(dir.path().to_owned());
+        assert_eq!(restored.page(id, true), new.page);
+        assert!(restored.page(id, false).is_none());
+        let (catalog_body, _) = request(
+            &app,
+            Method::GET,
+            "/api/plugins",
+            &cookie,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        let entries: Value = serde_json::from_str(&catalog_body).unwrap();
+        let entry = entries["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap();
+        assert_eq!(entry["page"].as_str(), new.page.as_deref());
+        let (body, _) = request(
+            &app,
+            Method::POST,
+            &endpoint,
+            &cookie,
+            json!({"expectedUser":"root","command":{"method":"settings.read"}}),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"revision":1,"values":{"from":old.version}})
+        );
+    }
+    assert!(!updated.is_empty());
+    mark_updates(&mut listings, &state.plugins.market().list());
+    assert!(!listings.iter().any(|item| item.update_available));
+    println!("Updated plugins: {updated:?}");
 }
 
 async fn request(
@@ -206,6 +308,130 @@ async fn fixture_session(state: &AppState, username: &str, marker: u8, admin: bo
     .await
     .unwrap();
     cookie
+}
+
+#[tokio::test]
+async fn plugin_host_isolates_viewers_and_serializes_competing_writes() {
+    let state = AppState {
+        owner: "root".into(),
+        db: crate::storage::connect("sqlite::memory:").await.unwrap(),
+        http: Default::default(),
+        catalog: Default::default(),
+        rooms: Default::default(),
+        licenses: Licenses::test_ultimate(),
+        plugins: crate::plugins::Runtime::start().await.unwrap(),
+    };
+    let owner = fixture_session(&state, "root", 1, true).await;
+    let member = fixture_session(&state, "member", 2, false).await;
+    let app = crate::app(state.clone());
+    let path = "/api/plugins/smart-source/host/v1";
+    for id in ["douban-catalog", "ai-recommend"] {
+        let endpoint = format!("/api/plugins/{id}/admin-page");
+        request(
+            &app,
+            Method::GET,
+            &endpoint,
+            &member,
+            Value::Null,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        let (body, _) = request(
+            &app,
+            Method::GET,
+            &endpoint,
+            &owner,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        assert!(body.contains("discovery.edit"));
+    }
+    let write = json!({"expectedUser":"root", "command":{"method":"settings.write", "revision":0, "values":{"key":"value"}}});
+    let read = |user: &str| json!({"expectedUser":user,"command":{"method":"settings.read"}});
+    let submit = || {
+        app.clone().oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(header::COOKIE, &owner)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(write.to_string()))
+                .unwrap(),
+        )
+    };
+    let (first, second) = tokio::join!(submit(), submit());
+    let mut statuses = [first.unwrap().status(), second.unwrap().status()];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    let (body, _) = request(
+        &app,
+        Method::POST,
+        path,
+        &owner,
+        read("root"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"revision":1,"values":{"key":"value"}})
+    );
+    for (cookie, user, endpoint) in [
+        (&member, "member", path),
+        (&owner, "root", "/api/plugins/douban-data/host/v1"),
+    ] {
+        let (body, _) = request(
+            &app,
+            Method::POST,
+            endpoint,
+            cookie,
+            read(user),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"revision":0,"values":{}})
+        );
+    }
+    request(
+        &app,
+        Method::POST,
+        path,
+        &member,
+        write,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    request(
+        &app,
+        Method::POST,
+        "/api/plugins/absent/host/v1",
+        &owner,
+        read("root"),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    request(
+        &app,
+        Method::PUT,
+        "/api/plugins?expectedUser=root",
+        &owner,
+        json!({"id":"smart-source","enabled":false}),
+        StatusCode::OK,
+    )
+    .await;
+    request(
+        &app,
+        Method::POST,
+        path,
+        &owner,
+        read("root"),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    state.plugins.shutdown().await.unwrap();
 }
 
 #[test]
@@ -1492,6 +1718,7 @@ async fn automatic_cache_coalesces_concurrent_sources_and_hands_off_once() {
     )
     .await
     .unwrap();
+    let database = state.db.clone();
     let app = crate::app(state);
     request(
         &app,
@@ -1664,5 +1891,33 @@ async fn automatic_cache_coalesces_concurrent_sources_and_hands_off_once() {
     assert_eq!(retired["superseded"], true);
     assert!(retired["bytes"].as_u64().unwrap() > 0);
     assert_eq!(protected["superseded"], false);
+    crate::storage::save_config(&database, &json!({"api_site":{}}))
+        .await
+        .unwrap();
+    let inaccessible = list().await;
+    assert_eq!(inaccessible.len(), rows.len());
+    assert!(
+        inaccessible
+            .iter()
+            .all(|job| job["status"] == "unavailable")
+    );
+    for lookup in [
+        "matchTitle=Fixture".to_owned(),
+        "matchTitle=other&matchSource=a&matchVideoId=1".to_owned(),
+        format!("jobId={replacement_id}"),
+    ] {
+        let (body, _) = request(
+            &app,
+            Method::GET,
+            &format!("/api/video-cache?expectedUser=root&{lookup}"),
+            &cookie,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        let scoped: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(scoped["jobs"], json!([]));
+        assert!(scoped.get("used").is_none());
+    }
     server.abort();
 }

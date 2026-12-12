@@ -474,6 +474,7 @@ impl Filter {
             .probe_plan(input)
             .filter(|p| !p.groups.is_empty() && p.targets.len() <= MAX_PROBES)
         else {
+            tracing::debug!("HLS ad probe skipped: no eligible probe plan");
             return (basic(), stamp);
         };
         let key = library_key(&source.key, source_revision);
@@ -487,19 +488,21 @@ impl Filter {
                 .collect();
         }
         let mut probes = BTreeMap::new();
+        let planned = plan.targets.len();
         let requests = stream::iter(plan.targets)
             .map(|(i, uri)| probe_target(&state.catalog, source, base, i, uri))
             .buffer_unordered(10);
         let mut requests = std::pin::pin!(requests);
         // A timeout retains completed observations and leaves the remaining ranges untouched.
-        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        let timed_out = tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(result) = requests.next().await {
                 if let Some((i, probe)) = result {
                     probes.insert(i, probe);
                 }
             }
         })
-        .await;
+        .await
+        .is_err();
         let evidence = serde_json::to_string(&probes)
             .ok()
             .and_then(|data| module.observe(input, &data))
@@ -518,11 +521,23 @@ impl Filter {
             Some(episode) => record(&state.db, user, &key, episode, &evidence).await,
         };
         let Ok(snapshot) = snapshot else {
+            tracing::debug!("HLS ad probe skipped: evidence unavailable");
             return (module.clean_observed(input, base.as_str(), &[]), stamp);
         };
         stamp.revision = snapshot.revision(&stamp.shapes);
         let ranges = snapshot.decision(&evidence);
         let filtered = module.clean_observed(input, base.as_str(), &ranges);
+        tracing::debug!(
+            candidates = plan.groups.len(),
+            planned,
+            completed = probes.len(),
+            timed_out,
+            observations = evidence.len(),
+            verified = evidence.iter().filter(|event| event.passed).count(),
+            selected = ranges.len(),
+            rewritten = filtered.is_some(),
+            "HLS ad probe outcome"
+        );
         (filtered, stamp)
     }
 }
@@ -552,40 +567,64 @@ async fn probe_target(
         HeaderValue::from_static("identity"),
     );
     let origin = url.origin();
-    let (target, mut response) = catalog
+    let (target, response) = catalog
         .hls_probe_response(source, url, headers)
         .await
         .ok()?;
-    if target.origin() != origin || response.status() != StatusCode::PARTIAL_CONTENT {
+    if target.origin() != origin {
         return None;
     }
-    let size = response
-        .headers()
-        .get(header::CONTENT_RANGE)?
-        .to_str()
-        .ok()?
-        .strip_prefix("bytes 0-65535/")?
-        .parse::<u64>()
-        .ok()?;
-    if size <= PREFIX_BYTES as u64 {
-        return None;
-    }
+    read_probe(response).await.map(|probe| (index, probe))
+}
+
+async fn read_probe(mut response: reqwest::Response) -> Option<Probe> {
+    let size = probe_size(response.status(), response.headers())?;
     let mut prefix = Vec::with_capacity(PREFIX_BYTES);
     while let Some(chunk) = response.chunk().await.ok()? {
-        if prefix.len() + chunk.len() > PREFIX_BYTES {
+        let remaining = PREFIX_BYTES - prefix.len();
+        if response.status() == StatusCode::OK && chunk.len() >= remaining {
+            prefix.extend_from_slice(&chunk[..remaining]);
+            break;
+        }
+        if chunk.len() > remaining {
             return None;
         }
         prefix.extend_from_slice(&chunk);
     }
-    (prefix.len() == PREFIX_BYTES).then(|| {
-        (
-            index,
-            Probe {
-                size,
-                prefix: STANDARD.encode(prefix),
-            },
-        )
+    (prefix.len() == PREFIX_BYTES).then(|| Probe {
+        size,
+        prefix: STANDARD.encode(prefix),
     })
+}
+
+fn probe_size(status: StatusCode, headers: &HeaderMap) -> Option<u64> {
+    if headers
+        .get(header::CONTENT_ENCODING)
+        .is_some_and(|value| !value.as_bytes().eq_ignore_ascii_case(b"identity"))
+    {
+        return None;
+    }
+    let length = headers.get(header::CONTENT_LENGTH);
+    let size = match status {
+        StatusCode::OK if !headers.contains_key(header::CONTENT_RANGE) => {
+            length?.to_str().ok()?.parse::<u64>().ok()?
+        }
+        StatusCode::PARTIAL_CONTENT => {
+            if let Some(length) = length
+                && length.to_str().ok()?.parse::<usize>().ok()? != PREFIX_BYTES
+            {
+                return None;
+            }
+            let range = headers.get(header::CONTENT_RANGE)?.to_str().ok()?;
+            let (unit, interval) = range.split_once(' ')?;
+            if !unit.eq_ignore_ascii_case("bytes") {
+                return None;
+            }
+            interval.strip_prefix("0-65535/")?.parse::<u64>().ok()?
+        }
+        _ => return None,
+    };
+    (size > PREFIX_BYTES as u64).then_some(size)
 }
 
 #[cfg(test)]

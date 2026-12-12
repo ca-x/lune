@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from "react";
 import { BookOpen, Film, Sparkles, SquarePlay } from "lucide-react";
 import { TabPanel } from "react-aria-components";
 import AdminDiscoveryChecks from "./AdminDiscoveryChecks";
+import PluginPage from "./PluginPage";
 import { useApi } from "./api";
 import { useText } from "./preferences";
 import SettingsTabs from "./SettingsTabs";
@@ -89,7 +90,27 @@ export function TVBoxSettings({ config, edit }: Props) {
   );
 }
 
-export function DiscoverySettings({ config, edit, disabled, actions }: Props & {
+function DiscoveryPage({ id, user, title, settings, disabled, update }: {
+  id: string; user: string; title: string; settings?: Config; disabled: boolean; update: (fields: Config) => void;
+}) {
+  const t = useText();
+  const page = useApi<{ page: string }>(`/api/plugins/${id}/admin-page`);
+  if (page.isPending) return null;
+  if (!page.data?.page) return <Problem retry={page.refetch}>{t("无法加载插件页面。", "Could not load plugin page.")}</Problem>;
+  const ai = id === "ai-recommend";
+  const enabled = settings?.enabled === true || (!ai && settings?.enabled === undefined);
+  return <PluginPage plugin={{ id, page: page.data.page, kind: "metadata", enabled: true }} user={user} title={title}
+    state={{ disabled, enabled, ...(ai && { model: field(settings?.model), apiUrl: field(settings?.apiUrl) }) }}
+    onCall={async (method, params) => {
+      const fields = params as Config;
+      if (disabled || method !== "discovery.edit" || typeof fields?.enabled !== "boolean" ||
+        (ai && (typeof fields.model !== "string" || typeof fields.apiUrl !== "string"))) throw new Error("Invalid draft");
+      update({ enabled: fields.enabled, ...(ai && { model: fields.model, apiUrl: fields.apiUrl }) });
+    }} />;
+}
+
+export function DiscoverySettings({ user, config, edit, disabled, actions }: Props & {
+  user: string;
   config: Config;
   disabled: boolean;
   actions: ReactNode;
@@ -99,7 +120,7 @@ export function DiscoverySettings({ config, edit, disabled, actions }: Props & {
   const services = [
     {
       id: "douban", label: t("豆瓣", "Douban"), icon: BookOpen, group: "DoubanConfig",
-      toggle: t("启用豆瓣", "Enable Douban"),
+      toggle: null,
       inputs: [["cookies", t("豆瓣 Cookie", "Douban cookie"), "password"]],
     },
     {
@@ -114,10 +135,8 @@ export function DiscoverySettings({ config, edit, disabled, actions }: Props & {
     },
     {
       id: "ai", label: t("AI 推荐", "AI recommendations"), icon: Sparkles, group: "AIRecommendConfig",
-      toggle: t("启用 AI 观影推荐", "Enable AI recommendations"),
+      toggle: null,
       inputs: [
-        ["apiUrl", t("OpenAI 兼容服务地址", "OpenAI-compatible API address"), "url"],
-        ["model", t("模型 ID", "Model ID"), "text"],
         ["apiKey", keyLabel, "password"],
       ],
     },
@@ -126,16 +145,19 @@ export function DiscoverySettings({ config, edit, disabled, actions }: Props & {
     <div className="admin-settings-section">
       <SettingsTabs compact label={t("发现服务分类", "Discovery services categories")}
         defaultSelectedKey="douban" items={services}>
-        {services.map(({ id, group, toggle, inputs }) => {
+        {services.map(({ id, label, group, toggle, inputs }) => {
           const settings = config[group] as Config | undefined;
           function change(key: string, value: unknown) {
             edit({ ...config, [group]: { ...settings, [key]: value } });
           }
           return (
             <TabPanel key={id} id={id} shouldForceMount>
+              {(id === "douban" || id === "ai") && <DiscoveryPage id={id === "ai" ? "ai-recommend" : "douban-catalog"}
+                user={user} title={label} settings={settings} disabled={disabled}
+                update={fields => edit({ ...config, [group]: { ...settings, ...fields } })} />}
               <fieldset className="admin-settings-fields" disabled={disabled}>
                 {toggle && <label className="check-label">
-                  <input type="checkbox" checked={settings?.enabled === true || (id === "douban" && settings?.enabled === undefined)}
+                  <input type="checkbox" checked={settings?.enabled === true}
                     onChange={(event) => change("enabled", event.target.checked)} />
                   {toggle}
                 </label>}
@@ -146,7 +168,6 @@ export function DiscoverySettings({ config, edit, disabled, actions }: Props & {
                       autoComplete="off" spellCheck={false} onChange={(event) => change(key, event.target.value)} />
                   </label>
                 ))}
-                {id === "ai" && <small>{t("保存后，用户可在「插件」中启用 AI 观影推荐。", "After saving, viewers can enable AI recommendations under Plugins.")}</small>}
               </fieldset>
               <AdminDiscoveryChecks config={config} provider={id} disabled={disabled} />
             </TabPanel>

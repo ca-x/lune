@@ -1,0 +1,224 @@
+<style>
+  [hidden]{display:none!important}
+  main,fieldset,label{display:grid;gap:.45rem;min-width:0}
+  main{gap:.85rem;padding:.2rem}
+  .card{padding:clamp(.85rem,2.8vw,1.35rem);border:1px solid var(--line);border-radius:.9rem;background:var(--panel)}
+  p{margin:0}.hint{font-size:.88rem;color:var(--muted)}
+  details,summary{min-width:0}summary{padding:.5rem 0;cursor:pointer;font-weight:550}
+  fieldset{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-width:44rem;border:0;margin:14px 0;padding:0}
+  select,input:not([type=checkbox]){width:100%}select{max-width:44rem}
+  .wide{grid-column:1/-1}.check,.actions,.feedback{display:flex;align-items:center;gap:.6rem}
+  .check input{flex:none;width:18px;height:18px;margin:0;accent-color:var(--accent)}
+  .actions,.feedback{flex-wrap:wrap}.actions{margin-top:.25rem}
+  [role=alert]{color:var(--issue)}[role=status]{color:var(--accent);font-size:.9rem}
+  button{justify-self:start;min-height:2.65rem}
+  @media(max-width:550px){fieldset{grid-template-columns:minmax(0,1fr)}}
+</style>
+<main>
+  <p class="hint" hidden></p>
+  <details id="manage" hidden><summary></summary><label><span></span><select></select></label></details>
+  <details id="add" hidden><summary></summary></details>
+  <div class="actions" hidden id="save-row"><button class="primary" type="button" id="save" disabled></button></div>
+  <div class="feedback" hidden><p role="alert"></p><button type="button" class="secondary" id="reload" hidden></button></div>
+  <p role="status" hidden></p>
+</main>
+<template>
+  <form>
+    <fieldset>
+      <label><span></span><input name="id" required pattern="[a-zA-Z0-9_\-]+" maxlength="128"></label>
+      <label><span></span><input name="name" required maxlength="128"></label>
+      <label class="wide"><span></span><input name="url" type="url" required maxlength="2048"></label>
+      <label><span></span><input name="libraryPath" required value="/"></label>
+      <label><span></span><input name="token" type="password" autocomplete="new-password" maxlength="4096"></label>
+      <label><span></span><input name="downloadPath"></label>
+      <label><span></span><input name="tool" value="qBittorrent" maxlength="128"></label>
+      <label class="check"><input name="shared" type="checkbox"><span></span></label>
+      <label class="check"><input name="disabled" type="checkbox"><span></span></label>
+      <label class="check"><input name="clearToken" type="checkbox"><span></span></label>
+      <div class="actions wide"><button class="secondary" type="submit"></button><button class="secondary" type="button"></button></div>
+    </fieldset>
+  </form>
+</template>
+<script>
+  const text = (zh, en) => lune.lang === 'zh' ? zh : en;
+  const main = document.querySelector('main');
+  const hint = main.querySelector('.hint');
+  const add = document.querySelector('#add');
+  const manage = document.querySelector('#manage');
+  const select = manage.querySelector('select');
+  const save = document.querySelector('#save');
+  const reload = document.querySelector('#reload');
+  const feedback = main.querySelector('.feedback');
+  const statusLine = main.querySelector('[role=status]');
+  let rows = [], revision, kind, mode, dirty = false, busy = false, conflict = false, disabled = false;
+  const labels = {
+    id: text('标识', 'Instance ID'), name: text('显示名称', 'Display name'),
+    url: text('服务地址', 'Server URL'), libraryPath: text('影库根目录', 'Library root folder'),
+    token: text('API 令牌', 'API token'), clearToken: text('清除已保存的令牌', 'Clear the saved token'),
+    downloadPath: text('离线投递目录（选填）', 'Offline download folder (optional)'),
+    tool: text('OpenList 下载工具', 'OpenList download tool'), disabled: text('停用实例', 'Disable instance'),
+  };
+  function error(message, retry = false) {
+    feedback.hidden = !message;
+    feedback.querySelector('p').textContent = message || '';
+    reload.hidden = !retry;
+    showStatus('');
+  }
+  function showStatus(message) {
+    statusLine.hidden = !message;
+    statusLine.textContent = message;
+  }
+  function controls() {
+    const locked = busy || conflict || disabled;
+    main.querySelectorAll('fieldset,select').forEach(node => node.disabled = locked);
+    save.disabled = !dirty || locked;
+    save.textContent = busy && dirty ? text('正在保存…', 'Saving…') : text('保存实例', 'Save instances');
+    reload.disabled = busy;
+  }
+  function updateList() {
+    const current = select.value;
+    select.replaceChildren(new Option(text('请选择', 'Select…'), ''), ...rows.map(row => new Option(row.name, row.id)));
+    select.value = rows.some(row => row.id === current) ? current : '';
+    manage.hidden = mode === 'add' || rows.length === 0;
+    if (!select.value) manage.querySelector('form')?.remove();
+  }
+  async function stage(next) {
+    if (busy || disabled || conflict) return false;
+    error('');
+    if (mode === 'downloads') {
+      dirty = true;
+      rows = next;
+    } else {
+      busy = true;
+      controls();
+      try { await lune.call('draft.apply', next); }
+      catch {
+        error(text('未能更新草稿。', 'Could not update the draft.'));
+        return false;
+      } finally { busy = false; controls(); }
+    }
+    updateList();
+    controls();
+    showStatus(text('已更新草稿。保存配置后生效。', 'Draft updated. Save the configuration to apply it.'));
+    return true;
+  }
+  function folder(path) {
+    return path === '/' || /^\/(?:[^/\\]+\/)*[^/\\]+$/.test(path) && !path.split('/').some(part => part === '.' || part === '..');
+  }
+  function renderForm(section, row) {
+    section.querySelector('form')?.remove();
+    if (section === manage && !row) return;
+    const form = document.querySelector('template').content.firstElementChild.cloneNode(true);
+    for (const input of form.querySelectorAll('input')) {
+      const key = input.name;
+      const label = input.parentElement;
+      label.querySelector('span').textContent = labels[key];
+      if (kind !== 'openlist' && (key === 'tool' || key === 'downloadPath') || key === 'clearToken' && !row?.token) {
+        label.remove();
+        continue;
+      }
+      if (input.type === 'checkbox') input.checked = !!row?.[key];
+      else if (key === 'token') input.placeholder = row?.token ? text('已保存', 'Saved') : '';
+      else if (row?.[key]) input.value = row[key];
+      if (key === 'id') input.readOnly = !!row;
+    }
+    form.querySelector('[type=submit]').textContent = row ? text('更新草稿', 'Update draft') : text('添加到草稿', 'Add to draft');
+    const remove = form.querySelector('[type=button]');
+    remove.hidden = !row;
+    remove.textContent = text('从草稿移除', 'Remove from draft');
+    remove.onclick = () => stage(rows.filter(item => item.id !== row.id));
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const read = key => String(data.get(key) ?? '').trim();
+      const id = read('id'), url = read('url'), libraryPath = read('libraryPath'), downloadPath = read('downloadPath'), tool = read('tool');
+      const token = read('token'), clear = data.has('clearToken');
+      if (!folder(libraryPath) || downloadPath && (!folder(downloadPath) || !tool)) {
+        return error(text('请填写以 / 开头的目录路径。配置投递目录时还需填写下载工具。', 'Use absolute folder paths. A download folder also needs a download tool.'));
+      }
+      if (!row && rows.some(item => item.id === id)) return error(text('该标识已存在。', 'That instance ID already exists.'));
+      if (row?.token && row.url !== url && !token && !clear) {
+        return error(text('更换服务地址后，请重新填写令牌或选择清除令牌。', 'Re-enter or clear the token when changing the server URL.'));
+      }
+      const next = { id, name: read('name'), url, libraryPath, downloadPath, tool, token: clear ? '' : token || row?.token || '',
+        shared: data.has('shared'), disabled: data.has('disabled') };
+      if (!await stage(row ? rows.map(item => item.id === id ? next : item) : [...rows, next])) return;
+      if (!row) form.reset();
+      else renderForm(manage, mode === 'downloads' ? next : { ...next, token: next.token ? { stored: true } : '' });
+    };
+    section.append(form);
+    controls();
+  }
+  function apply(settings) {
+    revision = settings.revision;
+    rows = settings.config.OpenListConfig?.instances ?? [];
+    dirty = conflict = false;
+    updateList();
+    renderForm(manage, rows.find(item => item.id === select.value));
+    renderForm(add);
+    add.hidden = save.parentElement.hidden = false;
+    error('');
+  }
+  async function load() {
+    busy = true;
+    controls();
+    showStatus(text('正在加载 OpenList 连接…', 'Loading OpenList connections…'));
+    try { apply(await lune.call('instances.read')); }
+    catch { error(text('无法读取 OpenList 实例配置。', 'Could not load OpenList instance settings.'), true); }
+    finally { busy = false; controls(); }
+  }
+  reload.textContent = text('重试', 'Retry');
+  reload.onclick = load;
+  save.onclick = async () => {
+    if (!dirty || busy || conflict) return;
+    busy = true;
+    controls();
+    error('');
+    try {
+      const result = await lune.call('instances.save', { revision, instances: rows });
+      if (result.conflict) {
+        conflict = true;
+        return error(text('配置已更新。载入最新配置后再编辑。', 'Settings changed. Load the latest settings before editing.'), true);
+      }
+      apply(result);
+      showStatus(text('OpenList 实例已保存。', 'OpenList instances saved.'));
+    } catch { error(text('未能保存 OpenList 实例。', 'Could not save OpenList instances.')); }
+    finally { busy = false; controls(); }
+  };
+  select.onchange = () => {
+    error('');
+    renderForm(manage, rows.find(item => item.id === select.value));
+  };
+  window.addEventListener('lune:state', ({ detail }) => {
+    if (!mode) {
+      ({ kind, mode } = detail);
+      const openlist = kind === 'openlist';
+      const provider = openlist ? 'OpenList' : text('小雅', 'Xiaoya');
+      labels.shared = openlist ? text('向已启用插件的成员共享访问和投递', 'Share access and downloads with members using the plugin')
+        : text('向已启用插件的成员共享影库', 'Share the library with members using the plugin');
+      main.setAttribute('aria-label', text(`${provider} 实例`, `${provider} instances`));
+      manage.querySelector('summary').textContent = text(`编辑 ${provider}`, `Edit ${provider}`);
+      manage.querySelector('span').textContent = text(`选择 ${provider} 实例`, `Select a ${provider} instance`);
+      add.querySelector('summary').textContent = text(`添加 ${provider}`, `Add ${provider}`);
+      if (mode === 'downloads') {
+        main.className = 'card';
+        hint.hidden = false;
+        hint.textContent = text('设置可使用的 OpenList 实例及各自的投递目录。', 'Set up OpenList instances and their download folders.');
+        void load();
+      } else if (mode === 'add') {
+        add.hidden = false;
+        renderForm(add);
+      }
+    }
+    if (mode === 'downloads') return;
+    disabled = detail.disabled;
+    const selected = select.value;
+    const previous = rows.find(row => row.id === selected);
+    rows = detail.instances;
+    updateList();
+    const current = rows.find(row => row.id === selected);
+    if (JSON.stringify(previous) !== JSON.stringify(current)) renderForm(manage, current);
+    if (detail.saved) showStatus('');
+    controls();
+  });
+</script>

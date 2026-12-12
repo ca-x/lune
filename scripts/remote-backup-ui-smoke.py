@@ -156,6 +156,12 @@ def create(page, cfg, server, owner):
     expect(access).to_have_value('')
     expect(access).to_have_attribute('placeholder', 'Saved · leave blank to keep')
     expect(dlg.get_by_label('Backup encryption password')).to_have_value('')
+    access.fill(secrets.token_urlsafe(16))
+    endpoint.fill(cfg['endpoint'] + '/changed')
+    expect(access).to_have_value('')
+    expect(access).to_have_attribute('required', '')
+    endpoint.fill(cfg['endpoint'])
+    expect(access).to_have_attribute('placeholder', 'Saved · leave blank to keep')
     probe.click()
     expect(dlg.get_by_role('status')).to_contain_text('directory is readable')
     if dav:
@@ -298,14 +304,17 @@ def exercise(args, cfg):
             owner.json('/api/plugins', method='PUT', data={'id': 'remote-backup', 'enabled': False})
             open_tab(page)
             expect(page.get_by_role('heading', name='Export a backup')).to_be_visible()
-            expect(page.get_by_role('heading', name='Remote backups')).to_have_count(0)
+            frame = page.locator('iframe[title="Remote backups"]')
+            expect(frame).to_have_count(0)
             page.wait_for_load_state('networkidle')
             assert calls == []
             print('PASS non-owner admin has no tab and gets 403; disabled owner panel made zero remote-backup requests', flush=True)
             owner.json('/api/plugins', method='PUT', data={'id': 'remote-backup', 'enabled': True})
             open_tab(page)
-            drow = create(page, cfg['webdav'], dav, owner)
-            srow = create(page, cfg['s3'], s3, owner)
+            expect(frame).to_have_attribute('sandbox', 'allow-scripts allow-forms')
+            plugin = frame.content_frame
+            drow = create(plugin, cfg['webdav'], dav, owner)
+            srow = create(plugin, cfg['s3'], s3, owner)
             assert set(dav.methods) == {'PROPFIND'} and set(s3.methods) == {'GET'}
             assert not any(path.endswith(('/run', '/restore', '/objects')) for _, path in calls)
             assert all(t['lastStatus'] == 'idle' for t in owner.json(BASE)['backends'])
@@ -322,7 +331,7 @@ def exercise(args, cfg):
                 drow.get_by_role('button', name='Test connection').click()
                 expect(drow.get_by_role('button', name='Testing connection…')).to_be_disabled()
                 toggle.press('Space')
-                expect(page.get_by_role('heading', name='Remote backups')).to_have_count(0)
+                expect(frame).to_have_count(0)
             finally:
                 dav.release.set()
             before = list(calls)
@@ -334,7 +343,7 @@ def exercise(args, cfg):
             expect(srow).to_be_visible()
             settings.close()
             print('PASS live cross-tab disable unmounted an in-flight test; disabled revisit made zero remote API calls', flush=True)
-            dlg = page.get_by_role('dialog')
+            dlg = plugin.get_by_role('dialog')
             daily_time, daily_due = edit_schedule(srow, dlg, owner)
             print('PASS interval and UTC daily modes, keyboard switching, required time, edit, pause and resume', flush=True)
             s3.fail = 503
@@ -345,28 +354,32 @@ def exercise(args, cfg):
             for row in (drow, srow):
                 row.get_by_role('button', name='Back up now').click()
                 expect(row).to_contain_text('Succeeded', timeout=20000)
+                expect(row.get_by_role('alert')).to_have_count(0)
+                expect(row.get_by_role('status')).to_contain_text('Encrypted backup uploaded')
             assert next(v for v in owner.json(BASE)['backends'] if v['kind'] == 's3')['nextRunAt'] == daily_due
             assert {'PUT', 'MOVE'}.issubset(dav.methods) and 'PUT' in s3.methods
             # A second DAV object provides different names and modification times.
             with page.expect_response(lambda r: r.url.endswith('/run') and r.status == 200):
                 drow.get_by_role('button', name='Back up now').click()
-            page.locator('.remote-backups').scroll_into_view_if_needed()
+            frame.scroll_into_view_if_needed()
             screen(page, 'desktop-targets')
             phone = context(browser, owner, 'zh-CN', width=390, height=844)
             mobile = phone.new_page()
             open_tab(mobile, '备份与恢复')
-            mobile.locator('.remote-backups').scroll_into_view_if_needed()
-            expect(mobile.get_by_role('article').first).to_contain_text('成功')
+            mobile_frame = mobile.locator('iframe[title="远端备份"]')
+            mobile_frame.scroll_into_view_if_needed()
+            mobile_plugin = mobile_frame.content_frame
+            expect(mobile_plugin.get_by_role('article').first).to_contain_text('成功')
             assert mobile.evaluate('document.documentElement.scrollWidth <= innerWidth')
             screen(mobile, 'mobile-targets')
-            mobile_s3 = mobile.get_by_role('article', name='S3 archive')
+            mobile_s3 = mobile_plugin.get_by_role('article', name='S3 archive')
             expect(mobile_s3).to_contain_text(f'每天 {daily_time} UTC')
             mobile_s3.get_by_role('button', name='编辑').click()
-            mobile_time = mobile.get_by_label('每日执行时间（UTC）')
+            mobile_time = mobile_plugin.get_by_label('每日执行时间（UTC）')
             expect(mobile_time).to_have_value(daily_time)
             mobile_time.scroll_into_view_if_needed()
             screen(mobile, 'mobile-daily-edit')
-            assert mobile.get_by_role('dialog').evaluate('e => e.scrollWidth <= e.clientWidth')
+            assert mobile_plugin.get_by_role('dialog').evaluate('e => e.scrollWidth <= e.clientWidth')
             phone.close()
             # Revise the target after selection. The UI must discard that object on conflict.
             choose_file(drow, dlg)
@@ -376,7 +389,7 @@ def exercise(args, cfg):
             dlg.get_by_role('checkbox').check()
             dlg.get_by_role('button', name='Replace and restore').click()
             expect(dlg).to_have_count(0)
-            expect(page.get_by_role('alert')).to_contain_text('has changed')
+            expect(plugin.get_by_role('alert')).to_contain_text('has changed')
             assert owner.json('/api/session')['role'] == 'owner'
             srow.get_by_role('button', name='Remove', exact=True).click()
             expect(dlg).to_contain_text('Remote backups will be kept')
@@ -407,7 +420,7 @@ def exercise(args, cfg):
             # The second restore exercises the S3 object that remained after removing its target.
             page.context.add_cookies([{'name': c.name, 'value': c.value, 'url': owner.origin} for c in owner.cookies])
             open_tab(page)
-            restored_s3 = page.get_by_role('article', name=old_file['name'], exact=True)
+            restored_s3 = plugin.get_by_role('article', name=old_file['name'], exact=True)
             choose_file(restored_s3, dlg)
             dlg.get_by_label('Different decryption password (optional)').fill(cfg['s3']['backupPassword'])
             dlg.get_by_role('checkbox').check()

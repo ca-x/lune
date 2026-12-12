@@ -162,6 +162,31 @@ pub(crate) mod settings {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub(crate) mod logout {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "child_quota_logout")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub username: String,
+        pub day: i32,
+        pub deadline: Option<i64>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::profile::Entity",
+            from = "Column::Username",
+            to = "super::profile::Column::Username",
+            on_delete = "Cascade"
+        )]
+        Child,
+    }
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub(crate) mod watch {
     use super::*;
 

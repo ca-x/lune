@@ -1040,8 +1040,8 @@ export default function Admin() {
                     <div className="identity-block config-tools">
                       <SourceSetup config={sourceDraft} edit={editDraft} mode="manage" saved={saved} />
                       <AdminEmby config={sourceDraft} edit={editDraft} secrets={embyTokens.current} mode="manage" saved={saved} />
-                      {openlist && <CloudLibrarySettings kind="openlist" config={sourceDraft} edit={editDraft} mode="manage" saved={saved} />}
-                      {xiaoya && <CloudLibrarySettings kind="xiaoya" config={sourceDraft} edit={editDraft} mode="manage" saved={saved} />}
+                      {openlist && <CloudLibrarySettings kind="openlist" config={sourceDraft} edit={editDraft} mode="manage" saved={saved} disabled={busy || conflict} />}
+                      {xiaoya && <CloudLibrarySettings kind="xiaoya" config={sourceDraft} edit={editDraft} mode="manage" saved={saved} disabled={busy || conflict} />}
                     </div>
                   </SourceListDisclosure>
                 </fieldset>
@@ -1064,8 +1064,8 @@ export default function Admin() {
                 <h2>{t("站点播放源配置", "Site playback source setup")}</h2>
                 <SourceSetup config={sourceDraft} edit={editDraft} mode="add" saved={saved} />
                 <AdminEmby config={sourceDraft} edit={editDraft} secrets={embyTokens.current} mode="add" saved={saved} />
-                {openlist && <CloudLibrarySettings kind="openlist" config={sourceDraft} edit={editDraft} mode="add" saved={saved} />}
-                {xiaoya && <CloudLibrarySettings kind="xiaoya" config={sourceDraft} edit={editDraft} mode="add" saved={saved} />}
+                {openlist && <CloudLibrarySettings kind="openlist" config={sourceDraft} edit={editDraft} mode="add" saved={saved} disabled={busy || conflict} />}
+                {xiaoya && <CloudLibrarySettings kind="xiaoya" config={sourceDraft} edit={editDraft} mode="add" saved={saved} disabled={busy || conflict} />}
                 <Subscription draft={draft} edit={editDraft} />
               </section>,
             )}</TabPanel>}
@@ -1131,7 +1131,7 @@ export default function Admin() {
           )}
         </TabPanel>}
         {owner && <TabPanel id="discovery">
-          {configEditor(sourceDraft && <DiscoverySettings config={sourceDraft} edit={editDraft}
+          {configEditor(sourceDraft && operator && <DiscoverySettings user={operator.username} config={sourceDraft} edit={editDraft}
             disabled={busy || conflict} actions={settingsActions} />)}
         </TabPanel>}
         <TabPanel id="about">

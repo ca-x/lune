@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<title>Cloud drive</title>
+<style>
+  [hidden],[role=alert]:empty,ul:empty{display:none}
+  section{margin-block-end:1.25rem;padding:clamp(.8rem,2vw,1.25rem);border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}
+  header,li,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem 1rem}
+  header,li{justify-content:space-between}
+  .actions{gap:.25rem .5rem}
+  h2,h3,p,ul{margin:0}
+  h2{font-size:1.15rem}h3{font-size:1rem}
+  header{margin-block-end:.65rem}
+  ul{list-style:none;padding:0}
+  li{border-block-start:1px solid var(--line);padding-block:.35rem}
+  button,input{min-block-size:48px}
+  button:not(.secondary,.primary),a{color:var(--accent);background:none;border:0;text-decoration:none;max-width:100%;overflow-wrap:anywhere;text-align:start;padding:0}
+  button[aria-current]{color:var(--text);font-weight:650}
+  button:hover,a:hover{text-decoration:underline}
+  form,label,fieldset{display:grid;min-width:0;gap:.7rem}
+  form{max-inline-size:32rem;margin-block-start:1rem;padding-block-start:1rem;border-block-start:1px solid var(--line)}
+  fieldset{border:0;margin:0;padding:0}
+  label{gap:.35rem}input{inline-size:100%;min-inline-size:0;font-size:max(1em,1rem)}
+  [role=alert]{color:var(--issue);margin-block:.6rem}
+</style>
+<section aria-labelledby="accounts">
+  <header><h2 id="accounts"></h2><button type="button" class="secondary" id="add"></button></header>
+  <p id="empty" hidden></p><ul></ul>
+  <p role="alert" id="error"></p>
+  <form method="post" hidden aria-labelledby="title" aria-describedby="help">
+    <h3 id="title"></h3>
+    <p id="help"><span></span> <a href="#"></a></p>
+    <fieldset id="identity">
+      <label><span id="name"></span><input name="name" required maxlength="128" pattern=".*\S.*"></label>
+      <label>App key<input name="appKey" required maxlength="256" pattern="[A-Za-z0-9_\-]+" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <label>Client ID<input name="clientId" required maxlength="256" pattern="[A-Za-z0-9_\-]+" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <label>Client Secret<input name="clientSecret" type="password" autocomplete="new-password" required maxlength="4096"></label>
+    </fieldset>
+    <label id="code"><span></span><input name="code" type="password" autocomplete="one-time-code" required maxlength="4096"></label>
+    <div class="actions">
+      <button type="submit" class="primary"></button>
+      <button type="button" id="cancel" class="secondary"></button>
+    </div>
+  </form>
+</section>
+<script>
+  const text = (zh,en) => lune.lang === 'en' ? en : zh;
+  const get = selector => document.querySelector(selector);
+  const panel = get('section'), form = get('form'), list = get('ul'), error = get('#error');
+  const submit = get('[type=submit]'), link = get('#help a'), inputs = form.elements;
+  const addTitle = text('添加账号','Add account'), cancel = text('取消','Cancel');
+  let state, dropbox, editing, removing, authorizing = false, busy = false;
+  get('#accounts').textContent = text('我的账号','My accounts');
+  get('#add').textContent = addTitle;
+  get('#empty').textContent = text('添加账号后，即可浏览其中的视频。','Add an account to browse its videos.');
+  get('#name').textContent = text('显示名称','Display name');
+  get('#code span').textContent = text('授权码','Authorization code');
+  get('#cancel').textContent = cancel;
+  function showStep() {
+    get('#identity').hidden = get('#identity').disabled = authorizing;
+    get('#code').hidden = inputs.code.disabled = !authorizing;
+    inputs.appKey.parentElement.hidden = inputs.appKey.disabled = !dropbox;
+    for (const field of [inputs.clientId,inputs.clientSecret]) field.parentElement.hidden = field.disabled = dropbox;
+    get('#title').textContent = editing ? text('更新连接','Update connection') : addTitle;
+    get('#help span').textContent = authorizing
+      ? text('在 Dropbox 授权页面允许读取，然后将显示的授权码粘贴回来。','Allow read access in Dropbox, then paste the authorization code shown there.')
+      : dropbox
+        ? text('在 Dropbox 创建 Scoped access 应用，启用 files.metadata.read 和 files.content.read，再填入应用的 App key。','Create a Dropbox Scoped access app, enable files.metadata.read and files.content.read, then enter its App key.')
+        : text('填写你的 123 云盘开放平台应用的 Client ID 和 Client Secret。应用须能读取目录和下载文件。','Use the Client ID and Client Secret from your 123 Cloud Drive Open Platform application. The app needs directory and download access.');
+    link.textContent = authorizing ? text('前往 Dropbox 授权（新标签页）','Authorize with Dropbox (new tab)')
+      : dropbox ? text('打开开发者平台（新标签页）','Open the developer console (new tab)') : text('查看开放平台文档（新标签页）','Open platform documentation (new tab)');
+    submit.textContent = busy ? text('正在验证…','Checking…') : dropbox && !authorizing ? text('生成授权链接','Create authorization link')
+      : editing ? text('验证并更新','Verify and update') : text('验证并添加','Verify and add');
+  }
+  function reset() {
+    form.reset();
+    form.hidden = true;
+    error.textContent = '';
+    if (authorizing) lune.call('drive.cancel').catch(report);
+    authorizing = false;
+    editing = undefined;
+  }
+  function open(row) {
+    reset();
+    editing = row?.id;
+    inputs.namedItem('name').value = row?.name ?? '';
+    form.hidden = false;
+    showStep();
+    inputs.namedItem('name').focus();
+  }
+  function report(reason) { error.textContent = reason.message; }
+  get('#add').onclick = () => open();
+  get('#cancel').onclick = () => { reset(); get('#add').focus(); };
+  link.onclick = event => {
+    event.preventDefault();
+    lune.call(authorizing ? 'drive.open' : 'drive.docs').catch(report);
+  };
+  async function perform(action) {
+    if (busy) return;
+    busy = panel.inert = true;
+    error.textContent = '';
+    form.setAttribute('aria-busy','true');
+    showStep();
+    try { await action(); }
+    catch (reason) { report(reason); }
+    finally {
+      busy = panel.inert = false;
+      form.setAttribute('aria-busy','false');
+      showStep();
+    }
+  }
+  form.onsubmit = async event => {
+    event.preventDefault();
+    await perform(async () => {
+      const params = { id: editing, ...Object.fromEntries(new FormData(form)) };
+      if (dropbox && !authorizing) {
+        await lune.call('drive.authorize',params);
+        authorizing = true;
+        return;
+      }
+      authorizing = false;
+      inputs.code.value = inputs.clientSecret.value = '';
+      await lune.call('drive.save',params);
+      reset();
+    });
+    if (authorizing) inputs.code.focus();
+  };
+  function button(parent,title,click) {
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.textContent = title;
+    control.onclick = click;
+    parent.append(control);
+    return control;
+  }
+  function render() {
+    get('#empty').hidden = state.instances.length > 0;
+    list.replaceChildren();
+    for (const row of state.instances) {
+      const {id,name} = row;
+      const item = document.createElement('li');
+      const account = button(item,name,() => lune.call('drive.choose',{id}).catch(report));
+      account.dir = 'auto';
+      if (state.selected === id) account.setAttribute('aria-current','true');
+      const actions = document.createElement('div');
+      actions.className = 'actions';
+      item.append(actions);
+      const removeLabel = text(`移除 ${name}`,`Remove ${name}`);
+      if (removing === id) {
+        actions.role = 'group';
+        actions.setAttribute('aria-label',removeLabel);
+        button(actions,text('确认移除','Remove account'),() => perform(async () => {
+          await lune.call('drive.remove',{id});
+          if (id === editing) reset();
+          removing = undefined;
+        })).className = 'secondary';
+        button(actions,cancel,() => { removing = undefined; render(); });
+      } else {
+        const edit = button(actions,dropbox ? text('重新授权','Reauthorize') : text('更新凭据','Update credentials'),() => open(row));
+        edit.setAttribute('aria-label',dropbox ? text(`重新授权 ${name}`,`Reauthorize ${name}`) : text(`更新 ${name} 的凭据`,`Update credentials for ${name}`));
+        button(actions,text('移除','Remove'),() => { error.textContent = ''; removing = id; render(); }).setAttribute('aria-label',removeLabel);
+      }
+      list.append(item);
+    }
+    if (!busy && editing && !state.instances.some(row => row.id === editing)) reset();
+  }
+  window.addEventListener('lune:state', event => {
+    state = event.detail;
+    dropbox = state.kind === 'dropbox';
+    render();
+  });
+</script>
+</html>

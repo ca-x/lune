@@ -1,0 +1,140 @@
+<style>
+  [hidden], p:empty { display:none !important }
+  body > div { display:grid; gap:1.25rem; min-width:0 }
+  form { display:grid; gap:.75rem; padding:clamp(1rem,3vw,1.5rem); background:var(--panel); border:1px solid var(--line); border-radius:.9rem; min-width:0 }
+  label, #peers, .actions, button { display:flex; align-items:center; gap:.55rem }
+  label, button { font-weight:600 }
+  svg { width:1.05rem; height:1.05rem; flex:none; fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:2 }
+  label svg { color:var(--accent) }
+  textarea, input, select, progress { width:100%; min-width:0 }
+  textarea { resize:vertical; min-height:5rem }
+  select, button { min-height:44px; text-overflow:ellipsis }
+  p, #peers, #status { margin:0; color:var(--muted); font-size:.9rem }
+  #peers strong { color:var(--text) }
+  .actions { flex-wrap:wrap }
+  [role=alert] { color:var(--issue) }
+  #metadata { display:flex; flex-wrap:wrap; gap:.75rem 1.25rem; align-items:center }
+  #metadata > div { flex:1 1 15rem; min-width:0 }
+  h2 { margin:0; font-size:1.15rem }
+  #metadata p { margin:.2rem 0 0 }
+  #files { display:grid; min-width:0; gap:.55rem }
+  @media (max-width:600px) {
+    #metadata > div { flex-basis:100% }
+    #peers { margin-inline-end:auto }
+    body > div { gap:1rem }
+  }
+</style>
+<div>
+  <form method="post" autocomplete="off">
+    <label for="magnet-link"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 4 4 4M6 12l4 4m6-14-7 7a4.2 4.2 0 0 0 6 6l7-7-4-4-7 7m-1-5-7 7a7 7 0 0 0 10 10l7-7"/></svg><span data-en="Magnet link">磁力链接</span></label>
+    <textarea id="magnet-link" name="magnet" rows="3" placeholder="magnet:?xt=urn:btih:…" autocapitalize="none" autocorrect="off" spellcheck="false" required></textarea>
+    <label for="magnet-tracker-list" data-en="Additional tracker list">附加 Tracker 列表</label>
+    <input id="magnet-tracker-list" type="url" maxlength="2048" value="https://cf.trackerslist.com/best.txt" spellcheck="false" aria-describedby="magnet-tracker-note">
+    <p id="magnet-tracker-note" data-en="Only UDP trackers are added. Leave this blank to use the trackers in the magnet link.">仅添加 UDP Tracker。留空时只使用磁力链接自带的 Tracker。</p>
+    <p id="warning" role="status" hidden data-en="Could not read the tracker list. Using the trackers in the magnet link.">Tracker 列表未能读取，正在使用磁力链接自带的 Tracker。</p>
+    <div class="actions">
+      <button id="start" class="primary" type="submit"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4v16l14-8Z"/></svg><span data-en="Load files">获取文件列表</span></button>
+      <button id="cancel" class="secondary" type="button" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/></svg><span></span></button>
+      <span id="status" role="status"></span>
+    </div>
+  </form>
+  <p id="error" role="alert"></p>
+  <div class="actions" id="problem" hidden><p role="alert"></p><button class="secondary" data-en="Retry">重试</button></div>
+  <div id="metadata" hidden>
+    <div><h2></h2><p role="status"></p></div>
+    <span id="peers"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 3a4 4 0 0 1 0 8m2 4a5 5 0 0 1 4 5v1"/></svg><span data-en="Connected peers">已连接节点</span><strong></strong></span>
+    <button id="stop" class="secondary"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/></svg><span></span></button>
+  </div>
+  <p id="failure" role="alert"></p>
+  <div id="files" hidden>
+    <label for="magnet-file"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M7 3v18M17 3v18M2 9h5M17 9h5M2 15h5M17 15h5M7 12h10"/></svg><span data-en="Choose a video file">选择视频文件</span></label>
+    <select id="magnet-file"></select>
+  </div>
+</div>
+<script>
+  const get = selector => document.querySelector(selector);
+  const t = (zh, en) => lune.lang === 'en' ? en : zh;
+  if (lune.lang === 'en') for (const node of document.querySelectorAll('[data-en]')) node.textContent = node.dataset.en;
+  const magnet = get('#magnet-link'), trackers = get('#magnet-tracker-list'), files = get('#magnet-file');
+  const failures = {
+    'Could not open torrent metadata':'无法读取种子元数据。',
+    'Timed out waiting for torrent metadata':'等待种子元数据超时，请检查是否有可用节点。',
+    'Torrent contains no supported video files':'种子内没有支持的视频文件。',
+    'Torrent metadata exceeds playback limits':'种子元数据超出播放限制。',
+    'Torrent exceeds the 4 GiB job limit':'种子超过单个任务 4 GiB 的上限。',
+    'Magnet cache is full':'磁力播放缓存已满。',
+    'Torrent transfer failed':'种子传输失败。',
+    Stopped:'会话已停止。',
+  };
+  let initial = true, previous, active;
+  function render({ draft, busy, stopping, stopped, error, trackerWarning, job, denied, problem, index }) {
+    if (initial) {
+      magnet.value = draft.magnet;
+      if (draft.trackerList !== undefined) trackers.value = draft.trackerList;
+      initial = false;
+    }
+    active = job?.id;
+    magnet.readOnly = trackers.readOnly = busy;
+    get('#warning').hidden = !trackerWarning;
+    get('form .actions').hidden = !!job;
+    get('#start').hidden = busy;
+    get('#cancel').hidden = !busy;
+    get('#cancel').disabled = stopping;
+    const cancel = t('取消任务', 'Cancel session');
+    get('#cancel span').textContent = stopping ? t('正在停止…', 'Stopping…') : error ? t('重试停止会话', 'Retry stopping session') : cancel;
+    get('#status').textContent = stopped ? t('会话已停止。', 'Session stopped.') : busy && !job && !stopping && !error ? t('正在创建会话…', 'Starting session…') : '';
+    get('#error').textContent = error || '';
+    get('#problem').hidden = !problem;
+    get('#problem p').textContent = problem || '';
+    get('#metadata').hidden = !job;
+    get('#metadata > div').hidden = get('#peers').hidden = !!denied;
+    get('#stop span').textContent = job?.status === 'resolving' ? cancel : t('停止会话', 'Stop session');
+    get('#failure').textContent = '';
+    get('#files').hidden = true;
+    if (!job || denied) {
+      previous = undefined;
+      files.replaceChildren();
+      return;
+    }
+    get('h2').textContent = job.name || t('种子元数据', 'Torrent metadata');
+    get('#peers strong').textContent = job.peers ?? t('未知', 'Unknown');
+    const count = job.files.length;
+    get('#metadata p').textContent = job.status === 'resolving' ? t('正在从节点获取文件列表…', 'Retrieving the file list from peers…') : job.status === 'error' ? t('解析失败', 'Could not resolve torrent') : t(`元数据已就绪 · ${count} 个视频文件`, `Metadata ready · ${count} video ${count === 1 ? 'file' : 'files'}`);
+    if (job.status === 'error') {
+      get('#failure').textContent = Object.hasOwn(failures, job.error) ? t(failures[job.error], job.error) : t('未能获取种子信息，请检查链接或稍后重试。', 'Could not retrieve torrent metadata. Check the magnet link or try again later.');
+    } else if (job.status === 'ready') {
+      get('#files').hidden = !count;
+      if (!count) get('#failure').textContent = t('种子内没有可播放的视频文件。', 'This torrent contains no playable video files.');
+      const signature = JSON.stringify(job.files);
+      if (signature !== previous) {
+        previous = signature;
+        files.replaceChildren(new Option(t('请选择文件…', 'Select a file…'), ''), ...job.files.map(file => new Option(`${file.name} · ${file.size}`, file.index)));
+      }
+      files.value = index ?? '';
+    }
+  }
+  window.addEventListener('lune:state', event => render(event.detail));
+  async function call(action, params) {
+    try {
+      const result = await lune.call('magnet.' + action, params);
+      if (result === 'invalidMagnet') {
+        magnet.setCustomValidity(t('请粘贴含 BitTorrent v1 标识（btih）的磁力链接。', 'Paste a magnet link with a BitTorrent v1 identifier (btih).'));
+        magnet.reportValidity();
+      } else if (result === 'invalidTracker') {
+        get('#error').textContent = t('请填写 HTTPS Tracker 列表地址，或留空。', 'Enter an HTTPS tracker list URL or leave it blank.');
+      }
+    } catch { get('#error').textContent = t('操作未完成，请刷新重试。', 'Could not finish the operation. Refresh and try again.'); }
+  }
+  get('form').oninput = () => {
+    magnet.setCustomValidity('');
+    get('#error').textContent = get('#status').textContent = '';
+    get('#warning').hidden = true;
+  };
+  get('form').onsubmit = event => {
+    event.preventDefault();
+    if (!magnet.readOnly) call('start', { magnet:magnet.value, trackerList:trackers.value });
+  };
+  get('#cancel').onclick = get('#stop').onclick = () => call('stop');
+  get('#problem button').onclick = () => call('refresh');
+  files.onchange = () => call('select', { id:active, index:files.value === '' ? null : Number(files.value) });
+</script>

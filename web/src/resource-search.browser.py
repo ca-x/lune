@@ -3,6 +3,7 @@
 python web/src/resource-search.browser.py http://127.0.0.1:5173 --chromium /path/to/chromium
 """
 import argparse
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -43,7 +44,7 @@ class ResourceAPI:
         context = browser.new_context(locale='zh-CN' if lang == 'zh' else 'en-US',
                                       viewport={'width': width, 'height': 844},
                                       service_workers='block', reduced_motion='reduce')
-        context.add_init_script(f"localStorage.setItem('lune.language', '{lang}')")
+        context.add_init_script(f"if (self === top) localStorage.setItem('lune.language', '{lang}')")
         if storage_only:
             context.add_init_script('window.BroadcastChannel = undefined')
         self.sign_in(context, origin, READER)
@@ -57,6 +58,9 @@ class ResourceAPI:
     def route(self, route):
         request = route.request
         parsed = urlsplit(request.url)
+        if parsed.path == '/api/license/site':
+            route.fulfill(json={})
+            return
         params = {key: values[0] for key, values in parse_qs(parsed.query).items()}
         user = request.header_value('cookie').rsplit('fixture-account=', 1)[-1].split(';')[0]
         method = request.method
@@ -75,7 +79,8 @@ class ResourceAPI:
                 self.plugins[user] = payload['enabled']
                 route.fulfill(json=payload)
             else:
-                route.fulfill(json={'plugins': [{'id': 'resource-search', 'kind': 'tool',
+                html = Path(__file__).resolve().parents[2] / 'src/plugins/builtins/resource-search/index.html'
+                route.fulfill(json={'plugins': [{'id': 'resource-search', 'kind': 'tool', 'page': html.read_text(),
                                                    'enabled': self.plugins[user]}]})
         elif parsed.path == SETTINGS:
             if method == 'PUT':
@@ -130,7 +135,7 @@ class ResourceAPI:
 
 
 def save_button(page):
-    return page.get_by_role('button', name='Save settings', exact=True)
+    return page.frame_locator('.resource-page iframe').get_by_role('button', name='Save settings', exact=True)
 
 
 def engine_options(page, ids):
@@ -164,10 +169,11 @@ def check_workflow(browser, origin, storage_only=False):
         gear = page.get_by_role('link', name='Resource search settings', exact=True)
         expect(gear).to_have_attribute('href', '/resources?tab=settings')
         gear.press('Enter')
-        age = page.get_by_role('checkbox', name='I am 18 or older', exact=True)
-        adult = page.get_by_role('checkbox', name='Restricted fixture', exact=True)
-        unavailable = page.get_by_role('checkbox', name='DMHY', exact=True)
-        nyaa = page.get_by_role('checkbox', name='Nyaa', exact=True)
+        frame = page.frame_locator('.resource-page iframe')
+        age = frame.get_by_role('checkbox', name='I am 18 or older', exact=True)
+        adult = frame.get_by_role('checkbox', name='Restricted fixture', exact=True)
+        unavailable = frame.get_by_role('checkbox', name='DMHY', exact=True)
+        nyaa = frame.get_by_role('checkbox', name='Nyaa', exact=True)
         expect(age).not_to_be_checked()
         expect(adult).to_be_disabled()
         expect(unavailable).to_be_disabled()
@@ -186,7 +192,7 @@ def check_workflow(browser, origin, storage_only=False):
         expect(adult).to_be_checked()
         assert not api.saves  # Checking the boxes only edits the draft.
         save_button(page).press('Enter')
-        expect(page.get_by_text('Search settings saved.', exact=True)).to_be_visible()
+        expect(frame.get_by_text('Search settings saved.', exact=True)).to_be_visible()
         assert api.saves == [(READER, {'adultConfirmed': True,
                                        'selectedEngines': ['mikan', 'nyaa', 'dmhy', 'restricted'],
                                        'revision': 'default'})]
@@ -213,8 +219,9 @@ def check_workflow(browser, origin, storage_only=False):
         editor = context.new_page()
         editor.on('pageerror', lambda error: errors.append(str(error)))
         editor.goto(origin + '/resources?tab=settings')
-        editor_age = editor.get_by_role('checkbox', name='I am 18 or older', exact=True)
-        editor_adult = editor.get_by_role('checkbox', name='Restricted fixture', exact=True)
+        editor_frame = editor.frame_locator('.resource-page iframe')
+        editor_age = editor_frame.get_by_role('checkbox', name='I am 18 or older', exact=True)
+        editor_adult = editor_frame.get_by_role('checkbox', name='Restricted fixture', exact=True)
         expect(editor_age).to_be_checked()
         editor_age.press('Space')
         expect(editor_adult).not_to_be_checked()
@@ -222,13 +229,13 @@ def check_workflow(browser, origin, storage_only=False):
         api.hold_save = True
         with editor.expect_request(lambda request: request.method == 'PUT' and urlsplit(request.url).path == SETTINGS):
             save_button(editor).press('Enter')
-        expect(editor.get_by_text('Saving search settings…', exact=True)).to_be_visible()
+        expect(editor_frame.get_by_text('Saving search settings…', exact=True)).to_be_visible()
         expect(page.get_by_text('Syncing search settings…', exact=True)).to_be_visible()
         expect(page.locator('.resource-list')).to_have_count(0)
         expect(page.get_by_role('search')).to_have_count(0)
         assert api.finish_save is not None
         api.finish_save()
-        expect(editor.get_by_text('Search settings saved.', exact=True)).to_be_visible()
+        expect(editor_frame.get_by_text('Search settings saved.', exact=True)).to_be_visible()
         assert api.saves[-1][1]['adultConfirmed'] is False and 'restricted' not in api.saves[-1][1]['selectedEngines']
         engine_options(page, ['', 'mikan', 'nyaa'])
         expect(result).to_have_count(0)
@@ -252,8 +259,8 @@ def check_workflow(browser, origin, storage_only=False):
         nyaa.press('Space')
         api.change(READER, False, ['nyaa'])  # Simulate a change outside this browser.
         save_button(page).press('Enter')
-        expect(page.get_by_role('alert')).to_contain_text('Review the current selection before saving.')
-        mikan = page.get_by_role('checkbox', name='Mikan', exact=True)
+        expect(frame.get_by_role('alert')).to_contain_text('Review the current selection before saving.')
+        mikan = frame.get_by_role('checkbox', name='Mikan', exact=True)
         expect(mikan).not_to_be_checked()
         expect(nyaa).to_be_checked()
         expect(save_button(page)).to_be_disabled()
@@ -262,12 +269,12 @@ def check_workflow(browser, origin, storage_only=False):
         adult.press('Space')
         api.reject_save = True
         save_button(page).press('Enter')
-        expect(page.get_by_role('alert')).to_contain_text('Confirm that you are 18 or older')
+        expect(frame.get_by_role('alert')).to_contain_text('Confirm that you are 18 or older')
         expect(adult).to_be_disabled()
         expect(age).not_to_be_checked()
         nyaa.press('Space')
         save_button(page).press('Enter')
-        expect(page.get_by_text('Search settings saved.', exact=True)).to_be_visible()
+        expect(frame.get_by_text('Search settings saved.', exact=True)).to_be_visible()
         page.get_by_role('link', name='Back to search').click()
         expect(page.get_by_text('Select at least one available engine in search settings.')).to_be_visible()
         expect(page.get_by_role('search')).to_have_count(0)
@@ -302,8 +309,9 @@ def check_account_switch(browser, origin):
         expect(page.get_by_text('启用资源搜索插件即可搜索磁力链接。', exact=False)).to_be_visible()
         page.get_by_role('link', name='搜索设置', exact=True).click()
         expect(page.get_by_role('heading', name='资源搜索设置', exact=True)).to_be_visible()
-        expect(page.get_by_role('checkbox', name='我已经满了18岁')).not_to_be_checked()
-        expect(page.get_by_role('checkbox', name='Restricted fixture', exact=True)).to_be_disabled()
+        frame = page.frame_locator('.resource-page iframe')
+        expect(frame.get_by_role('checkbox', name='我已经满了18岁')).not_to_be_checked()
+        expect(frame.get_by_role('checkbox', name='Restricted fixture', exact=True)).to_be_disabled()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     finally:
         context.close()

@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import { usePlugins } from "../plugins";
 import { useText } from "../preferences";
@@ -37,34 +36,6 @@ export function useNasRead<T>(group: string, path: string, scope?: boolean) {
     enabled: !!path,
     retry: false,
   });
-}
-
-export function useNasWrite() {
-  const active = useRef<AbortController | null>(null);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<unknown>();
-  useEffect(() => () => active.current?.abort(), []);
-  async function submit<T = unknown>(path: string, method: string, body?: unknown): Promise<T | undefined> {
-    if (active.current) return;
-    const request = new AbortController();
-    active.current = request;
-    setPending(true);
-    setError(undefined);
-    try {
-      const result = await api<T>(path, {
-        method,
-        signal: request.signal,
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-      if (!request.signal.aborted) return result;
-    } catch (e) {
-      if (!request.signal.aborted) setError(e);
-    } finally {
-      active.current = null;
-      if (!request.signal.aborted) setPending(false);
-    }
-  }
-  return { pending, error, submit, resetError: () => setError(undefined) };
 }
 
 export function useNasError() {

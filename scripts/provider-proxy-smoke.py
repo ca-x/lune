@@ -57,7 +57,7 @@ def provider_payload(lane, provider, target):
                     air_date='2026-02-09', date='2026-02-09')
         return item if detail else [{'weekday': {'id': datetime.now(timezone.utc).isoweekday()}, 'items': [item]}]
     detail = url.path == '/rexxar/api/v2/movie/817'
-    assert url.hostname == ('movie.douban.com' if url.path == '/j/search_subjects' else 'm.douban.com')
+    assert url.hostname == ('movie.douban.com' if url.path in ('/j/search_subjects', '/j/new_search_subjects') else 'm.douban.com')
     title = label(lane, provider, detail)
     raw = dict(id='817', title=title, rate='8.6', rating={'value': 8.6}, cover=poster(provider, detail),
                pic={key: poster(provider, detail) for key in ('normal', 'large')}, intro='Douban fixture synopsis')
@@ -65,6 +65,8 @@ def provider_payload(lane, provider, target):
         return raw
     if url.path == '/j/search_subjects':
         return {'subjects': [raw]}
+    if url.path == '/j/new_search_subjects':
+        return {'data': [raw]}
     assert url.path == '/rexxar/api/v2/subject/recent_hot/movie'
     return {'items': [raw]}
 
@@ -209,11 +211,11 @@ def settings(page, origin):
         link.click()
     else:
         page.goto(origin + '/play-stats?section=settings')
-    expect(page.locator('select[name="doubanData"]')).to_be_visible()
+    expect(field(page, 'doubanData').locator('select')).to_be_visible()
 
 
 def field(page, group):
-    return page.locator('.local-route-field').filter(has=page.locator(f'select[name="{group}"]'))
+    return page.frame_locator(f'.local-route-field[data-group="{group}"] iframe')
 
 
 def auto_preferences(page, origin, zh):
@@ -223,7 +225,7 @@ def auto_preferences(page, origin, zh):
         'bangumiData': 'Bangumi官方' if zh else 'Connect to Bangumi first',
         'bangumiImage': 'Bangumi原图' if zh else 'original Bangumi image',
     }
-    selects = {group: page.locator(f'select[name="{group}"]') for group in ROUTES}
+    selects = {group: field(page, group).locator(f'select[name="{group}"]') for group in ROUTES}
     for select in selects.values():
         select.select_option(label='自动（失败时换线）' if zh else 'Automatic (switch on failure)')
     page.reload()
@@ -273,20 +275,20 @@ def auto_preferences(page, origin, zh):
 
     settings(page, origin)
     for group, select in selects.items():
-        field(page, group).get_by_role('button', name='跟随站点' if zh else 'Use site default').click()
+        field(page, group).get_by_role('button', name='跟随站点' if zh else 'Use site default').press('Enter')
         expect(select).to_have_value('custom')
     print('PASS four Auto preferences: accessible descriptions, reload, same-origin listing/detail/poster routes, manual Direct and site reset', flush=True)
 
 
 def custom_route(page, proxy, group, zh, lane):
-    select = page.locator(f'select[name="{group}"]')
+    select = field(page, group).locator(f'select[name="{group}"]')
     section = field(page, group)
     if select.input_value() == 'custom':
-        section.get_by_role('button', name=re.compile('使用个人地址|编辑地址|Use a personal address|Edit address')).click()
+        section.get_by_role('button', name=re.compile('使用个人地址|编辑地址|Use a personal address|Edit address')).press('Enter')
     else:
         select.select_option('custom')
     section.get_by_role('textbox').fill(address(proxy, lane, group))
-    section.get_by_role('button', name='保存地址' if zh else 'Save address').click()
+    section.get_by_role('button', name='保存地址' if zh else 'Save address').press('Enter')
     expect(section.get_by_text('个人线路' if zh else 'Personal route', exact=True)).to_be_visible()
 
 
@@ -362,7 +364,8 @@ def exercise(browser, app, proxy, config, zh):
         assert set(METADATA_PLUGINS) <= enabled, enabled
         expect(page.get_by_role('heading', name='数据与图片线路' if zh else 'Data and image routes')).to_be_visible()
         for group, options in ROUTES.items():
-            select = page.locator(f'select[name="{group}"]')
+            select = field(page, group).locator(f'select[name="{group}"]')
+            expect(select).to_be_visible()
             assert select.locator('option').evaluate_all('options=>options.map(o=>o.value)') == options
             expect(field(page, group).get_by_text('站点默认' if zh else 'Site default', exact=True)).to_be_visible()
         auto_preferences(page, origin, zh)
@@ -377,7 +380,8 @@ def exercise(browser, app, proxy, config, zh):
             inspect_subject(page, origin, provider, 'Personal', 'Personal', zh)
         settings(page, origin)
         page.reload()
-        expect(page.get_by_text('个人线路' if zh else 'Personal route', exact=True)).to_have_count(4)
+        for group in ROUTES:
+            expect(field(page, group).get_by_text('个人线路' if zh else 'Personal route', exact=True)).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         # An unavailable personal Bangumi proxy is retried only when requested.
         custom_route(page, proxy, 'bangumiData', zh, 'Unavailable')
@@ -411,7 +415,7 @@ def exercise(browser, app, proxy, config, zh):
         expect(menu).to_contain_text(app.owner)
         assert page.evaluate("async () => (await (await fetch('/api/session')).json()).username") == app.owner
         menu.get_by_role('link', name='数据与图片线路' if zh else 'Data and image routes').click()
-        expect(page.locator('select[name="bangumiData"]')).to_be_visible()
+        expect(field(page, 'bangumiData').locator('select')).to_be_visible()
         fallback(page, origin, 'server', zh, error=502, second_error=True)
         config['SiteConfig']['BangumiApiType'] = 'direct'
         app.client.open(CONFIG, method='PUT', data=config).close()
@@ -420,8 +424,8 @@ def exercise(browser, app, proxy, config, zh):
         app.client.open(CONFIG, method='PUT', data=config).close()
         settings(page, origin)
         page.reload()
-        expect(page.locator('select[name="bangumiData"]')).to_have_value('server')
-        field(page, 'bangumiData').get_by_role('button', name='固定此线路' if zh else 'Use only this route').click()
+        expect(field(page, 'bangumiData').locator('select')).to_have_value('server')
+        field(page, 'bangumiData').get_by_role('button', name='固定此线路' if zh else 'Use only this route').press('Enter')
         fallback(page, origin, 'server', zh, error=503, explicit=True)
         assert not proxy.failures, proxy.failures
         for lane, group, target, cookie, auth, referer in proxy.events:

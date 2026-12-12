@@ -7,6 +7,7 @@ import { api, ApiError, message, query, safeMedia, savedFilms, type Collection, 
 import { groupTitles, useCatalogPages } from "./aggregateLibrary";
 import { mediaLabels, mediaTypes, useChildContent, type MediaType } from "./childContent";
 import KidsScene from "./KidsScene";
+import { KidsEntryNotice } from "./KidsLogin";
 import { KidsBrand, KidsFeedback, KidsGridSkeleton } from "./KidsUI";
 import { useEnabledSourceKeys, usePluginSources } from "./plugins";
 import { useText } from "./preferences";
@@ -278,6 +279,15 @@ export default function KidsArea({ user, site, player }: { user: Session; site: 
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const content = useChildContent(user.username);
+  const time = useQuery({
+    queryKey: ["/api/parental-control/time", user.username],
+    queryFn: ({ signal }) => api<{ remainingSeconds: number }>(
+      query("/api/parental-control/time", { expectedUser: user.username }), { cache: "no-store", signal }),
+    staleTime: 0,
+    refetchOnWindowFocus: "always",
+    refetchInterval: state => state.state.data?.remainingSeconds === 0 ? 8_000 : 30_000,
+    retry: false,
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useLayoutEffect(() => {
@@ -308,6 +318,15 @@ export default function KidsArea({ user, site, player }: { user: Session; site: 
     }
   }
 
+  if (time.data?.remainingSeconds === 0) {
+    return <KidsEntryNotice site={site} interactive busy={busy} error={error || (time.isError ? message(time.error) : "")}
+      title={t("和小螃蟹一起休息吧！", "Take a break with Little Crab!")}
+      detail={t("今天的观看时间用完啦。伸伸懒腰，喝口水，再去看看窗外吧。", "That’s all for today. Stretch, have a drink of water and see what’s outside!")}
+      exit={() => void logout()}
+      action={<Button size="large" disabled={busy || time.isFetching} onClick={() => void time.refetch()}>
+        {t("看看还有没有时间", "Check viewing time")}
+      </Button>} />;
+  }
   const links = [
     ["/kids", t("片库", "Library"), FilmIcon],
     ["/kids/search", t("搜索", "Search"), SearchIcon],
@@ -334,7 +353,8 @@ export default function KidsArea({ user, site, player }: { user: Session; site: 
           <Route path="/kids/favorites" element={<KidsSaved key="favorites" user={user.username} />} />
           <Route path="/kids/history" element={<KidsSaved key="history" user={user.username} history />} />
           <Route path="/kids/play" element={content.isError ? <KidsFeedback retry={() => void content.refetch()}>{message(content.error)}</KidsFeedback>
-            : content.isPending ? <KidsGridSkeleton /> : <Fragment key={revision}>{player}</Fragment>} />
+            : time.isError && !time.data ? <KidsFeedback retry={() => void time.refetch()}>{message(time.error)}</KidsFeedback>
+            : content.isPending || time.isPending ? <KidsGridSkeleton /> : <Fragment key={revision}>{player}</Fragment>} />
         </Routes>
       </main>
     </div>

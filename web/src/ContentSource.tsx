@@ -2,7 +2,8 @@ import { PluginSourceIcon } from "./PluginSourceIcon";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ChevronLeft, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import PluginPage from "./PluginPage";
 import { api, client, message, query } from "./api";
 import IdentityDialog from "./IdentityDialog";
 import {
@@ -49,6 +50,18 @@ function displayAddress(address: string) {
   }
 }
 
+async function changeSubscription(user: string, action: Change) {
+  if (action.kind === "remove")
+    return api<Config>(query(endpoint, { expectedUser: user, id: action.subscription.id }), { method: "DELETE" });
+  if (action.kind === "schedule")
+    return api<Config>(query(endpoint, { expectedUser: user }), {
+      method: "PATCH",
+      body: JSON.stringify({ id: action.subscription.id, autoUpdate: action.autoUpdate }),
+    });
+  const url = action.kind === "add" ? action.url : action.subscription.url;
+  return api<Config>(query(endpoint, { expectedUser: user }), { method: "PUT", body: JSON.stringify({ url }) });
+}
+
 function Manage({ user, config }: { user: string; config: Config }) {
   const t = useText();
   const enabled = useEnabledSourceKeys("playback");
@@ -58,26 +71,7 @@ function Manage({ user, config }: { user: string; config: Config }) {
   const field = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const update = useMutation({
-    mutationFn: (action: Change) => {
-      if (action.kind === "remove")
-        return api<Config>(
-          query(endpoint, { expectedUser: user, id: action.subscription.id }),
-          { method: "DELETE" },
-        );
-      if (action.kind === "schedule")
-        return api<Config>(query(endpoint, { expectedUser: user }), {
-          method: "PATCH",
-          body: JSON.stringify({
-            id: action.subscription.id,
-            autoUpdate: action.autoUpdate,
-          }),
-        });
-      const url = action.kind === "add" ? action.url : action.subscription.url;
-      return api<Config>(query(endpoint, { expectedUser: user }), {
-        method: "PUT",
-        body: JSON.stringify({ url }),
-      });
-    },
+    mutationFn: (action: Change) => changeSubscription(user, action),
     onMutate: () => setFeedback(""),
     onSuccess: async (next, action) => {
       await client.cancelQueries({ queryKey: [endpoint, user] });
@@ -402,7 +396,10 @@ function Manage({ user, config }: { user: string; config: Config }) {
 
 export default function ContentSource() {
   const t = useText();
+  const navigate = useNavigate();
+  const keys = useEnabledSourceKeys("playback");
   const { user, list } = usePlugins();
+  const plugin = list.data?.plugins.find(item => item.id === "content-source");
   const enabled = usePluginEnabled("content-source");
   const config = useQuery({
     queryKey: [endpoint, user],
@@ -431,6 +428,41 @@ export default function ContentSource() {
   if (config.isError)
     return <Problem retry={config.refetch}>{message(config.error)}</Problem>;
   if (!enabled || !config.data) return <Waiting />;
+  if (plugin?.page) {
+    const { subscriptions, presets = [] } = config.data;
+    const state = {
+      presets: presets.map(({ name, mature, url }) => ({ name, mature, saved: subscriptions.some(entry => entry.url === url) })),
+      subscriptions: subscriptions.map(({ id, url, autoUpdate, lastSuccessAt, hiddenAdultSources, providers }, index) => ({
+        id, autoUpdate, lastSuccessAt, hiddenAdultSources, host: displayAddress(url),
+        name: presets.find(preset => preset.url === url)?.name || `${index + 1} · ${displayAddress(url)}`,
+        providers: providers.map(({ name, mature, sourceKey }) => ({ name, mature, sourceKey: keys?.has(sourceKey) ? sourceKey : undefined })),
+      })),
+    };
+    return <PluginPage plugin={plugin} user={user} title={t("小果视频源", "Xiaoguo Video Sources")} state={state}
+      onCall={async (method, params) => {
+        if (method === "plugins.open") return navigate("/plugins");
+        if (method === "source.open" && typeof params === "string" && keys?.has(params) &&
+          subscriptions.some(entry => entry.providers.some(provider => provider.sourceKey === params)))
+          return navigate(query("/source-browser", { source: params }));
+        let action: Change | undefined;
+        if (method === "subscription.add" && typeof params === "string" && params.length <= 4096 && params.startsWith("https://"))
+          action = { kind: "add", url: params };
+        if (method === "subscription.preset" && typeof params === "number" && presets[params])
+          action = { kind: "add", url: presets[params].url };
+        if (params && typeof params === "object" && "id" in params) {
+          const subscription = subscriptions.find(entry => entry.id === params.id);
+          if (subscription && method === "subscription.refresh") action = { kind: "refresh", subscription };
+          if (subscription && method === "subscription.remove") action = { kind: "remove", subscription };
+          if (subscription && method === "subscription.schedule" && "autoUpdate" in params && typeof params.autoUpdate === "boolean")
+            action = { kind: "schedule", subscription, autoUpdate: params.autoUpdate };
+        }
+        if (!action) throw new Error("Unsupported subscription action");
+        const next = await changeSubscription(user, action);
+        await client.cancelQueries({ queryKey: [endpoint, user] });
+        client.setQueryData([endpoint, user], next);
+        if (action.kind !== "schedule") await refreshPluginCatalog();
+      }} />;
+  }
   return (
     <section className="content-source-page">
       <Link className="back" to="/plugins">

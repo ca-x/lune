@@ -1,0 +1,654 @@
+<style>
+[hidden], p:empty { display:none !important }
+section { min-width:0; padding-block:clamp(1rem,3vw,1.9rem); border-block-end:1px solid var(--line) }
+h2 { margin:0 0 .65rem; font-size:clamp(1.2rem,2vw,1.5rem); line-height:1.3 }
+@media (min-width:48rem) {
+  section { display:grid; align-items:start; grid-template-columns:minmax(11rem,1fr) minmax(0,2fr); gap:.5rem 2rem }
+}
+dialog { position:absolute; top:0; bottom:auto; margin:.5rem auto; width:min(30rem,100%); max-width:none; max-height:none; padding:clamp(.85rem,3vw,1.7rem); border:1px solid var(--line); border-radius:1rem; background:var(--panel); color:inherit }
+dialog::backdrop { background:color-mix(in srgb,var(--accent-fill) 46%,transparent) }
+dialog > header, footer { display:flex; align-items:center; justify-content:space-between; gap:.5rem; margin-bottom:1rem }
+dialog h2 { margin:0; font-size:1.35rem }
+dialog form { display:grid; gap:1rem }
+dialog label, dialog input { min-width:0 }
+dialog input:not([type=checkbox],[type=radio]) { width:100% }
+.identity-check { display:flex; min-height:44px; align-items:center; gap:.65rem }
+.identity-check input { width:1.15rem; height:1.15rem; flex:none; accent-color:var(--accent-fill) }
+footer { justify-content:end; flex-wrap:wrap; margin:.6rem 0 0 }
+button { display:inline-flex; justify-content:center; align-items:center; gap:.4rem; min-height:44px; font-weight:550 }
+.text-action { background:none; border:0; color:var(--accent); border-radius:.65rem }
+.text-action:hover, .secondary:hover { background:var(--soft) }
+#close { font-size:1.4rem; width:44px; flex:none }
+.danger { background:var(--issue); color:var(--panel) }
+p { color:var(--muted); margin:0; max-width:60ch }
+[role=alert] { color:var(--issue) }
+[role=status] { color:var(--accent) }
+svg { width:1.1rem; height:1.1rem; flex:none; fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:2 }
+.remote-destinations,
+.remote-picker {
+  min-width: 0;
+  display: grid;
+  gap: 0.85rem;
+}
+.remote-toolbar,
+.remote-target > header,
+.remote-actions,
+.remote-feedback,
+.remote-file-summary,
+.remote-file {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+}
+.remote-toolbar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.remote-toolbar > span,
+.remote-target header > span,
+.remote-target dt,
+.remote-target small,
+.remote-file small,
+.remote-file-summary small,
+.remote-fields small {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.remote-toolbar p,
+.remote-picker p,
+.remote-target h3,
+.remote-target dl,
+.remote-backups .remote-feedback {
+  margin: 0;
+}
+.remote-target {
+  min-width: 0;
+  border-block-start: 1px solid var(--line);
+  padding-block: 1rem 0.45rem;
+  overflow-wrap: anywhere;
+}
+.remote-target header > svg,
+.remote-file > svg,
+.remote-file-summary > svg,
+.remote-feedback > svg {
+  color: var(--accent);
+  flex: none;
+}
+.remote-target header > span {
+  margin-inline-start: auto;
+}
+.remote-target h3 {
+  font-size: 1.04rem;
+}
+.remote-target dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-block: 0.85rem;
+}
+.remote-target dt {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.remote-target dd {
+  margin: 0.25rem 0 0;
+}
+.remote-target small,
+.remote-file small,
+.remote-file-summary strong,
+.remote-file-summary small {
+  display: block;
+}
+.remote-actions {
+  flex-wrap: wrap;
+  gap: 0.25rem 0.65rem;
+}
+.remote-actions button,
+.remote-file {
+  min-height: 44px;
+}
+.remote-actions .remote-failed,
+.remote-failed {
+  color: var(--issue);
+}
+.remote-backups .remote-feedback {
+  margin-block-start: 0.65rem;
+}
+.identity-dialog:has(.remote-editor) {
+  width: min(38rem, calc(100% - 2rem));
+}
+.remote-editor .remote-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem 1rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.remote-editor legend {
+  font-weight: 650;
+  margin-block-end: 0.65rem;
+  border-block-start: 1px solid var(--line);
+  width: 100%;
+  padding: 0.85rem 0 0;
+}
+.remote-wide {
+  grid-column: 1 / -1;
+}
+.remote-editor label:not(.identity-check),
+.remote-picker label {
+  display: grid;
+  gap: 0.25rem;
+  align-content: start;
+}
+.remote-schedule-mode {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.remote-editor .remote-schedule-mode legend {
+  margin-block-end: 0.25rem;
+  padding: 0;
+  border: 0;
+  font-size: 0.9rem;
+  font-weight: 570;
+}
+.remote-schedule-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+.identity-dialog .remote-schedule-options input[type="radio"] {
+  inline-size: 1.15rem;
+  block-size: 1.15rem;
+  margin: 0;
+  padding: 0;
+}
+.remote-editor select,
+.remote-picker select {
+  width: 100%;
+  min-width: 0;
+}
+.remote-files {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: 22rem;
+  overflow: auto;
+}
+.remote-file {
+  width: 100%;
+  padding: 0.75rem 0.4rem;
+  border: 0;
+  border-block-start: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.remote-file:hover,
+.remote-file:focus {
+  background: var(--soft);
+}
+.remote-file-summary {
+  align-items: start;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+@media (max-width: 36rem) {
+  .identity-dialog:has(.remote-editor) {
+    width: 100%;
+  }
+  .remote-editor .remote-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .remote-target dl {
+    gap: 0.65rem;
+  }
+}
+</style>
+<section class="remote-backups" aria-labelledby="heading">
+  <h2 id="heading" data-en="Remote backups">远端备份</h2>
+  <div class="remote-destinations">
+    <p id="loading" data-en="Loading remote backup destinations…">正在读取远端备份目标…</p>
+    <div class="remote-toolbar" hidden>
+      <p id="description"></p>
+      <button id="add" class="secondary"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg><span data-en="Add destination">添加目标</span></button>
+    </div>
+    <p id="notice"></p>
+    <button id="retry" hidden class="secondary" data-en="Retry">重试</button>
+    <div id="rows"></div>
+  </div>
+</section>
+<template id="row">
+  <article class="remote-target">
+    <header><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12l3-8h12l3 8M6 16h.1m3.9 0h.1"/><rect x="3" y="12" width="18" height="8" rx="2"/></svg><h3></h3><span></span></header>
+    <dl>
+      <div><dt><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span data-en="Schedule">自动计划</span></dt><dd class="schedule"></dd></div>
+      <div><dt><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9v12h16V9M2 4h20v5H2zM10 13h4"/></svg><span data-en="Last run">最近一次执行</span></dt><dd class="last"></dd></div>
+    </dl>
+    <div class="remote-actions">
+      <button class="secondary run"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 17a7 7 0 1 1 12-8 5 5 0 0 1 2 9M8 15l4-4 4 4m-4-4v11"/></svg><span data-en="Back up now">立即备份</span></button>
+      <button class="secondary browse"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 18V5h7l2 3h8v3M3 19l3-8h16l-3 8z"/></svg><span data-en="Browse backups">浏览备份</span></button>
+      <button class="text-action test" data-en="Test connection">测试连接</button>
+      <button class="text-action edit" data-en="Edit">编辑</button>
+      <button class="text-action remote-failed remove" data-en="Remove">移除</button>
+    </div>
+    <p class="remote-feedback"></p>
+  </article>
+</template>
+<dialog class="identity-dialog" aria-labelledby="title">
+  <header><h2 id="title"></h2><button type="button" id="close" class="text-action">×</button></header>
+  <div id="content"></div>
+</dialog>
+<template id="editor">
+  <form class="remote-editor" autocomplete="off" method="post">
+    <fieldset class="remote-fields">
+      <label><span data-en="Destination name">目标名称</span><input name="name" required maxlength="100"></label>
+      <label><span data-en="Storage type">存储类型</span><select name="kind"><option value="webdav">WebDAV</option><option value="s3">S3</option></select></label>
+    </fieldset>
+    <fieldset class="remote-fields connection">
+      <legend data-en="Connection">连接</legend>
+      <label class="remote-wide"><span id="address"></span><input name="endpoint" type="url" required autocapitalize="none" spellcheck="false"></label>
+      <label><span data-en="Bucket">存储桶</span><input name="bucket" required></label>
+      <label><span data-en="Region">区域</span><input name="region" required></label>
+      <label class="remote-wide"><span id="prefix"></span><input name="path"></label>
+      <label><span id="account"></span><input name="account" autocapitalize="none" spellcheck="false"></label>
+      <label><span id="credential"></span><input name="secret" type="password" autocomplete="new-password"></label>
+      <small class="remote-wide" id="anonymous" data-en="Saving clears the stored login password and uses anonymous access.">保存后将清除原登录密码，并使用匿名访问。</small>
+      <div class="remote-wide"><button class="secondary test" type="button" data-en="Test connection">测试连接</button></div>
+    </fieldset>
+    <p class="message"></p>
+    <fieldset class="remote-fields">
+      <legend data-en="Backup and schedule">备份与计划</legend>
+      <label class="remote-wide"><span data-en="Backup encryption password">备份加密密码</span><input name="backupPassword" type="password" autocomplete="new-password"></label>
+      <label class="identity-check remote-wide"><input type="checkbox" name="enabled"><span data-en="Enable automatic backups">启用自动备份</span></label>
+      <fieldset class="remote-schedule-mode">
+        <legend data-en="Schedule type">执行方式</legend>
+        <div class="remote-schedule-options">
+          <label class="identity-check"><input type="radio" name="mode" value="interval"><span data-en="Interval">按间隔</span></label>
+          <label class="identity-check"><input type="radio" name="mode" value="daily"><span data-en="Daily">每天定时</span></label>
+        </div>
+      </fieldset>
+      <label id="frequency"><span></span><input required></label>
+    </fieldset>
+    <footer><button class="secondary cancel" type="button" data-en="Cancel">取消</button><button class="primary" type="submit" data-en="Save destination">保存目标</button></footer>
+  </form>
+</template>
+<template id="picker">
+  <div class="remote-picker">
+    <p></p>
+    <label><span data-en="Filter by filename">按文件名筛选</span><input type="search"></label>
+    <label><span data-en="Sort by">排序</span><select><option value="time" data-en="Most recently modified">最近修改优先</option><option value="name" data-en="Filename">文件名</option></select></label>
+    <ul class="remote-files"></ul>
+    <p class="empty"></p>
+  </div>
+</template>
+<template id="file">
+  <li><button class="remote-file"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9v12h16V9M2 4h20v5H2zM10 13h4"/></svg><span><strong></strong><small></small></span></button></li>
+</template>
+<template id="restore">
+  <form method="post" autocomplete="off">
+    <div class="remote-file-summary"><div><small></small><strong></strong><small></small></div></div>
+    <label><span data-en="Different decryption password (optional)">其他解密密码（可选）</span><input name="backupPassword" type="password" autocomplete="off"></label>
+    <label class="identity-check"><input type="checkbox" name="confirm" required><span data-en="Replace the current site data with this file and sign everyone out.">我确认用此文件替换当前站点数据，并让所有账号退出登录。</span></label>
+    <p class="message"></p>
+    <footer><button class="secondary back" type="button" data-en="Back to files">返回文件列表</button><button class="primary danger" type="submit" data-en="Replace and restore">替换并恢复</button></footer>
+  </form>
+</template>
+<template id="remove">
+  <div>
+    <p></p><p class="message"></p>
+    <footer><button class="secondary cancel" data-en="Cancel">取消</button><button class="primary danger" data-en="Remove destination">移除目标</button></footer>
+  </div>
+</template>
+<script>
+  const { lang } = lune;
+  const t = (zh, en) => lang === 'en' ? en : zh;
+  const get = (selector, root = document) => root.querySelector(selector);
+  const dialog = get('dialog'), content = get('#content'), notice = get('#notice');
+  const rows = get('#rows');
+  let busy = false, current, deferred;
+  const testLabel = t('正在测试连接…', 'Testing connection…');
+  const retained = t('已保存，留空保留', 'Saved · leave blank to keep');
+  const errors = {
+    400: t('配置无效，请检查地址、目录和凭据。', 'Invalid configuration. Check the address, directory and credentials.'),
+    401: t('请重新登录。', 'Please sign in again.'),
+    403: t('远端备份未启用或当前账号无权操作。', 'Remote backups are disabled or your account lacks access.'),
+    404: t('目标或备份文件已不存在，请刷新。', 'The destination or backup file is missing. Refresh the list.'),
+    409: t('目标正在使用或配置已变更，请刷新后重试。', 'The destination is busy or has changed. Refresh and try again.'),
+    429: t('备份服务繁忙，请稍后重试。', 'The backup service is busy. Try again shortly.'),
+    502: t('远端操作失败，请检查连接和访问权限。', 'The remote operation failed. Check the connection and permissions.'),
+    504: t('远端操作超时，请刷新并核对执行结果。', 'The remote operation timed out. Refresh to check its status.'),
+  };
+  const network = t('请求未完成，请刷新并核对执行结果。', 'Request did not complete. Refresh to check its status.');
+  function translate(root) {
+    if (lang === 'en') for (const node of root.querySelectorAll('[data-en]')) node.textContent = node.dataset.en;
+  }
+  translate(document);
+  function template(id) {
+    const node = get('#' + id).content.firstElementChild.cloneNode(true);
+    translate(node);
+    return node;
+  }
+  function message(node, text = '', error = false) {
+    node.setAttribute('role', error ? 'alert' : 'status');
+    node.textContent = text;
+  }
+  function date(value) {
+    const time = value ? new Date(value).getTime() : NaN;
+    return Number.isFinite(time)
+      ? new Intl.DateTimeFormat(lang, { dateStyle:'medium', timeStyle:'short', timeZone:'UTC' }).format(time) + ' UTC'
+      : t('时间未知', 'Time unavailable');
+  }
+  function bytes(size) {
+    const unit = size >= 1048576 ? 'MiB' : size >= 1024 ? 'KiB' : 'B';
+    const divisor = { B:1, KiB:1024, MiB:1048576 }[unit];
+    return new Intl.NumberFormat(lang, { maximumFractionDigits:1 }).format(size / divisor) + ' ' + unit;
+  }
+  new ResizeObserver(() => {
+    document.body.style.minHeight = dialog.open ? `${dialog.offsetHeight + 20}px` : '';
+  }).observe(dialog);
+  function dismiss() {
+    dialog.close();
+    content.replaceChildren();
+    current = undefined;
+  }
+  get('#close').ariaLabel = t('关闭', 'Close');
+  get('#close').onclick = dismiss;
+  dialog.oncancel = event => {
+    event.preventDefault();
+    if (!busy) dismiss();
+  };
+  function openDialog(id, title, target) {
+    current = target;
+    message(notice);
+    get('#title').textContent = title;
+    const panel = template(id);
+    content.replaceChildren(panel);
+    const cancel = get('.cancel', panel);
+    if (cancel) cancel.onclick = dismiss;
+    if (!dialog.open) dialog.showModal();
+    get('#close').focus();
+    return panel;
+  }
+  function identity(target) {
+    return target ? { id:target.id, revision:target.revision } : {};
+  }
+  async function request(button, label, method, data, output, done) {
+    if (busy) return;
+    busy = true;
+    message(output);
+    const caption = get('span', button) ?? button;
+    const original = caption.textContent;
+    caption.textContent = label;
+    const controls = document.querySelectorAll('button:enabled, input:enabled, select:enabled');
+    for (const control of controls) control.disabled = true;
+    try {
+      const { status, result } = await lune.call('backup.' + method, data);
+      if (status === 200) done(result);
+      else if ([401, 403, 404, 409].includes(status)) {
+        dismiss();
+        message(notice, errors[status], true);
+      } else {
+        message(output, method === 'restore' && status === 400
+          ? t('无法恢复，请检查备份文件和解密密码。', 'Restore failed. Check the backup file and its decryption password.')
+          : errors[status] ?? network, true);
+      }
+    } catch {
+      message(output, network, true);
+    } finally {
+      busy = false;
+      for (const control of controls) control.disabled = false;
+      caption.textContent = original;
+      if (deferred) {
+        render(deferred);
+        deferred = undefined;
+      }
+    }
+  }
+  function probe(button, data, output) {
+    request(button, testLabel, 'test', data, output, result => {
+      const reasons = {
+        authentication:t('远端认证失败，请检查账号和访问凭据。', 'Authentication failed. Check the account and access credentials.'),
+        directory:t('无法读取目录，请检查目录、存储桶及读取权限。', 'Directory unavailable. Check the folder, bucket and read permissions.'),
+        timeout:t('远端连接超时，请稍后重试。', 'The connection timed out. Try again.'),
+        network:t('无法连接远端，请检查地址和网络。', 'Cannot reach the remote server. Check the address and network.'),
+      };
+      if (result.ok && result.reason === 'ok') message(output, t('连接成功，可以读取远端目录。', 'Connected. The remote directory is readable.'));
+      else message(output, reasons[result.reason] ?? t('远端响应格式异常，请检查协议与服务地址。', 'Unexpected response. Check the protocol and server URL.'), true);
+    });
+  }
+  function connection({ kind, endpoint, path, username, bucket, region, accessKeyId }) {
+    return kind === 'webdav' ? { kind, endpoint, path, username:username || '' } : { kind, endpoint, path, bucket, region, accessKeyId };
+  }
+  function scope(data) {
+    const fields = connection(data);
+    try {
+      const url = new URL(fields.endpoint);
+      if (!url.pathname.endsWith('/')) url.pathname += '/';
+      fields.endpoint = url.href;
+    } catch {}
+    fields.path = fields.path.replace(/^\/+|\/+$/g, '');
+    return JSON.stringify(fields);
+  }
+  function edit(target) {
+    const form = openDialog('editor', target ? t('编辑备份目标', 'Edit destination') : t('添加备份目标', 'Add destination'), target);
+    const fields = form.elements, output = get('.message', form), test = get('.test', form);
+    const interval = target?.intervalMinutes ?? 1440;
+    const times = { interval:String(interval), daily:target?.dailyAtUtc || '02:00' };
+    fields.namedItem('name').value = target?.name ?? '';
+    fields.kind.value = target?.kind ?? 'webdav';
+    fields.enabled.checked = !!target?.enabled;
+    fields.mode.value = target?.dailyAtUtc ? 'daily' : 'interval';
+    fields.backupPassword.required = !target?.hasBackupPassword;
+    fields.backupPassword.placeholder = target?.hasBackupPassword ? retained : '';
+    function schedule() {
+      const mode = fields.mode.value, daily = mode === 'daily';
+      get('#frequency span').textContent = daily ? t('每日执行时间（UTC）', 'Daily time (UTC)') : t('间隔（分钟）', 'Interval (minutes)');
+      const input = document.createElement('input');
+      Object.assign(input, daily ? { type:'time', step:60 } : { type:'number', min:1, max:525600, step:1 });
+      input.required = true;
+      input.value = times[mode];
+      input.oninput = () => { times[mode] = input.value; };
+      get('#frequency input').replaceWith(input);
+    }
+    schedule();
+    for (const radio of fields.mode) radio.onchange = schedule;
+    const dav = () => fields.kind.value === 'webdav';
+    function read() {
+      const value = field => fields[field].value.trim();
+      return connection({ kind:value('kind'), endpoint:value('endpoint'), path:fields.path.value,
+        username:value('account'), accessKeyId:value('account'), bucket:value('bucket'), region:value('region') });
+    }
+    let previous;
+    function credentials() {
+      const draft = read(), key = scope(draft);
+      if (key !== previous) fields.secret.value = '';
+      previous = key;
+      const keep = target && key === scope(target) && (dav() ? target.hasPassword : target.hasSecretAccessKey);
+      fields.secret.disabled = dav() && !draft.username;
+      fields.secret.required = !keep && !fields.secret.disabled;
+      fields.secret.placeholder = keep ? retained : '';
+      get('#anonymous').hidden = !fields.secret.disabled || !target?.hasPassword;
+    }
+    function storage(saved) {
+      get('#address').textContent = dav() ? t('WebDAV 目录地址', 'WebDAV directory URL') : t('S3 服务地址', 'S3 endpoint URL');
+      get('#account').textContent = dav() ? t('用户名（留空匿名）', 'Username (blank for anonymous)') : t('访问密钥 ID', 'Access key ID');
+      get('#credential').textContent = dav() ? t('登录密码', 'Login password') : t('私有访问密钥', 'Secret access key');
+      get('#prefix').textContent = dav() ? t('子目录（可选）', 'Subfolder (optional)') : t('对象前缀（可选）', 'Object prefix (optional)');
+      for (const field of [fields.bucket, fields.region]) field.parentElement.hidden = field.disabled = dav();
+      fields.account.required = !dav();
+      fields.account.value = (dav() ? saved?.username : saved?.accessKeyId) ?? '';
+      fields.endpoint.value = saved?.endpoint ?? '';
+      fields.path.value = saved?.path ?? '';
+      fields.bucket.value = saved?.bucket ?? '';
+      fields.region.value = saved?.region ?? 'us-east-1';
+      credentials();
+    }
+    storage(target);
+    fields.kind.onchange = () => storage();
+    get('.connection').oninput = credentials;
+    form.oninput = () => message(output);
+    function submit(testing) {
+      for (const field of form.querySelectorAll('.connection input')) if (!field.reportValidity()) return;
+      const draft = read();
+      try {
+        const url = new URL(draft.endpoint);
+        if (!/^https?:$/.test(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash) throw Error();
+      } catch {
+        message(output, t('请输入 HTTP(S) 服务地址，凭据请填写在单独的输入框。', 'Enter an HTTP(S) service URL and put credentials in their own fields.'), true);
+        return;
+      }
+      const data = { ...draft, ...identity(target) };
+      if (!fields.secret.disabled && fields.secret.value) data[dav() ? 'password' : 'secretAccessKey'] = fields.secret.value;
+      if (testing) return probe(test, data, output);
+      const daily = fields.mode.value === 'daily';
+      data.name = fields.namedItem('name').value.trim();
+      data.enabled = fields.enabled.checked;
+      data.intervalMinutes = daily ? interval : Number(times.interval);
+      if (daily) data.dailyAtUtc = times.daily;
+      if (fields.backupPassword.value) data.backupPassword = fields.backupPassword.value;
+      request(get('[type=submit]', form), t('正在保存…', 'Saving…'), 'save', data, output, saved => {
+        dismiss();
+        message(notice, t(`已保存「${saved.name}」。`, `Saved “${saved.name}”.`));
+      });
+    }
+    test.onclick = () => submit(true);
+    form.onsubmit = event => { event.preventDefault(); submit(false); };
+  }
+  function description(file) {
+    return `${date(file.modified)} · ${bytes(file.size)}`;
+  }
+  function restore(target, file, back) {
+    const panel = openDialog('restore', t('从远端恢复', 'Restore from remote backup'), target);
+    get('small', panel).textContent = target.name;
+    get('strong', panel).textContent = file.name;
+    get('small:last-child', panel).textContent = description(file);
+    get('.back', panel).onclick = back;
+    panel.elements.backupPassword.placeholder = t('默认使用此目标保存的密码', 'Use the password saved for this destination');
+    panel.onsubmit = event => {
+      event.preventDefault();
+      if (!panel.elements.confirm.checked) return;
+      const { name, size, etag } = file;
+      const data = { ...identity(target), confirmed:true, object:{ name, size, etag } };
+      if (panel.elements.backupPassword.value) data.backupPassword = panel.elements.backupPassword.value;
+      request(get('.danger', panel), t('正在恢复…', 'Restoring…'), 'restore', data, get('.message', panel), dismiss);
+    };
+  }
+  function browse(target, { revision, objects }) {
+    if (target.revision !== revision) {
+      message(notice, errors[409], true);
+      return refresh();
+    }
+    const panel = openDialog('picker', t('远端备份文件', 'Remote backup files'), target);
+    const filter = get('input', panel), sort = get('select', panel), list = get('ul', panel);
+    const count = objects.length;
+    get('p', panel).textContent = target.name + ' · ' + t(`${count} 个文件`, `${count} ${count === 1 ? 'file' : 'files'}`);
+    for (const label of panel.querySelectorAll('label')) label.hidden = !count;
+    function update() {
+      const term = filter.value.trim().toLocaleLowerCase();
+      const time = file => Date.parse(file.modified) || 0;
+      const visible = objects.filter(file => file.name.toLocaleLowerCase().includes(term))
+        .sort((left, right) => (sort.value === 'time' ? time(right) - time(left) : 0) || left.name.localeCompare(right.name, lang));
+      get('.empty', panel).textContent = visible.length ? '' : count ? t('没有匹配的文件。', 'No matching files.') : t('此目录尚无备份文件。', 'This directory has no backup files yet.');
+      list.replaceChildren(...visible.map(file => {
+        const item = template('file');
+        get('strong', item).textContent = file.name;
+        get('small', item).textContent = description(file);
+        const button = get('button', item);
+        button.onclick = () => restore(target, file, () => {
+          get('#title').textContent = t('远端备份文件', 'Remote backup files');
+          content.replaceChildren(panel);
+          button.focus();
+        });
+        return item;
+      }));
+    }
+    filter.oninput = sort.onchange = update;
+    update();
+  }
+  function remove(target) {
+    const panel = openDialog('remove', t('移除备份目标', 'Remove destination'), target);
+    get('p', panel).textContent = t(`移除「${target.name}」的配置和计划？远端已有备份将保留。`, `Remove the configuration and schedule for “${target.name}”? Remote backups will be kept.`);
+    const button = get('.danger', panel);
+    button.onclick = () => request(button, t('正在移除…', 'Removing…'), 'remove', { ...identity(target), confirmed:true }, get('.message', panel), () => {
+      dismiss();
+      message(notice, t('已移除目标，远端文件已保留。', 'Destination removed. Remote files were kept.'));
+    });
+  }
+  function row(target) {
+    const node = template('row');
+    const output = get('.remote-feedback', node), run = get('.run', node), test = get('.test', node), files = get('.browse', node);
+    node.setAttribute('aria-label', target.name);
+    get('h3', node).textContent = target.name;
+    get('header span', node).textContent = target.kind === 's3' ? 'S3' : 'WebDAV';
+    const every = new Intl.NumberFormat(lang).format(target.intervalMinutes);
+    const daily = target.dailyAtUtc;
+    const schedule = get('.schedule', node), last = get('.last', node);
+    schedule.textContent = !target.enabled ? t('已暂停', 'Paused') : daily ? t(`每天 ${daily} UTC`, `Daily at ${daily} UTC`) : t(`每 ${every} 分钟`, `Every ${every} minutes`);
+    if (target.enabled && target.nextRunAt !== null) {
+      const next = document.createElement('small');
+      next.textContent = t('下次', 'Next') + ' · ' + date(target.nextRunAt);
+      schedule.append(next);
+    }
+    last.textContent = { idle:t('尚无记录', 'No runs yet'), running:t('进行中', 'Running'), success:t('成功', 'Succeeded'), failed:t('失败', 'Failed') }[target.lastStatus];
+    if (target.lastStatus === 'failed') last.classList.add('remote-failed');
+    if (target.lastRunAt !== null) {
+      const timestamp = document.createElement('small');
+      timestamp.textContent = date(target.lastRunAt);
+      last.append(timestamp);
+    }
+    run.disabled = get('.remove', node).disabled = target.lastStatus === 'running';
+    run.onclick = () => request(run, t('正在备份…', 'Backing up…'), 'run', identity(target), output, file => {
+      message(output, t(`加密备份已上传（${bytes(file.size)}）。`, `Encrypted backup uploaded (${bytes(file.size)}).`));
+    });
+    test.onclick = () => probe(test, { ...connection(target), ...identity(target) }, output);
+    files.onclick = () => request(files, t('正在读取…', 'Reading…'), 'files', identity(target), output, result => browse(target, result));
+    get('.edit', node).onclick = () => edit(target);
+    get('.remove', node).onclick = () => remove(target);
+    node.dataset.key = JSON.stringify(identity(target));
+    return node;
+  }
+  function render(state) {
+    const { backends, error } = state;
+    get('#loading').hidden = !!backends || error !== undefined;
+    get('.remote-toolbar').hidden = !backends;
+    get('#retry').hidden = error === undefined;
+    if (!backends) {
+      dismiss();
+      rows.replaceChildren();
+      if (error !== undefined) message(notice, errors[error] ?? network, true);
+      return;
+    }
+    if (current && !backends.some(item => item.id === current.id && item.revision === current.revision)) {
+      dismiss();
+      message(notice, errors[409], true);
+    }
+    get('#description').textContent = backends.length ? t('存储目标', 'Destinations') + ' · ' + backends.length : t('添加 WebDAV 或 S3 目标，即可保存加密副本并设置自动备份。', 'Add a WebDAV or S3 destination for encrypted backups and scheduling.');
+    const previous = new Map([...rows.children].map(item => [item.dataset.key, item]));
+    rows.replaceChildren(...backends.map(target => {
+      const item = row(target);
+      const before = previous.get(item.dataset.key);
+      if (before) {
+        const feedback = get('.remote-feedback', before);
+        message(get('.remote-feedback', item), feedback.textContent, feedback.getAttribute('role') === 'alert');
+      }
+      return item;
+    }));
+  }
+  async function refresh() {
+    message(notice);
+    try { await lune.call('backup.refresh'); } catch { message(notice, network, true); }
+  }
+  get('#add').onclick = () => edit();
+  get('#retry').onclick = refresh;
+  window.addEventListener('lune:state', ({ detail }) => {
+    if (busy) deferred = detail;
+    else render(detail);
+  });
+</script>

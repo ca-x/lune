@@ -40,10 +40,11 @@ def make_media(directory):
 
 
 class Fixture:
-    def __init__(self, browser, origin, directory, user=KID, budget=90):
+    def __init__(self, browser, origin, directory, user=KID, budget=90, action='rest'):
         self.origin = origin
         self.directory = directory
         self.budget = round(budget * 1_000)
+        self.action = action
         self.balance = {}
         self.leases = {}
         self.sequence = {}
@@ -95,6 +96,8 @@ class Fixture:
         self.calls.append((url.path, request.method, expected, user))
         if url.path in (TIMER + "time", TIMER + "playback"):
             self.timer(route, user, expected, url.path)
+        elif url.path == TIMER + 'login' and request.method == 'POST' and self.action == 'logout':
+            route.fulfill(status=403, json={'error': '今天的观看时间用完了'})
         elif url.path.startswith(RELAY):
             name = url.path.removeprefix(RELAY)
             if self.delay_segments and name.startswith("part") and name >= "part04.ts":
@@ -107,7 +110,8 @@ class Fixture:
             body = {
                 "/api/session": {"username": user, "role": "member" if user == ADULT else "child", "admin": False},
                 "/api/server-config": {"SiteName": "LUNE"},
-                TIMER + "login": {"enabled": True, "children": []},
+                TIMER + "login": {"enabled": True, "children": [{"id": "test", "displayName": "Little Bear"}]},
+                TIMER + "content": {"allowedTypes": ["series"], "suggestedKeywords": [], "revision": "fixture"},
                 "/api/sources": sources,
                 "/api/plugins": {"plugins": [
                     {"id": "cms:cms", "enabled": True, "kind": "playback", "name": "Fixture CMS"},
@@ -132,7 +136,12 @@ class Fixture:
             route.fulfill(status=409, json={"error": "Active account changed"})
             return
         left = self.remaining(user)
+        if not left and self.action == 'logout':
+            route.fulfill(status=401, json={"error": "Unauthorized"})
+            return
         result = {"remainingSeconds": (left + 999) // 1_000}
+        if self.action == 'logout':
+            result['exhaustionAction'] = 'logout'
         if signal:
             player, sequence, playing = signal["playerId"], signal["sequence"], signal["playing"]
             if playing and self.fail_next:
@@ -340,13 +349,37 @@ def run(origin):
             video = short.open()
             video.evaluate("video => { video.muted = true; }")
             play(short.page)
-            expect(short.page.get_by_text("Your viewing time is up.")).to_be_visible()
-            expect(video).to_have_js_property("paused", True)
-            expect(short.page.get_by_role("timer")).to_have_text("Time left 0:00")
+            rest = short.page.get_by_role('heading', name='Take a break with Little Crab!')
+            expect(rest).to_be_visible()
+            expect(video).to_have_count(0)
+            short.page.set_viewport_size({'width': 320, 'height': 780})
+            short.page.reload()
+            expect(rest).to_be_visible()
+            expect(video).to_have_count(0)
+            assert short.page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            short.page.get_by_role('button', name='Say hello to the little crab').press('Enter')
             assert_frozen(short, seconds=200)
-            print("PASS playback stops at zero")
+            short.balance[KID] = 30_000
+            short.page.get_by_role('button', name='Check viewing time').press('Enter')
+            expect(short.page.get_by_role('timer')).to_have_text('Time left 0:30')
+            print('PASS rest at zero keeps the session, survives reload and recovers after a time extension')
         finally:
             short.close()
+
+        logout = Fixture(browser, origin, directory, budget=0.8, action='logout')
+        try:
+            logout.open()
+            play(logout.page)
+            expect(logout.page.get_by_role('heading', name='Kids sign-in')).to_be_visible()
+            expect(logout.page.locator('video')).to_have_count(0)
+            assert not any(path == '/api/logout' for path, *_ in logout.calls)
+            logout.page.get_by_role('button', name='Little Bear').press('Enter')
+            logout.page.locator('.kids-login-field input').fill('test')
+            logout.page.get_by_role('button', name='Go to the library').press('Enter')
+            expect(logout.page.get_by_role('alert')).to_contain_text('Come back tomorrow!')
+            print('PASS logout at zero clears the child session without signing out another viewer')
+        finally:
+            logout.close()
 
         adult = Fixture(browser, origin, directory, user=ADULT)
         try:

@@ -583,6 +583,7 @@ impl Cache {
         state: &AppState,
         user: &str,
         source: &str,
+        source_revision: &str,
         address: &str,
     ) -> Result<Option<CachedPlayback>> {
         let db = &state.db;
@@ -595,13 +596,17 @@ impl Cache {
         let revision = catalog::media_revision(&address.parse().map_err(|_| missing())?);
         let mut partial = None;
         for (id, row) in storage::items(db, user, KIND).await? {
+            if row["mediaRevision"] != revision || row["sourceRevision"] != source_revision {
+                continue;
+            }
             let Ok(job) = decode(row) else {
                 continue;
             };
             if !valid_id(&id)
+                || job.superseded
+                || job.error.is_some()
                 || job.quality != quality
                 || job.selection.source != source
-                || job.media_revision != revision
                 || !job.matches_filter(&filter, db, user).await
             {
                 continue;
@@ -623,8 +628,8 @@ impl Cache {
                     ad_skipped: job.ad_skipped,
                 }));
             }
-            if let Some(plan) = job.plan.filter(progressive) {
-                partial = Some((id, plan));
+            if job.progressive_plan().is_some() {
+                partial = job.plan.map(|plan| (id, plan));
             }
         }
         if !state.licenses.progressive_video_cache() {
@@ -640,10 +645,14 @@ impl Cache {
             {
                 waited = true;
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                partial = self.live_plan(db, user, source, &revision, &filter).await;
+                partial = self
+                    .live_plan(db, user, source, source_revision, &revision, &filter)
+                    .await;
             }
             if partial.is_none() {
-                partial = self.live_plan(db, user, source, &revision, &filter).await;
+                partial = self
+                    .live_plan(db, user, source, source_revision, &revision, &filter)
+                    .await;
             }
             if waited && partial.is_none() {
                 // Playback falls back to the source; its later requests must not wait.
@@ -668,6 +677,7 @@ impl Cache {
         db: &sea_orm::DatabaseConnection,
         user: &str,
         source: &str,
+        source_revision: &str,
         revision: &str,
         filter: &ad_filter::Filter,
     ) -> Option<(String, live::Plan)> {
@@ -679,6 +689,7 @@ impl Cache {
             .filter(|(_, board)| {
                 board.owner == user
                     && board.source == source
+                    && board.plan.source_revision == source_revision
                     && board.plan.media_revision == revision
                     && progressive(&board.plan)
             })
@@ -802,6 +813,8 @@ struct Job {
     title: String,
     #[serde(default)]
     year: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    douban_id: Option<u64>,
     #[serde(default)]
     episode_identity: Option<String>,
     #[serde(default)]
@@ -879,9 +892,19 @@ impl Job {
         })
     }
 
-    fn same_episode(&self, title: &str, year: Option<&str>, episode: Option<&str>) -> bool {
+    fn same_episode(
+        &self,
+        title: &str,
+        year: Option<&str>,
+        episode: Option<&str>,
+        douban_id: Option<u64>,
+    ) -> bool {
         year.is_some()
             && year == self.year.as_deref()
+            && self
+                .douban_id
+                .zip(douban_id)
+                .is_none_or(|(cached, requested)| cached == requested)
             && episode.is_some()
             && episode == self.episode_identity.as_deref()
             && !title.trim().is_empty()
@@ -889,8 +912,24 @@ impl Job {
             && normalized_title(title) == normalized_title(&self.title)
     }
 
-    fn preference(&self) -> (bool, bool, u64, u64) {
-        (self.ready, !self.paused, self.bytes, self.accessed)
+    fn preference(
+        &self,
+        id: &str,
+        selection: &Selection,
+        scope: &Scope,
+    ) -> (bool, bool, bool, u64, u64) {
+        let preferred = scope.playback
+            && scope.preferred_cache_id.as_deref() == Some(id)
+            && scope.failed_cache_id.as_deref() != Some(id)
+            && self.selection == *selection
+            && (self.ready || self.progressive_plan().is_some());
+        (
+            preferred,
+            self.ready,
+            !self.paused,
+            self.bytes,
+            self.accessed,
+        )
     }
 
     fn can_handoff(&self, id: &str, failed_id: Option<&str>) -> bool {
@@ -899,6 +938,7 @@ impl Job {
 
     fn fill_metadata(&mut self, asset: &EpisodeAddress) {
         self.year.clone_from(&asset.year);
+        self.douban_id = asset.douban_id;
         self.episode_identity.clone_from(&asset.episode_identity);
         self.source_name = Some(asset.source.name.clone());
     }
@@ -934,7 +974,7 @@ struct Asset {
     sha256: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Scope {
     expected_user: String,
@@ -946,6 +986,17 @@ struct Scope {
     prefetch: bool,
     /// The exact cache whose playback failed before the new source produced frames.
     failed_cache_id: Option<String>,
+    preferred_cache_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListScope {
+    expected_user: String,
+    job_id: Option<String>,
+    match_title: Option<String>,
+    match_source: Option<String>,
+    match_video_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1041,6 +1092,7 @@ async fn view(cache: &Cache, id: &str, job: &Job) -> Value {
         "episode": job.selection.episode,
         "title": job.title,
         "year": job.year,
+        "doubanId": job.douban_id,
         "episodeIdentity": job.episode_identity,
         "sourceName": job.source_name,
         "automatic": job.automatic,
@@ -1064,24 +1116,57 @@ async fn view(cache: &Cache, id: &str, job: &Job) -> Value {
 async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Query(scope): Query<Scope>,
+    Query(lookup): Query<ListScope>,
     headers: HeaderMap,
 ) -> Reply {
+    let scope = Scope {
+        expected_user: lookup.expected_user,
+        ..Default::default()
+    };
     let cache = authorize(&state, &user, &scope, &headers).await?;
+    let title = lookup.match_title.as_deref().map(normalized_title);
+    let scoped = lookup.job_id.is_some() || title.is_some();
+    let rows = match lookup.job_id {
+        Some(id) if !valid_id(&id) => return Err(missing()),
+        Some(id) => storage::item(&state.db, &user.username, KIND, &id)
+            .await?
+            .into_iter()
+            .map(|row| (id.clone(), row))
+            .collect(),
+        None => storage::items(&state.db, &user.username, KIND).await?,
+    };
     let config = state.config().await?;
     let (limit, retention, per_user) = limits(&config, state.licenses.video_cache_task_limit());
     let quality = cache_quality(&config).name();
     let mut results = Vec::new();
+    let access = catalog::ArchiveAccess::load(&state, &config, &user.username).await?;
     let filter = ad_filter::Filter::load(&state, &user.username).await?;
     let mut bytes = 0u64;
     let mut ready = 0u64;
     let mut partial = 0u64;
     let mut queued = 0u64;
-    for (id, row) in storage::items(&state.db, &user.username, KIND).await? {
-        let job = decode(row)?;
+    for (id, row) in rows {
         if !valid_id(&id) {
             continue;
         }
+        if let Some(title) = &title {
+            let exact = lookup
+                .match_source
+                .as_deref()
+                .is_some_and(|source| row["selection"]["source"] == source)
+                && lookup
+                    .match_video_id
+                    .as_deref()
+                    .is_some_and(|video| row["selection"]["videoId"] == video);
+            if !exact
+                && row["title"]
+                    .as_str()
+                    .is_none_or(|name| normalized_title(name) != *title)
+            {
+                continue;
+            }
+        }
+        let job = decode(row)?;
         if job.ready {
             bytes = bytes.saturating_add(job.bytes);
             ready += 1;
@@ -1092,7 +1177,7 @@ async fn list(
                 queued += 1;
             }
         }
-        if accessible(&state, &user.username, &job).await? {
+        if access.permits(&job.selection.source, &job.source_revision, job.adult) {
             let mut row = view(&cache, &id, &job).await;
             let current_filter = job.matches_filter(&filter, &state.db, &user.username).await;
             row["currentFilter"] = json!(current_filter);
@@ -1119,7 +1204,7 @@ async fn list(
                 row["playableRanges"] = json!(coverage.ranges);
             }
             results.push(row);
-        } else {
+        } else if !scoped {
             let running = cache.active.lock().await.contains_key(&id);
             results
                 .push(json!({"id":id,"status":if running { "stopping" } else { "unavailable" }}));
@@ -1131,6 +1216,9 @@ async fn list(
             .unwrap_or(0)
             .cmp(&a["accessed"].as_u64().unwrap_or(0))
     });
+    if scoped {
+        return Ok(Json(json!({"jobs":results,"quality":quality})));
+    }
     let mut usage = cache.usage.lock().await;
     usage.bytes = bytes.saturating_add(partial);
     usage.entries = ready;
@@ -1305,6 +1393,7 @@ async fn start(
                 &asset.title,
                 asset.year.as_deref(),
                 asset.episode_identity.as_deref(),
+                asset.douban_id,
             );
         if !(exact || related) || !job.matches_filter(&filter, &tx, &user.username).await {
             continue;
@@ -1318,10 +1407,9 @@ async fn start(
         }
         if current && !job.superseded && job.error.is_none() && (automatic || !job.paused) {
             // A pending row already owns the work even in the interval between commit and dispatch.
-            if winner
-                .as_ref()
-                .is_none_or(|(_, old)| job.preference() > old.preference())
-            {
+            if winner.as_ref().is_none_or(|(key, old)| {
+                job.preference(&id, &selection, &scope) > old.preference(key, &selection, &scope)
+            }) {
                 winner = Some((id, job));
             }
         } else if exact && existing.is_none() {
@@ -1387,6 +1475,7 @@ async fn start(
         selection,
         title: asset.title.clone(),
         year: asset.year.clone(),
+        douban_id: asset.douban_id,
         episode_identity: asset.episode_identity.clone(),
         source_name: Some(asset.source.name.clone()),
         automatic: automatic && previous_was_automatic,
@@ -2053,9 +2142,7 @@ async fn patch(
         &user,
         &Scope {
             expected_user: input.expected_user,
-            playback: false,
-            prefetch: false,
-            failed_cache_id: None,
+            ..Default::default()
         },
         &headers,
     )
@@ -2141,9 +2228,7 @@ async fn collect(
 ) -> Reply {
     let scope = Scope {
         expected_user: query.expected_user,
-        playback: false,
-        prefetch: false,
-        failed_cache_id: None,
+        ..Default::default()
     };
     authorize(&state, &user, &scope, &headers).await?;
     let filter = ad_filter::Filter::load(&state, &user.username).await?;

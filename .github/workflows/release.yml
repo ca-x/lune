@@ -127,7 +127,10 @@ jobs:
         with:
           pattern: lune-linux-*
           merge-multiple: true
-      - run: sha256sum lune-linux-*.tar.gz > SHA256SUMS
+      - name: Bundle standalone built-in plugin pages
+        run: |
+          tar -czf lune-plugin-pages.tar.gz -C src/plugins/builtins .
+          sha256sum lune-linux-*.tar.gz lune-plugin-pages.tar.gz > SHA256SUMS
       - env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
@@ -135,7 +138,7 @@ jobs:
           IMAGE: ghcr.io/${{ github.repository }}
         run: |
           if [[ "$RELEASE_TAG" == *-* ]]; then
-            gh release create "$RELEASE_TAG" --verify-tag --generate-notes --prerelease lune-linux-*.tar.gz SHA256SUMS
+            gh release create "$RELEASE_TAG" --verify-tag --generate-notes --prerelease lune-linux-*.tar.gz lune-plugin-pages.tar.gz SHA256SUMS
           else
             notes=(--generate-notes)
             notes_file="$RUNNER_TEMP/lune-release-notes.md"
@@ -157,5 +160,5 @@ jobs:
               docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$RELEASE_TAG"
               latest=true
             fi
-            gh release create "$RELEASE_TAG" --verify-tag "${notes[@]}" --latest="$latest" lune-linux-*.tar.gz SHA256SUMS
+            gh release create "$RELEASE_TAG" --verify-tag "${notes[@]}" --latest="$latest" lune-linux-*.tar.gz lune-plugin-pages.tar.gz SHA256SUMS
           fi

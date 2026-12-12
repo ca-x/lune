@@ -7,8 +7,6 @@ import {
   Clapperboard,
   Copy,
   Headphones,
-  KeyRound,
-  Plus,
   RefreshCw,
   Maximize,
   MessageCircle,
@@ -18,6 +16,8 @@ import {
   Users,
 } from 'lucide-react';
 import { useLang } from './preferences';
+import { usePlugins } from './plugins';
+import PluginPage from './PluginPage';
 import { ListSkeleton } from './ListSkeleton';
 import { Empty } from './ui';
 
@@ -1247,13 +1247,11 @@ function WatchRoom({
 
 function Lobby({ settings, enter }: { settings: Settings; enter: (id: string) => void }) {
   const t = useRoomText(),
-    [name, setName] = useState(''),
-    [mode, setMode] = useState<'create' | 'join'>('create'),
-    [listed, setListed] = useState(false),
-    [secret, setSecret] = useState(''),
-    [invite, setInvite] = useState(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  const { user, list } = usePlugins();
+  const plugin = list.data?.plugins.find(item => item.id === 'watch-together' && item.enabled);
+  const creating = useRef(false);
   const [external, setExternal] = useState<{ healthy: boolean; stats: boolean }>();
   type Listed = { id: string; name: string; host: string; members: number; locked: boolean };
   const [directory, setDirectory] = useState<Listed[]>();
@@ -1279,8 +1277,18 @@ function Lobby({ settings, enter }: { settings: Settings; enter: (id: string) =>
       });
     return () => abort.abort();
   }, [revision]);
-  async function create(e: FormEvent) {
-    e.preventDefault();
+  async function roomAction(method: string, params: unknown) {
+    if (creating.current || busy || !params || typeof params !== 'object') throw new Error('Invalid room action');
+    const { invite, name, listed, secret } = params as Record<string, unknown>;
+    if (method === 'room.join' && typeof invite === 'string') {
+      const code = inviteCode(invite);
+      if (!code) throw new Error(explain('invalid_invite', t));
+      enter(code);
+      return;
+    }
+    if (method !== 'room.create' || typeof name !== 'string' || !name.trim() || name.length > 80 ||
+      typeof listed !== 'boolean' || typeof secret !== 'string' || secret.length > 128) throw new Error('Invalid room');
+    creating.current = true;
     setBusy(true);
     setError('');
     try {
@@ -1291,8 +1299,9 @@ function Lobby({ settings, enter }: { settings: Settings; enter: (id: string) =>
       });
       enter(data.id);
     } catch (e) {
-      setError(codeOf(e));
+      throw new Error(explain(codeOf(e), t));
     } finally {
+      creating.current = false;
       setBusy(false);
     }
   }
@@ -1303,94 +1312,8 @@ function Lobby({ settings, enter }: { settings: Settings; enter: (id: string) =>
       </header>
       <div className="wr-lobby">
         <section className="wr-card wr-entry">
-          <fieldset className="wr-modes">
-            <legend className="wr-sr">{t('入室方式', 'Room actions')}</legend>
-            {(['create', 'join'] as const).map((action) => (
-              <label key={action}>
-                <input
-                  type="radio"
-                  name="room-action"
-                  value={action}
-                  checked={mode === action}
-                  onChange={() => {
-                    setMode(action);
-                    setError('');
-                  }}
-                />
-                <span>
-                  {action === 'create' ? <Plus size={16} /> : <KeyRound size={16} />}
-                  {action === 'create' ? t('创建房间', 'Create a room') : t('接受邀请', 'Join a room')}
-                </span>
-              </label>
-            ))}
-          </fieldset>
-          {mode === 'create' ? (
-            <form className="wr-form" onSubmit={create}>
-              <label>
-                {t('房间名称', 'Room name')}
-                <input
-                  value={name}
-                  required
-                  maxLength={80}
-                  placeholder={t('周末放映', 'Weekend screening')}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </label>
-              <label>
-                {t('入室密码（可选）', 'Room password (optional)')}
-                <input
-                  type="password"
-                  value={secret}
-                  maxLength={128}
-                  autoComplete="off"
-                  onChange={(e) => setSecret(e.target.value)}
-                />
-              </label>
-              <label className="wr-check">
-                <input type="checkbox" checked={listed} onChange={(e) => setListed(e.target.checked)} />
-                {t('列入本站公开房间', 'List in this site’s public rooms')}
-              </label>
-              <small>
-                {listed
-                  ? t(
-                      '已登录的用户可以在大厅找到此房间。',
-                      'Signed-in users can find this room in the lobby.',
-                    )
-                  : t(
-                      '仅持有邀请链接或邀请码的人可以找到此房间。',
-                      'Only people with the invite link or code can find this room.',
-                    )}
-              </small>
-              <button className="primary" disabled={busy || !name.trim()}>
-                {t('创建房间', 'Create room')}
-              </button>
-            </form>
-          ) : (
-            <form
-              className="wr-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const code = inviteCode(invite);
-                if (code) enter(code);
-                else setError('invalid_invite');
-              }}
-            >
-              <label>
-                {t('邀请链接或邀请码', 'Invite link or room code')}
-                <input
-                  value={invite}
-                  onChange={(e) => setInvite(e.target.value)}
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  required
-                  maxLength={4096}
-                />
-              </label>
-              <button className="secondary" disabled={!invite.trim()}>
-                {t('进入房间', 'Join room')}
-              </button>
-            </form>
-          )}
+          {plugin?.page && <PluginPage plugin={plugin} user={user} title={t('入室方式', 'Room actions')}
+            state={{ view: 'entry', busy }} onCall={roomAction} />}
           {error && (
             <p className="wr-alert" role="alert">
               {explain(error, t)}
@@ -1495,6 +1418,10 @@ function Lobby({ settings, enter }: { settings: Settings; enter: (id: string) =>
   );
 }
 export default function Rooms() {
+  const { list, user } = usePlugins();
+  const plugin = list.data?.plugins.find(item => item.id === 'watch-together' && item.enabled);
+  const [art, setArt] = useState<{ user: string; image: string }>();
+  const background = plugin?.page && art?.user === user && art.image;
   const t = useRoomText(),
     [params, setParams] = useSearchParams(),
     [settings, setSettings] = useState<Settings>(),
@@ -1520,8 +1447,16 @@ export default function Rooms() {
     setParams(next);
   }
   return (
-    <div className="wr">
+    <div className={background ? 'wr wr-illustrated' : 'wr'}>
       <style>{styles}</style>
+      {background && <img className="wr-scenery" src={background} alt="" />}
+      {settings?.enabled && plugin?.page && <PluginPage plugin={plugin} user={user}
+        title={t('观影背景', 'Viewing background')} state={{ view: 'background' }}
+        onCall={async (method, image) => {
+          if (method !== 'room.background' || typeof image !== 'string' || image.length > 512000 ||
+            (image && !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(image))) throw new Error('Invalid background');
+          setArt({ user, image });
+        }} />}
       {error ? (
         <>
           <p role="alert">{explain(error, t)}</p>
@@ -1549,6 +1484,9 @@ export default function Rooms() {
 }
 const styles = `
 .wr { container: watch / inline-size; display: grid; gap: clamp(1rem, 2vw, 1.6rem); color: var(--text); min-width: 0; }
+.wr-illustrated { position: relative; isolation: isolate; min-height: 72vh; align-content: start; border-radius: 1rem; padding: clamp(.65rem, 2vw, 1.5rem); }
+.wr-scenery { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; z-index: -1; }
+.wr-illustrated > .wr-head { background: var(--panel); padding: .75rem 1rem; border-radius: 1rem; }
 .wr :is(h1,h2,strong) { overflow-wrap: anywhere; }
 .wr h1 { font-size: clamp(1.85rem, 4.2cqw, 3rem); line-height: 1.12; }
 .wr h2 { display: flex; align-items: center; gap: .55rem; font-size: 1.12rem; }
@@ -1566,18 +1504,13 @@ const styles = `
 .wr :is(button, .secondary, select) { min-height: 44px; }
 .wr button { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; padding-inline: .8rem; border-radius: var(--radius-sm, .55rem); }
 .wr .wr-leave { padding-inline: 0; color: var(--muted); min-width: 44px; }
-.wr :is(button[aria-pressed=true], .wr-modes input:checked + span) { color: var(--accent); background: var(--soft); }
-.wr .wr-sr, .wr-modes input { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.wr button[aria-pressed=true] { color: var(--accent); background: var(--soft); }
+.wr .wr-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .wr-grid, .wr-lobby, .wr-stack, .wr-card, .wr-form { display: grid; gap: 1rem; align-content: start; min-width: 0; }
 .wr-lobby, .wr-grid { align-items: start; }
 .wr-card { padding: clamp(1rem, 2.2cqw, 1.5rem); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg, 1rem); }
 .wr-form button { justify-self: start; }
 .wr input, .wr select { min-width: 0; color: var(--text); background: var(--bg); border: 1px solid var(--line); }
-.wr .wr-modes { display: grid; grid-template-columns: 1fr 1fr; gap: .25rem; border: 1px solid var(--line); background: var(--soft); border-radius: var(--radius-sm, .65rem); padding: .2rem; margin: 0 0 .3rem; min-width: 0; }
-.wr-modes label { min-width: 0; position: relative; cursor: pointer; }
-.wr-modes span { display: flex; align-items: center; justify-content: center; gap: .4rem; text-align: center; min-height: 44px; padding: .4rem; color: var(--muted); border: 1px solid transparent; border-radius: var(--radius-sm, .5rem); }
-.wr .wr-modes input:checked + span { color: var(--accent); background: var(--panel); border-color: var(--line); }
-.wr-modes input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 1px; }
 .wr .wr-check { display: flex; align-items: center; gap: .65rem; min-height: 44px; cursor: pointer; }
 .wr .wr-check input { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); }
 .wr-form .wr-check + small { margin-top: -.75rem; }
@@ -1615,12 +1548,12 @@ const styles = `
 .wr-end button { color: var(--issue); }
 .wr-end button:last-child:not(:only-child) { color: var(--text); }
 .wr .wr-alert { color: var(--issue); }
-@media (hover: hover) { .wr button:not(.primary):not(:disabled):hover, .wr-modes label:hover span { background: var(--soft); } }
+@media (hover: hover) { .wr button:not(.primary):not(:disabled):hover { background: var(--soft); } }
 @container watch (min-width: 44rem) { .wr-lobby { grid-template-columns: minmax(17rem, .95fr) minmax(0, 1.15fr); } }
 @container watch (min-width: 52rem) {
   .wr .wr-chat-jump { display: none; }
   .wr-grid { grid-template-columns: minmax(0, 1.8fr) minmax(16.5rem, 1fr); grid-template-areas: 'theater chat' 'people chat'; }
   .wr-theater { grid-area: theater; } .wr-conversation { grid-area: chat; align-self: start; } .wr-people { grid-area: people; }
 }
-@container watch (max-width: 24rem) { .wr-entry .wr-form > button { width: 100%; } .wr-controls { row-gap: 0; } }
+@container watch (max-width: 24rem) { .wr-controls { row-gap: 0; } }
 `;

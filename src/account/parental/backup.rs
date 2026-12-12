@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, DatabaseTransaction, EntityTrait};
 use serde::{Deserialize, Serialize};
 
-use super::{CHILD_VIEWER, Rules, ViewingRules, playback, schedule};
+use super::{Action, CHILD_VIEWER, Rules, ViewingRules, exhaustion, playback, schedule};
 use crate::{
     Error,
     account::now,
@@ -23,6 +23,10 @@ struct SavedChild {
     selection_id: String,
     display_name: String,
     daily_minutes: i32,
+    #[serde(default, skip_serializing_if = "Action::is_rest")]
+    exhaustion_action: Action,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    locked_day: Option<i32>,
     blocked_keywords: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     viewing: Option<ViewingRules>,
@@ -75,6 +79,7 @@ impl Archive {
 
     pub(in crate::account) async fn export(tx: &DatabaseTransaction) -> Result<Self, Error> {
         let time = now();
+        let logout = exhaustion::list(tx).await?;
         let mut watches = watch::Entity::find()
             .all(tx)
             .await?
@@ -95,6 +100,11 @@ impl Archive {
                 }
             });
             children.push(SavedChild {
+                exhaustion_action: Action::from_logout(logout.contains_key(&row.username)),
+                locked_day: logout
+                    .get(&row.username)
+                    .filter(|policy| exhaustion::due(policy, time))
+                    .map(|policy| policy.day),
                 username: row.username,
                 hash: row.hash,
                 selection_id: row.selection_id,
@@ -145,6 +155,10 @@ impl Archive {
                 || !child.selection_id.bytes().all(|b| b.is_ascii_hexdigit())
                 || !ids.insert(&child.selection_id)
                 || !crate::account::backup::valid_hash(&child.hash)
+                || child.locked_day.is_some_and(|day| {
+                    child.exhaustion_action != Action::Logout
+                        || chrono::NaiveDate::from_num_days_from_ce_opt(day).is_none()
+                })
                 || child
                     .viewing
                     .as_ref()
@@ -170,6 +184,7 @@ impl Archive {
             let mut rules = Rules {
                 display_name: child.display_name,
                 daily_minutes: Some(child.daily_minutes),
+                exhaustion_action: Some(child.exhaustion_action),
                 blocked_keywords: child.blocked_keywords,
                 viewing: child.viewing,
             }
@@ -194,7 +209,7 @@ impl Archive {
             }
             if let Some(usage) = child.usage {
                 watch::ActiveModel {
-                    username: Set(child.username),
+                    username: Set(child.username.clone()),
                     day: Set(usage.day),
                     used_millis: Set(usage.used_millis),
                     session: Set(None),
@@ -204,6 +219,13 @@ impl Archive {
                 }
                 .insert(tx)
                 .await?;
+            }
+            if child.exhaustion_action == Action::Logout {
+                if child.locked_day == Some(playback::day(time)) {
+                    exhaustion::persist(tx, &child.username, None, Some(time), time).await?;
+                } else {
+                    exhaustion::refresh(tx, &child.username, Some(Action::Logout), time).await?;
+                }
             }
         }
         Ok(())

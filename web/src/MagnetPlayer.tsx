@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Film, Magnet, Play, Square, Users } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, ApiError, client, message, query } from "./api";
-import { usePlugins } from "./plugins";
+import { usePlugins, type Plugin } from "./plugins";
+import PluginPage from "./PluginPage";
 import { useText } from "./preferences";
 import { Empty, Problem, Waiting } from "./ui";
 import "./magnet-player.css";
@@ -26,20 +26,8 @@ type Job = {
   error: string | null;
 };
 const jobsPath = "/api/magnet/jobs";
-const defaultTrackerList = "https://cf.trackerslist.com/best.txt";
 const trackerLimit = 12;
 const jobPath = (id: string) => `${jobsPath}/${encodeURIComponent(id)}`;
-const jobErrors: Record<string, string> = {
-  "Could not open torrent metadata": "无法读取种子元数据。",
-  "Timed out waiting for torrent metadata":
-    "等待种子元数据超时，请检查是否有可用节点。",
-  "Torrent contains no supported video files": "种子内没有支持的视频文件。",
-  "Torrent metadata exceeds playback limits": "种子元数据超出播放限制。",
-  "Torrent exceeds the 4 GiB job limit": "种子超过单个任务 4 GiB 的上限。",
-  "Magnet cache is full": "磁力播放缓存已满。",
-  "Torrent transfer failed": "种子传输失败。",
-  Stopped: "会话已停止。",
-};
 
 function validMagnet(value: string) {
   try {
@@ -299,22 +287,13 @@ function NativeVideo({ file, source }: { file: VideoFile; source: string }) {
   );
 }
 
-function JobDetails({
-  initial,
-  user,
-  stop,
-}: {
-  initial: Job;
-  user: string;
-  stop: () => void;
-}) {
-  const t = useText(),
-    [index, setIndex] = useState<number>();
+function useJob(user: string, initial?: Job) {
   const status = useQuery({
-    queryKey: ["magnet-player", user, initial.id],
+    queryKey: ["magnet-player", user, initial?.id],
+    enabled: !!initial,
     initialData: initial,
     queryFn: ({ signal }) =>
-      api<Job>(query(jobPath(initial.id), { expectedUser: user }), {
+      api<Job>(query(jobPath(initial!.id), { expectedUser: user }), {
         signal,
         cache: "no-store",
       }),
@@ -339,99 +318,22 @@ function JobDetails({
   const denied =
     status.error instanceof ApiError &&
     [401, 403, 404, 409].includes(status.error.status);
-  const job = status.data ?? initial,
-    file = job.files.find((f) => f.index === index);
+  return { status, denied, job: initial ? status.data ?? initial : undefined };
+}
+
+function JobPlayback({ job, index, user }: { job: Job; index?: number; user: string }) {
+  const t = useText();
+  const file = job.files.find(item => item.index === index);
   const source = file && streamSource(job, file, user);
   return (
     <>
-      {status.isError && (
-        <Problem retry={status.refetch}>{message(status.error)}</Problem>
-      )}
-      <div className="magnet-metadata">
-        {!denied && (
-          <>
-            <div>
-              <h2>{job.name || t("种子元数据", "Torrent metadata")}</h2>
-              <p role="status">
-                {job.status === "resolving"
-                  ? t(
-                      "正在从节点获取文件列表…",
-                      "Retrieving the file list from peers…",
-                    )
-                  : job.status === "error"
-                    ? t("解析失败", "Could not resolve torrent")
-                    : t(
-                        `元数据已就绪 · ${job.files.length} 个视频文件`,
-                        `Metadata ready · ${job.files.length} video ${job.files.length === 1 ? "file" : "files"}`,
-                      )}
-              </p>
-            </div>
-            <span className="magnet-peers">
-              <Users size={16} aria-hidden />
-              {t("已连接节点", "Connected peers")}
-              <strong>{job.peers ?? t("未知", "Unknown")}</strong>
-            </span>
-          </>
-        )}
-        <button type="button" className="secondary" onClick={stop}>
-          <Square size={15} aria-hidden />
-          {job.status === "resolving"
-            ? t("取消任务", "Cancel session")
-            : t("停止会话", "Stop session")}
-        </button>
-      </div>
-      {!denied && job.status === "error" && (
-        <Problem>
-          {job.error && jobErrors[job.error]
-            ? t(jobErrors[job.error], job.error)
-            : t(
-                "未能获取种子信息，请检查链接或稍后重试。",
-                "Could not retrieve torrent metadata. Check the magnet link or try again later.",
-              )}
-        </Problem>
-      )}
-      {!denied &&
-        job.status === "ready" &&
-        (job.files.length ? (
-          <div className="magnet-files">
-            <label htmlFor="magnet-file">
-              <Film size={17} aria-hidden />
-              {t("选择视频文件", "Choose a video file")}
-            </label>
-            <select
-              id="magnet-file"
-              value={index ?? ""}
-              onChange={(e) =>
-                setIndex(
-                  e.target.value === "" ? undefined : Number(e.target.value),
-                )
-              }
-            >
-              <option value="">{t("请选择文件…", "Select a file…")}</option>
-              {job.files.map((f) => (
-                <option key={f.index} value={f.index}>
-                  {f.name} · {sizeLabel(f.size)}
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : (
-          <p>
-            {t(
-              "种子内没有可播放的视频文件。",
-              "This torrent contains no playable video files.",
-            )}
-          </p>
-        ))}
-      {!denied &&
-        file &&
+      {file &&
         (source ? (
           <NativeVideo key={source} file={file} source={source} />
         ) : (
           <Problem>{t("视频地址无效。", "Invalid stream address.")}</Problem>
         ))}
-      {!denied &&
-        job.totalBytes != null &&
+      {job.totalBytes != null &&
         job.totalBytes > 0 &&
         job.downloadedBytes != null && (
           <div className="magnet-transfer">
@@ -453,20 +355,23 @@ function JobDetails({
 function Workspace({
   user,
   initialMagnet,
+  plugin,
 }: {
   user: string;
   initialMagnet: string;
+  plugin: Plugin;
 }) {
-  const t = useText(),
-    [magnet, setMagnet] = useState(initialMagnet),
-    [trackerList, setTrackerList] = useState(defaultTrackerList),
-    [trackerWarning, setTrackerWarning] = useState(false);
+  const t = useText();
+  const [draft, setDraft] = useState<{ magnet: string; trackerList?: string }>({ magnet: initialMagnet });
+  const [index, setIndex] = useState<number>();
+  const [trackerWarning, setTrackerWarning] = useState(false);
   const current = useRef<ReturnType<typeof startJob> | null>(null);
-  const [job, setJob] = useState<Job>(),
+  const [initial, setJob] = useState<Job>(),
     [busy, setBusy] = useState(false),
     [stopping, setStopping] = useState(false);
   const [stopped, setStopped] = useState(false),
     [error, setError] = useState<unknown>();
+  const { job, status, denied } = useJob(user, initial);
   useEffect(() => {
     function release() {
       const session = current.current;
@@ -485,34 +390,13 @@ function Workspace({
       release();
     };
   }, []);
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submit(magnet: string, trackerList: string) {
     if (current.current) return;
-    const input = event.currentTarget.elements.namedItem(
-      "magnet",
-    ) as HTMLTextAreaElement;
-    if (!validMagnet(magnet.trim())) {
-      input.setCustomValidity(
-        t(
-          "请粘贴含 BitTorrent v1 标识（btih）的磁力链接。",
-          "Paste a magnet link with a BitTorrent v1 identifier (btih).",
-        ),
-      );
-      input.reportValidity();
-      return;
-    }
+    if (!validMagnet(magnet.trim())) return "invalidMagnet";
     const address = trackerListUrl(trackerList.trim());
-    if (trackerList.trim() && !address) {
-      setError(
-        Error(
-          t(
-            "请填写 HTTPS Tracker 列表地址，或留空。",
-            "Enter an HTTPS tracker list URL or leave it blank.",
-          ),
-        ),
-      );
-      return;
-    }
+    if (trackerList.length > 2048 || (trackerList.trim() && !address)) return "invalidTracker";
+    setDraft({ magnet, trackerList });
+    setIndex(undefined);
     setTrackerWarning(false);
     const session = startJob(user, magnet.trim(), address, () =>
       setTrackerWarning(true),
@@ -555,102 +439,39 @@ function Workspace({
       if (!current.current || current.current === session) setStopping(false);
     }
   }
+  async function invoke(method: string, params: unknown) {
+    if (method === "magnet.stop") return stop();
+    if (method === "magnet.refresh" && job) {
+      await status.refetch();
+      return;
+    }
+    if (!params || typeof params !== "object") throw new Error("Invalid magnet request");
+    const data = params as Record<string, unknown>;
+    if (method === "magnet.start" && typeof data.magnet === "string" && typeof data.trackerList === "string") {
+      return submit(data.magnet, data.trackerList);
+    }
+    if (method === "magnet.select" && !denied && job?.status === "ready" && job.id === data.id) {
+      const file = job.files.find(item => item.index === data.index);
+      if (file || data.index === null) {
+        setIndex(file?.index);
+        return;
+      }
+    }
+    throw new Error("Unknown magnet action or file");
+  }
   return (
     <div className="magnet-workspace">
-      <form className="magnet-form" onSubmit={submit} method="post">
-        <label htmlFor="magnet-link">
-          <Magnet size={18} aria-hidden />
-          {t("磁力链接", "Magnet link")}
-        </label>
-        <textarea
-          id="magnet-link"
-          name="magnet"
-          required
-          value={magnet}
-          rows={3}
-          placeholder="magnet:?xt=urn:btih:…"
-          autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
-          readOnly={busy}
-          onChange={(e) => {
-            e.target.setCustomValidity("");
-            setMagnet(e.target.value);
-            setStopped(false);
-            setError(undefined);
-          }}
-        />
-        <label htmlFor="magnet-tracker-list">
-          {t("附加 Tracker 列表", "Additional tracker list")}
-        </label>
-        <input
-          id="magnet-tracker-list"
-          type="url"
-          maxLength={2048}
-          value={trackerList}
-          readOnly={busy}
-          autoComplete="off"
-          spellCheck={false}
-          aria-describedby="magnet-tracker-note"
-          onChange={(e) => {
-            setTrackerList(e.target.value);
-            setError(undefined);
-            setTrackerWarning(false);
-          }}
-        />
-        <p id="magnet-tracker-note">
-          {t(
-            "仅添加 UDP Tracker。留空时只使用磁力链接自带的 Tracker。",
-            "Only UDP trackers are added. Leave this blank to use the trackers in the magnet link.",
-          )}
-        </p>
-        {trackerWarning && (
-          <p role="status">
-            {t(
-              "Tracker 列表未能读取，正在使用磁力链接自带的 Tracker。",
-              "Could not read the tracker list. Using the trackers in the magnet link.",
-            )}
-          </p>
-        )}
-        {(!job || stopping) && (
-          <div className="magnet-actions">
-            {busy ? (
-              <button
-                key="stop"
-                type="button"
-                className="secondary"
-                onClick={(e) => {
-                  e.preventDefault();
-                  void stop();
-                }}
-                disabled={stopping}
-              >
-                <Square size={15} aria-hidden />
-                {stopping
-                  ? t("正在停止…", "Stopping…")
-                  : error
-                    ? t("重试停止会话", "Retry stopping session")
-                    : t("取消任务", "Cancel session")}
-              </button>
-            ) : (
-              <button key="start" type="submit" className="primary">
-                <Play size={16} aria-hidden />
-                {t("获取文件列表", "Load files")}
-              </button>
-            )}
-            <span role="status">
-              {stopped
-                ? t("会话已停止。", "Session stopped.")
-                : busy && !job && !stopping && !error
-                  ? t("正在创建会话…", "Starting session…")
-                  : ""}
-            </span>
-          </div>
-        )}
-      </form>
-      {error != null && <Problem>{message(error)}</Problem>}
-      {job && !stopping && <JobDetails user={user} initial={job} stop={stop} />}
+      <PluginPage plugin={plugin} user={user} title={t("磁力播放器", "Magnet player")} onCall={invoke}
+        state={{ draft, busy, stopping, stopped, trackerWarning, index, denied,
+          error: error != null ? message(error) : undefined,
+          problem: status.isError ? message(status.error) : undefined,
+          job: job && {
+            id: job.id, status: job.status, name: denied ? "" : job.name,
+            peers: denied ? undefined : job.peers, error: denied ? undefined : job.error,
+            files: denied ? [] : job.files.map(file => ({ index: file.index, name: file.name, size: sizeLabel(file.size) })),
+          },
+        }} />
+      {job && !denied && !stopping && <JobPlayback user={user} job={job} index={index} />}
     </div>
   );
 }
@@ -661,6 +482,7 @@ export default function MagnetPlayer() {
   const location = useLocation(),
     navigate = useNavigate();
   const [prefill, setPrefill] = useState("");
+  const plugin = list.data?.plugins.find(entry => entry.id === "magnet-player");
   useEffect(() => {
     if (typeof location.state?.magnet !== "string") return;
     setPrefill(location.state.magnet);
@@ -681,7 +503,7 @@ export default function MagnetPlayer() {
         ) : (
           <Waiting />
         )
-      ) : !permissions.enabled.has("magnet-player") ? (
+      ) : !permissions.enabled.has("magnet-player") || !plugin?.page ? (
         <Empty figure="playback"
           title={t("磁力播放器未启用", "Magnet player is off")}
           hint={t(
@@ -697,6 +519,7 @@ export default function MagnetPlayer() {
       ) : (
         <Workspace
           key={JSON.stringify([user, prefill])}
+          plugin={plugin}
           user={user}
           initialMagnet={prefill}
         />

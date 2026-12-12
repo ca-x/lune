@@ -6,6 +6,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, client, message, query, type Session } from "./api";
 import { AddChildDialog, EditChildDialog, type Child, type ChildPatch, type NewChild } from "./ChildSettingsEditor";
 import IdentityDialog from "./IdentityDialog";
+import PluginPage from "./PluginPage";
 import { TimePolicies, TimePolicyDialog, TimePolicyOverview, type EditPolicy, type PolicyFields, type TimePolicy } from "./ParentalTimePolicies";
 import SettingsTabs from "./SettingsTabs";
 import { usePlugins } from "./plugins";
@@ -16,7 +17,11 @@ import { Button, Empty, Problem } from "./ui";
 import "./parental-control.css";
 
 type Edit = { type: "add" } | { type: "edit"; child: Child } | { type: "delete"; child: Child } | EditPolicy;
-type Family = { children: Child[]; timePolicies: TimePolicy[] };
+type Family = {
+  children: (Child & { exhaustionAction?: "logout" | "rest" })[];
+  timePolicies: TimePolicy[];
+  exhaustionActionSupported?: boolean;
+};
 const endpoint = "/api/parental-control/children";
 const policiesEndpoint = "/api/parental-control/time-policies";
 const key = (user: string) => [endpoint, user] as const;
@@ -133,6 +138,41 @@ export default function ParentalControl() {
     return false;
   }
   const family = children.data;
+  const plugin = list.data?.plugins.find(item => item.id === "parental-control");
+  if (plugin?.page && enabled && family && !list.isError && !children.isError) {
+    return <PluginPage plugin={plugin} user={user} title={t("家长控制", "Parental controls")}
+      state={{ family, tab: selected }} onCall={async (method, params) => {
+        if (method === "family.tab" && (params === "children" || params === "policies" || params === "schedule"))
+          return select(params);
+        if (!params || typeof params !== "object") throw new Error("Missing family action");
+        const id = "id" in params && typeof params.id === "string" ? params.id : "";
+        const fields = "fields" in params ? params.fields : undefined;
+        if (fields && typeof fields === "object" && "exhaustionAction" in fields) {
+          const timeEdit = method === "child.edit" && "section" in fields && fields.section === "time";
+          if (!family.exhaustionActionSupported || (method !== "child.add" && !timeEdit) ||
+              (fields.exhaustionAction !== "rest" && fields.exhaustionAction !== "logout"))
+            throw new Error(t("不支持此额度用完后的操作。", "Unsupported daily limit action."));
+        }
+        const safeId = id && !/[\/\\]/.test(id) && id !== "." && id !== "..";
+        const child = safeId && family.children.some(item => item.username === id);
+        const policy = safeId && family.timePolicies.some(item => item.id === id);
+        const action = method === "child.add" ? [endpoint, "POST"]
+          : method === "policy.add" ? [policiesEndpoint, "POST"]
+          : child && method === "child.edit" ? [`${endpoint}/${encodeURIComponent(id)}`, "PATCH"]
+          : child && method === "child.delete" ? [`${endpoint}/${encodeURIComponent(id)}`, "DELETE"]
+          : policy && method === "policy.edit" ? [`${policiesEndpoint}/${encodeURIComponent(id)}`, "PUT"]
+          : policy && method === "policy.delete" ? [`${policiesEndpoint}/${encodeURIComponent(id)}`, "DELETE"] : undefined;
+        if (!action) throw new Error("Unsupported family action");
+        await api<void>(query(action[0], { expectedUser: user }), {
+          method: action[1], body: action[1] === "DELETE" ? undefined : JSON.stringify(fields),
+        });
+        const current = client.getQueryData<Session>(sessionKey);
+        if (current?.username === user && current.role === "owner") {
+          await client.invalidateQueries({ queryKey: key(user), exact: true });
+          void client.invalidateQueries({ queryKey: [parentalLogin], exact: true });
+        }
+      }} />;
+  }
   return (
     <div className="parental-page">
       <header className="page-intro">

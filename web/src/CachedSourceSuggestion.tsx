@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api, query, type Film } from "./api";
-import { rankCachedSources } from "./cacheAffinity";
+import { compatibleDoubanIds, rankCachedSources } from "./cacheAffinity";
 import { useEnabledSourceKeys } from "./plugins";
 import { useText } from "./preferences";
 import {
@@ -15,7 +15,7 @@ import {
   matchingEpisode,
 } from "./sourceEpisodes";
 import { recentlyFailed } from "./player-tools/sourceHealth";
-import { cachedMediaUrl, type CacheList } from "./player-tools/videoCache";
+import { cachedMediaUrl, type PlaybackJobs } from "./player-tools/videoCache";
 
 async function readCachedDuration(
   url: string,
@@ -53,7 +53,7 @@ type Props = {
   episode: number;
   video: HTMLVideoElement | null;
   resume: number;
-  cache: CacheList;
+  cache: PlaybackJobs;
   candidates?: SourceCandidate[];
   user: string;
   filterAds: boolean;
@@ -93,6 +93,7 @@ export function CachedSourceSuggestion({
   const options = {
     title: film.title,
     year: film.year,
+    doubanId: film.douban_id,
     episode,
     episodeIdentity: identity,
     seconds: position(),
@@ -118,7 +119,7 @@ export function CachedSourceSuggestion({
   if (
     !best ||
     best.job.source === film.source ||
-    (current?.covered && current.percent >= best.percent)
+    (current?.covered && current.job.status === "ready")
   )
     return null;
   const name = best.candidate.source_name || best.job.source;
@@ -166,6 +167,7 @@ export function CachedSourceSuggestion({
       if (
         detail.source !== source ||
         detail.id !== id ||
+        !compatibleDoubanIds(film.douban_id, best.job.doubanId, detail.douban_id) ||
         !matchesTitle(detail, film.title, film.year) ||
         matchingEpisode(film, episode, detail) !== best.job.episode ||
         !rankCachedSources([best.job], { ...options, seconds }).some(

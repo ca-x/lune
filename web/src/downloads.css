@@ -272,6 +272,3 @@
 .download-account-change .secondary {
   flex: none;
 }
-
-.cache-usage-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; }
-.cache-usage > progress { accent-color: var(--accent); }

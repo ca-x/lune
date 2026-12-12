@@ -84,6 +84,8 @@ The sign-in page displays the bundled Earthrise photograph by default. In Appear
 
 ### Manage your plugins
 
+Plugins can ship their own HTML pages. See [Plugin page development, deployment and rollback](docs/PLUGIN_PAGES.md) (Chinese) for the host API, per-account settings, `lune-plugin-pages.tar.gz` and signed private plugins.
+
 In **Administration → Playback sources**, use **Configuration** to enable or disable video sources, Emby servers and IPTV subscriptions for your account, individually or in bulk. **Checks** contains source diagnostics. Members can open **Playback sources** from their account menu and choose among the sources they have permission to use.
 
 Open **Plugins** from the account menu. Douban and Bangumi have separate data and image acceleration switches. Smart source selection is on by default. Enable **Local library** and **Magnet player** when you need them. Under **Appearance**, turn on **Bing daily wallpaper** to show today’s image in the sign-in artwork panel of the current browser.
@@ -93,6 +95,8 @@ Open **Plugins** from the account menu. Douban and Bangumi have separate data an
 The site owner can turn on **Parental controls** in Plugins and open its settings to add child accounts. Set a display name, a password, a daily viewing limit, and blocked search terms. Children select their display name and enter their password. The sign-in page opens in kids mode when enabled, with **Grown-up sign-in** in the top right.
 
 The separate Kids library provides title search, on-demand playback, personal favorites, and watch history. It filters sources marked 18+ and explicit adult categories. A child's account cannot use magnet search or manage plugins. The player shows today's remaining time and pauses the timer when playback stops. The allowance resets at midnight in the server's time zone. Turning off the plugin or resetting a child's password signs out the affected accounts.
+
+With a compatible parental controls plugin, choose **Viewing time → When the daily limit is reached** for each child. **Show a rest screen** (the default) stops playback and keeps the child signed in. **Sign out** prevents the child from signing in again for the rest of the day.
 
 ### Browse the local library and choose home lists
 

@@ -37,7 +37,8 @@ import { useChildContent } from "./childContent";
 import { usePlaybackPoster } from "./catalogPosters";
 import { Button, Empty, Problem, Waiting } from "./ui";
 import { useEnabledSourceKeys, usePluginEnabled, usePlugins } from "./plugins";
-import { cachedMediaUrl, canPlayCache, type CacheJob, matchesCacheAdFilter, useCacheAdFilter, usePlaybackCache, useVideoCache } from "./player-tools/videoCache";
+import { cachedMediaUrl, canPlayCache, type CacheJob, matchesCacheAdFilter, useCacheAdFilter, usePlaybackCache, usePlaybackJobs } from "./player-tools/videoCache";
+import { matchesCachedEpisode } from "./cacheAffinity";
 import { markSourceFailed, markSourceHealthy } from "./player-tools/sourceHealth";
 import { useText } from "./preferences";
 import { useViewPreferences } from "./viewPreferences";
@@ -230,20 +231,24 @@ function Watch({
   const cacheEnabled = usePluginEnabled("server-video-download") === true && !child;
   const cacheConfig = useApi<Site>("/api/server-config").data?.videoCache;
   const automaticCache = cacheConfig?.autoCache === true;
-  const cache = useVideoCache(user, cacheEnabled);
+  const cache = usePlaybackJobs(user, cacheEnabled, {
+    matchTitle: film.title, matchSource: film.source, matchVideoId: film.id,
+  });
   const { enabled: filterAds, fingerprint } = useCacheAdFilter();
+  const identity = episodeIdentity(film, episode);
   const matchingJobs = cacheEnabled ? cache.data?.jobs.filter(job => 'bytes' in job &&
-    job.source === film.source && job.videoId === film.id && job.episode === episode && !job.superseded &&
+    matchesCachedEpisode(job, film, episode, identity) &&
     job.quality === cache.data?.quality && matchesCacheAdFilter(job, filterAds, fingerprint)) : undefined;
   const cached = matchingJobs?.find(job => job.status === "ready");
   const accepted = matchingJobs?.find(job => job.id === loc.state?.preferredCacheJobId && 'playableRanges' in job &&
-    !job.error && job.playableRanges?.length && job.episodeIdentity === episodeIdentity(film, episode));
+    job.playableRanges?.length && job.episodeIdentity === identity);
   const preferCanonical = preferredCache?.partial && preferredCache.episode === episode || !!accepted;
   const partialRelay = cacheConfig?.playbackEligible && preferCanonical ? canonical : undefined;
   const cachedUrl = cached && cached.status === "ready" ? cachedMediaUrl(cached, user) : undefined;
   // Only the signed relay consults the server cache.
   usePlaybackCache(user, cacheEnabled && automaticCache && !!canonical && !startup && !paused, video,
-    { source: film.source, videoId: film.id, episode }, episodes.length, failedCache?.episode === episode ? failedCache.id : undefined);
+    { source: film.source, videoId: film.id, episode }, episodes.length, failedCache?.episode === episode ? failedCache.id : undefined,
+    accepted?.id ?? (preferredCache?.episode === episode ? preferredCache.id : undefined));
   const mirrorSupport = useMirrorSupport();
   const strategy = useStreamStrategy(user);
   const systemSaving = mirrorSupport === "low-data";
@@ -295,7 +300,8 @@ function Watch({
   }
   function recover(position: PlaybackPosition) {
     if (position.seconds >= 1) savePosition(position.seconds, position.duration);
-    onInterruption?.(film, episode, position);
+    const preferredId = accepted?.id ?? (preferredCache?.episode === episode ? preferredCache.id : undefined);
+    onInterruption?.(film, episode, position, preferredId ?? cached?.id ?? matchingJobs?.[0]?.id);
   }
   async function favorite() {
     setBusy(true);
@@ -505,7 +511,7 @@ function Watch({
                   id={film.id}
                   title={film.title}
                   episode={episode}
-                  bookmarkEpisode={episodeIdentity(film, episode)}
+                  bookmarkEpisode={identity}
                   episodes={film.playback_urls?.length ? film.playback_urls : episodes}
                   episodeTitles={film.episodes_titles}
                   url={film.playback_urls?.[episode - 1] || episodes[episode - 1]}
@@ -555,7 +561,7 @@ function Watch({
               speed={child ? 1 : speed}
               strategy={child ? undefined : effectiveStrategy}
               streamId={child ? undefined : { account: user, source: film.source, id: film.id, episode }}
-              episodeLabel={child ? undefined : episodeIdentity(film, episode)}
+              episodeLabel={child ? undefined : identity}
               adjacent={child ? undefined : Object.assign((delta: number) => {
                 const next = episode + delta;
                 if (next < 1 || next > episodes.length) return false;
@@ -628,7 +634,7 @@ function CacheJobPlayer({ jobId, user }: { jobId: string; user: string }) {
   const [params] = useSearchParams();
   const enabled = usePluginEnabled("server-video-download");
   const filter = useCacheAdFilter();
-  const cache = useVideoCache(user, enabled === true);
+  const cache = usePlaybackJobs(user, enabled === true, { jobId });
   if (enabled === undefined || enabled && cache.isPending) return <Waiting />;
   if (enabled && cache.isError) return <Problem retry={cache.refetch}>{message(cache.error)}</Problem>;
   const job = cache.data?.jobs.find(item => item.id === jobId);

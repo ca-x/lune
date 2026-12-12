@@ -197,16 +197,6 @@
   padding-block: 0.7rem 0.35rem;
   border-block-start: 1px solid var(--line);
 }
-.smart-source-settings > p {
-  margin: 0;
-  padding-inline: 1rem;
-  color: var(--muted);
-  font-size: 0.82rem;
-}
-.smart-source-settings .plugin-label small {
-  margin-block-start: 0.2rem;
-  line-height: 1.45;
-}
 .plugin-tip {
   max-inline-size: min(21rem, calc(100vw - 2rem));
   padding: 0.7rem 0.85rem;

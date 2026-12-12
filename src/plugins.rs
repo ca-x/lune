@@ -1,4 +1,5 @@
 //! Native Rutis services are shared. Their configured sources and opt-outs are resolved per viewer.
+pub(crate) mod pages;
 pub(crate) mod preferences;
 mod smart;
 
@@ -201,6 +202,8 @@ pub(crate) enum Kind {
 #[derive(Clone, Serialize)]
 pub(crate) struct Entry {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<String>,
     kind: Kind,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
@@ -232,6 +235,7 @@ impl Entry {
             adult: false,
             download_manager: false,
             provider_plugin: None,
+            page: None,
             enabled: true,
         }
     }
@@ -329,6 +333,7 @@ async fn list(
     for entry in &mut entries {
         entry.enabled = preferences::default_enabled(&entry.id) != exceptions.contains(&entry.id);
     }
+    let entries = pages::attach(&state, &user, entries).await?;
     Ok(Json(json!({
         "plugins": entries,
         "configVersion": catalog::personal::catalog_version(&config, &personal),
@@ -404,6 +409,7 @@ async fn update(
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/plugins", get(list).put(update))
+        .merge(pages::routes())
         .merge(smart::routes())
 }
 

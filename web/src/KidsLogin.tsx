@@ -15,7 +15,7 @@ export type KidsLoginStatus = { enabled: boolean; children: KidsProfile[] };
 
 const animals = [RabbitIcon, BearIcon, CatIcon, OwlIcon];
 
-export function KidsEntryNotice({ site, title, detail, action, retry, exit, busy, error }: {
+export function KidsEntryNotice({ site, title, detail, action, retry, exit, busy, error, interactive = false }: {
   site: Site;
   title: string;
   detail: string;
@@ -24,6 +24,7 @@ export function KidsEntryNotice({ site, title, detail, action, retry, exit, busy
   exit?: () => void;
   busy: boolean;
   error: string;
+  interactive?: boolean;
 }) {
   const t = useText();
   return <div className="kids-space kids-login">
@@ -31,7 +32,7 @@ export function KidsEntryNotice({ site, title, detail, action, retry, exit, busy
     <main className="kids-frame kids-login-main">
       <Card className="kids-login-panel">
         <MoonStarIcon className="kids-notice-moon" size={38} aria-hidden />
-        <h1>{title}</h1>
+        <h1 aria-live="polite">{title}</h1>
         <p>{detail}</p>
         <div className="kids-notice-actions">
           {retry && <Button type="primary" size="large" onClick={retry}>{t("重试", "Retry")}</Button>}
@@ -42,7 +43,7 @@ export function KidsEntryNotice({ site, title, detail, action, retry, exit, busy
         </div>
         {error && <KidsFeedback>{error}</KidsFeedback>}
       </Card>
-      <KidsScene />
+      <KidsScene interactive={interactive} />
     </main>
   </div>;
 }
@@ -82,7 +83,9 @@ export default function KidsLogin({ site, profiles, redirect, adultUrl }: {
       navigate(kidsDestination(location.pathname, location.search, location.hash), { replace: true, state: { kidsWelcome: true } });
     } catch (error) {
       setError(error instanceof ApiError && error.status === 401
-        ? t("密码不对，再试一次吧。", "That password didn’t match. Try again.") : message(error));
+        ? t("密码不对，再试一次吧。", "That password didn’t match. Try again.")
+        : error instanceof ApiError && error.status === 403 && error.message === "今天的观看时间用完了"
+          ? t("今天的观看时间用完啦，明天再来吧！", "That’s all for today. Come back tomorrow!") : message(error));
     } finally {
       submitting.current = false;
       setBusy(false);

@@ -5,6 +5,7 @@ use std::{
 };
 
 fn main() {
+    println!("cargo:rerun-if-changed=src/plugins/builtins");
     println!("cargo:rerun-if-env-changed=LUNE_WEB_DIST");
     let dist = if let Some(dir) = env::var_os("LUNE_WEB_DIST") {
         let dir = PathBuf::from(dir);

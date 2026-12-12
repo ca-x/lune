@@ -1,0 +1,10 @@
+<label><input type="checkbox" disabled> <span></span></label>
+<script>
+const toggle = document.querySelector('input');
+document.querySelector('span').textContent = lune.lang === 'en' ? 'Enable Douban' : '启用豆瓣';
+addEventListener('lune:state', ({ detail }) => {
+  toggle.disabled = detail.disabled;
+  toggle.checked = detail.enabled;
+});
+toggle.onchange = () => lune.call('discovery.edit', { enabled: toggle.checked }).catch(() => { toggle.checked = !toggle.checked; });
+</script>

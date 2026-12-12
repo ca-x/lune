@@ -2,7 +2,8 @@ import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react"
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
 import { Switch } from "react-aria-components";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import PluginPage from "./PluginPage";
 import { api, ApiError, client, message, query, useApi, type Session, type Source } from "./api";
 import { cacheKey } from "./player-tools/videoCache";
 import { setPluginEnabled, usePlugins, type Plugin } from "./plugins";
@@ -275,16 +276,47 @@ function Editor({ user, persisted, enabled, learning }: { user: string; persiste
 
 export default function HlsAdSettings() {
   const t = useText();
+  const navigate = useNavigate();
   const { user, list } = usePlugins();
   const plugin = list.data?.plugins.find(({ id }) => id === "hls-ad-filter");
   const learning = list.data?.plugins.find(({ id }) => id === "hls-ad-fingerprint");
   const settings = useQuery({
     queryKey: [endpoint, user],
     queryFn: ({ signal }) => api<Settings>(query(endpoint, { expectedUser: user }), { cache: "no-store", signal }),
-    enabled: !!plugin,
+    enabled: !!plugin && !plugin.page,
     staleTime: 0,
     retry: false,
   });
+  if (plugin?.page) {
+    const url = query(endpoint, { expectedUser: user });
+    return <PluginPage plugin={plugin} user={user} title={t("HLS 去广告", "HLS ad filter")} onCall={async (method, params) => {
+      switch (method) {
+        case "hls.read": return {
+          enabled: plugin.enabled, learning: learning?.enabled,
+          settings: await api<Settings>(url, { cache: "no-store" }),
+        };
+        case "sources.list": return (await api<Source[]>(query("/api/sources", { expectedUser: user })))
+          .map(({ key, name }) => ({ key, name }));
+        case "hls.enable":
+        case "hls.learn": {
+          const target = method === "hls.enable" ? plugin : learning;
+          if (target && typeof params === "boolean") return setPluginEnabled(user, target.id, params);
+          break;
+        }
+        case "hls.save": {
+          const next = await api<Settings>(url, { method: "PUT", body: JSON.stringify(params) });
+          if (client.getQueryData<Session>(["/api/session"])?.username === user) {
+            client.setQueryData([endpoint, user], next);
+            void client.invalidateQueries({ queryKey: cacheKey(user) });
+          }
+          return next;
+        }
+        case "plugins.open": return navigate("/plugins");
+        case "market.open": return navigate("/plugins?tab=market");
+      }
+      throw new Error("Unsupported HLS action");
+    }} />;
+  }
   return <div className="hls-settings">
     <header className="hls-settings-header">
       <nav aria-label={t("上级页面", "Parent page")}>

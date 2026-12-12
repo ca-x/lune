@@ -1,5 +1,5 @@
 import { matchesCacheAdFilter } from "../cacheAffinity";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, client, query } from "../api";
 import { downloadApi, useDownloadAction } from "../DownloadAction";
@@ -15,6 +15,7 @@ export type CacheJob =
       title: string;
       extension: string;
       year?: string | null;
+      doubanId?: number | null;
       episodeIdentity?: string | null;
       sourceName?: string | null;
       canStream?: boolean;
@@ -106,13 +107,17 @@ export function cacheProgressLabel(job: {
   return percent === undefined ? `${(job.bytes / 1048576).toFixed(1)} MiB` : `${percent}%`;
 }
 
-export function useVideoCache(user: string, enabled: boolean) {
+export type PlaybackJobs = Pick<CacheList, "quality" | "jobs">;
+type CacheLookup = { jobId: string } | { matchTitle: string; matchSource?: string; matchVideoId?: string };
+
+function useCacheQuery<Response extends PlaybackJobs>(user: string, enabled: boolean, lookup?: CacheLookup) {
   const changed = useDownloadAccountChanged(user);
+  const url = query(base, { expectedUser: user, ...lookup });
   return useQuery({
-    queryKey: cacheKey(user),
+    queryKey: lookup ? [...cacheKey(user), url] : cacheKey(user),
     enabled: enabled && !changed,
     queryFn: ({ signal }) =>
-      downloadApi<CacheList>(user, query(base, { expectedUser: user }), { signal }),
+      downloadApi<Response>(user, url, { signal }),
     refetchOnMount: "always",
     refetchOnWindowFocus: "always",
     refetchInterval: ({ state }) =>
@@ -120,6 +125,14 @@ export function useVideoCache(user: string, enabled: boolean) {
         ? 2000
         : false,
   });
+}
+
+export function useVideoCache(user: string, enabled: boolean) {
+  return useCacheQuery<CacheList>(user, enabled);
+}
+
+export function usePlaybackJobs(user: string, enabled: boolean, lookup: CacheLookup) {
+  return useCacheQuery<PlaybackJobs>(user, enabled, lookup);
 }
 
 export async function startEpisodeCache(user: string, episode: CacheEpisode) {
@@ -131,15 +144,30 @@ export async function startEpisodeCache(user: string, episode: CacheEpisode) {
 
 // Playback asks the server to cache the episode being opened. The server plays
 // it back progressively while it downloads, so this never delays the start.
-function startPlaybackCache(user: string, episode: CacheEpisode, reason: "playback" | "prefetch", failedCacheId?: string) {
-  return downloadApi<CacheJob>(user, query(base, { expectedUser: user, [reason]: "true", failedCacheId }), {
-    method: "POST",
-    body: JSON.stringify(episode),
-  }).then(async () => {
+function startPlaybackCache(user: string, episode: CacheEpisode, reason: "playback" | "prefetch", failedCacheId?: string, preferredCacheId?: string) {
+  let stopped = false;
+  let timer: number | undefined;
+  const url = query(base, { expectedUser: user, [reason]: "true", failedCacheId, preferredCacheId });
+  async function submit(attempt: number) {
+    try {
+      await downloadApi<CacheJob>(user, url, { method: "POST", body: JSON.stringify(episode) });
+    } catch (error) {
+      const temporary = error instanceof TypeError || error instanceof ApiError &&
+        (error.status >= 500 || error.status === 408 || error.status === 429);
+      if (!stopped && temporary && attempt < 2) {
+        timer = window.setTimeout(() => void submit(attempt + 1), 500 * 3 ** attempt);
+      }
+      return;
+    }
     const queryKey = cacheKey(user);
     await client.cancelQueries({ queryKey });
     await client.invalidateQueries({ queryKey });
-  }).catch(() => undefined);
+  }
+  timer = window.setTimeout(() => void submit(0), 0);
+  return () => {
+    stopped = true;
+    window.clearTimeout(timer);
+  };
 }
 
 const nextEpisodeLead = 90;
@@ -152,28 +180,27 @@ export function usePlaybackCache(
   episode: CacheEpisode,
   episodes: number,
   failedCacheId?: string,
+  preferredCacheId?: string,
 ) {
   const { source, videoId, episode: index } = episode;
   const { enabled: filterAds, fingerprint } = useCacheAdFilter();
-  const queued = useRef(new Set<string>());
   useEffect(() => {
     if (!enabled) return;
-    const key = JSON.stringify([user, source, videoId, index, filterAds, fingerprint]);
-    if (queued.current.has(key)) return;
-    queued.current.add(key);
-    void startPlaybackCache(user, { source, videoId, episode: index }, "playback", failedCacheId);
-  }, [enabled, user, source, videoId, index, filterAds, fingerprint, failedCacheId]);
+    return startPlaybackCache(user, { source, videoId, episode: index }, "playback", failedCacheId, preferredCacheId);
+  }, [enabled, user, source, videoId, index, filterAds, fingerprint, failedCacheId, preferredCacheId]);
   useEffect(() => {
     if (!enabled || !video || index >= episodes) return;
-    const key = JSON.stringify([user, source, videoId, index + 1, filterAds, fingerprint]);
+    let stop: (() => void) | undefined;
     const check = () => {
-      if (queued.current.has(key) || !Number.isFinite(video.duration) ||
+      if (stop || !Number.isFinite(video.duration) ||
           video.duration - video.currentTime > nextEpisodeLead) return;
-      queued.current.add(key);
-      void startPlaybackCache(user, { source, videoId, episode: index + 1 }, "prefetch");
+      stop = startPlaybackCache(user, { source, videoId, episode: index + 1 }, "prefetch");
     };
     video.addEventListener("timeupdate", check);
-    return () => video.removeEventListener("timeupdate", check);
+    return () => {
+      stop?.();
+      video.removeEventListener("timeupdate", check);
+    };
   }, [enabled, video, user, source, videoId, index, episodes, filterAds, fingerprint]);
 }
 

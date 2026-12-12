@@ -1,0 +1,511 @@
+<style>
+.nas-form label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.nas-form input:not([type="checkbox"], [type="radio"]) {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 48px;
+  padding: 0.55rem 0.7rem;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  font-size: 1rem;
+  font-weight: 400;
+}
+.nas-connection {
+  padding: 1rem 0.25rem;
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.65rem 1rem;
+}
+.nas-connection-name {
+  display: flex;
+  gap: 0.7rem;
+  align-items: center;
+}
+.nas-connection-name > svg {
+  color: var(--accent);
+  flex: none;
+}
+.nas-connection-name h3 {
+  font-size: 1rem;
+}
+.nas-connection .nas-scan,
+.nas-connection p,
+.nas-connection .notice {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.nas-form {
+  display: grid;
+  gap: 1rem;
+}
+.nas-form fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.85rem;
+  min-width: 0;
+}
+.nas-form p {
+  margin: 0;
+}
+.nas-form .nas-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.nas-form footer {
+  justify-content: flex-end;
+}
+.identity-dialog.nas-editor { width: min(49rem, calc(100% - 2rem)); }
+.nas-editor > header { margin-block-end: 0.75rem; }
+.nas-editor > header button { min-inline-size: 44px; min-block-size: 44px; }
+.nas-protocol-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4rem;
+  padding: 0.275rem;
+  border: 1px solid var(--line);
+  border-radius: 0.85rem;
+  background: var(--soft);
+}
+.nas-protocol-options label { position: relative; display: block; min-inline-size: 0; cursor: pointer; }
+.nas-protocol-options label > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  min-block-size: 48px;
+  padding: 0.35rem;
+  border: 1px solid transparent;
+  border-radius: 0.65rem;
+  text-align: center;
+  color: var(--muted);
+}
+.nas-protocol-options input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+.nas-protocol-options input:checked + span {
+  border-color: var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 680;
+}
+.nas-editor-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 1rem 1.6rem;
+}
+.nas-editor-fields .nas-editor-section { align-content: start; gap: 0.9rem; }
+.nas-editor-section:only-of-type { grid-column: 1 / -1; }
+.nas-editor-section + .nas-editor-section {
+  padding-inline-start: 1.6rem;
+  border-inline-start: 1px solid var(--line);
+}
+.nas-editor-section legend {
+  margin-block-end: 0.85rem;
+  padding: 0;
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 675;
+}
+.nas-editor-field { display: grid; gap: 0.35rem; min-inline-size: 0; }
+.nas-editor-field input { scroll-margin-block-end: 5rem; }
+.nas-field-help, .nas-field-error {
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.nas-field-help { color: var(--muted); }
+.nas-field-error { color: var(--issue); }
+.nas-form [aria-invalid="true"] { border-color: var(--issue); }
+.nas-form label.nas-check {
+  display: flex;
+  justify-content: flex-start;
+  min-block-size: 48px;
+  inline-size: fit-content;
+  font-weight: 500;
+  cursor: pointer;
+}
+.nas-form .nas-check input[type="checkbox"] {
+  appearance: auto;
+  flex: none;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent-fill);
+}
+.nas-form label.nas-editor-scan {
+  inline-size: 100%;
+  padding: 0.55rem 0.7rem;
+  border-radius: 0.6rem;
+  background: var(--soft);
+}
+.nas-form .nas-test-feedback {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--text);
+}
+.nas-editor .nas-form footer {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 0.55rem;
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid var(--line);
+  margin-block-start: 0;
+}
+.nas-editor .nas-form footer button { min-block-size: 44px; }
+.nas-editor .nas-test-button { justify-self: start; }
+@media (max-width: 37rem) {
+  .identity-dialog.nas-editor {
+    --nas-dialog-gutter: clamp(1.15rem, 3vw, 1.7rem);
+    width: 100%;
+  }
+  .nas-editor-fields { grid-template-columns: minmax(0, 1fr); }
+  .nas-editor-section + .nas-editor-section {
+    padding-inline-start: 0;
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--line);
+    padding-block-start: 0.5rem;
+  }
+  .nas-editor-section + .nas-editor-section legend { padding-inline-end: 0.75rem; }
+  .nas-editor .nas-form footer {
+    position: sticky;
+    inset-block-end: calc(-1 * max(1.25rem, env(safe-area-inset-bottom)));
+    z-index: 1;
+    margin-inline: calc(-1 * var(--nas-dialog-gutter));
+    padding-inline: var(--nas-dialog-gutter);
+    padding-block-end: max(0.8rem, env(safe-area-inset-bottom));
+    background: var(--panel);
+  }
+  .nas-editor .nas-form footer button {
+    white-space: nowrap;
+    padding-inline: 0.65rem;
+  }
+  .nas-editor .nas-test-button > svg { display: none; }
+}
+@media (max-width: 23rem) {
+  .nas-editor .nas-form footer { grid-template-columns: 1fr 1fr; }
+  .nas-editor .nas-form footer .primary { grid-column: 1 / -1; }
+}
+
+body:has(dialog[open]) { min-height: 42rem; }
+header, footer, .nas-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.65rem }
+header { justify-content:space-between; margin:0 0 .75rem }
+h2,h3 { margin:0; font-size:1.1rem }
+ul { margin:0; padding:0; list-style:none; border-top:1px solid var(--line) }
+li { border-bottom:1px solid var(--line) }
+button { min-height:44px }
+button:not(.primary,.secondary) { border:0; background:transparent; color:var(--accent) }
+button:hover:not(:disabled,.primary) { background:var(--soft) }
+small,.nas-scan,#empty { color:var(--muted); font-size:.875rem; white-space:pre-line }
+#empty { padding:2rem 0; text-align:center }
+dialog { --nas-dialog-gutter:1.25rem; padding:var(--nas-dialog-gutter); border:1px solid var(--line); border-radius:1rem; background:var(--panel); color:var(--text); max-width:100%; max-height:min(var(--room,94%),45rem); inset-block:var(--center,50%) auto; margin-block:0; translate:0 -50% }
+dialog::backdrop { background:#0005 }
+dialog.remove { width:min(28rem,100%) }
+.nas-editor-fields:has(#credentials[hidden]) { grid-template-columns:1fr }
+.nas-protocol-options input { position:absolute; clip-path:inset(50%); width:1px; height:1px }
+[hidden],p:empty { display:none!important }
+[role=alert],.nas-form [role=alert] { color:var(--issue) }
+@media(max-width:42rem){ .nas-connection { grid-template-columns:minmax(0,1fr) } }
+</style>
+<header><h2 id="heading"></h2><button id="add" class="primary"></button></header>
+<section id="empty"><h3></h3><p></p></section>
+<ul id="list"></ul>
+<dialog aria-labelledby="title">
+  <header><h2 id="title"></h2><button id="close">×</button></header>
+  <form class="nas-form" novalidate autocomplete="off">
+    <div id="confirm" hidden><strong dir="auto"></strong><p></p></div>
+    <fieldset id="protocol">
+      <div class="nas-protocol-options">
+        <label><input name="kind" type="radio" value="smb"><span>SMB</span></label>
+        <label><input name="kind" type="radio" value="webdav"><span>WebDAV</span></label>
+        <label><input name="kind" type="radio" value="mount"><span id="mount"></span></label>
+      </div>
+    </fieldset>
+    <div class="nas-editor-fields" id="fields">
+      <fieldset class="nas-editor-section">
+        <legend id="location"></legend>
+        <label><span id="addressLabel"></span><input name="address" required autocapitalize="none" spellcheck="false" aria-describedby="help"></label>
+        <span id="help" class="nas-field-help"></span>
+        <label id="folder"><span></span><input name="folder" autocapitalize="none" spellcheck="false"></label>
+        <label><span id="nameLabel"></span><input name="library"></label>
+      </fieldset>
+      <fieldset class="nas-editor-section" id="credentials">
+        <legend id="access"></legend>
+        <label><span id="userLabel"></span><input name="username" autocapitalize="none" spellcheck="false"></label>
+        <label><span id="secretLabel"></span><input name="credential" type="password" autocomplete="new-password" aria-describedby="hint"></label>
+        <span id="hint" class="nas-field-help"></span>
+        <label class="nas-check" id="clear"><input name="clear" type="checkbox"><span></span></label>
+      </fieldset>
+    </div>
+    <label class="nas-check nas-editor-scan" id="scan"><input name="scan" type="checkbox"><span></span></label>
+    <p id="error" role="alert"></p><p id="success" role="status"></p>
+    <footer>
+      <button class="secondary nas-test-button" id="test" type="button"></button>
+      <button id="cancel" type="button"></button><button id="save" class="primary" type="submit"></button>
+    </footer>
+  </form>
+</dialog>
+<script>
+function endpoint(kind, address) {
+  try {
+    const url = new URL(address);
+    if (
+      !url.hostname ||
+      url.username ||
+      url.password ||
+      /[?#\\\x00-\x1f]/.test(address)
+    )
+      return;
+    if (kind === "webdav" && /^https?:$/.test(url.protocol)) return url.origin;
+    if (
+      kind !== "smb" ||
+      !/^smb:\/\//i.test(address) ||
+      url.protocol !== "smb:"
+    )
+      return;
+    const rawPath = address.replace(/^smb:\/\/[^/]+/i, "");
+    const parts = rawPath.split("/").slice(1).map(decodeURIComponent);
+    if (
+      !parts[0] ||
+      parts[0].toUpperCase() === "IPC$" ||
+      url.port === "0" ||
+      parts.some(
+        (part, index) =>
+          (!part && index < parts.length - 1) ||
+          part === "." ||
+          part === ".." ||
+          /[/\\:*?<>|"\x00-\x1f]/.test(part),
+      )
+    )
+      return;
+    return JSON.stringify([
+      url.hostname.toLowerCase(),
+      url.port || "445",
+      parts[0].replace(/[A-Z]/g, (letter) => letter.toLowerCase()),
+    ]);
+  } catch {
+    return;
+  }
+}
+
+function smbLocation(address) {
+  if (endpoint("smb", address) === undefined) return { share: address, folder: "" };
+  const url = new URL(address);
+  const [share, ...folders] = url.pathname.slice(1).split("/");
+  return {
+    share: `smb://${url.host}/${share}`,
+    folder: folders.map(decodeURIComponent).join("/").replace(/\/$/, ""),
+  };
+}
+
+const text = (zh, en) => lune.lang === 'zh' ? zh : en;
+const find = selector => document.querySelector(selector);
+const label = (selector, value) => { find(selector).textContent = value; };
+const dialog = find('dialog'), form = find('form'), fields = form.elements;
+const testTitle = text('测试连接', 'Test connection');
+const addTitle = text('添加存储', 'Add storage');
+const cancel = text('取消', 'Cancel');
+label('#heading', text('存储连接', 'Storage connections'));
+label('#add', addTitle);
+label('#empty h3', text('还没有存储连接', 'No storage connections yet'));
+label('#empty p', text('添加 SMB、WebDAV 或服务器已挂载的目录，然后扫描文件。', 'Add an SMB share, WebDAV share or mounted folder, then scan it for files.'));
+label('#mount', text('挂载目录', 'Mount'));
+label('#location', text('存储位置', 'Storage location'));
+label('#access', text('访问凭据', 'Access credentials'));
+label('#folder span', text('扫描子目录（可选）', 'Scan subfolder (optional)'));
+label('#secretLabel', text('密码', 'Password'));
+label('#clear span', text('清除已保存的密码', 'Clear saved password'));
+label('#scan span', text('保存后扫描片库', 'Scan library after saving'));
+label('#confirm p', text('此连接的索引和播放链接将失效。存储设备上的文件会保留。', 'This removes the connection’s index and playback links. Files stay on the storage device.'));
+label('#cancel', cancel);
+find('#close').ariaLabel = text('关闭', 'Close');
+find('#protocol').ariaLabel = text('连接方式', 'Connection type');
+let source, removing, pending, sources = [];
+const viewport = new IntersectionObserver(([{ intersectionRect: rect }]) => {
+  if (!rect.height) return;
+  dialog.style.setProperty('--center', `${rect.top + rect.height / 2}px`);
+  dialog.style.setProperty('--room', `${Math.max(240, rect.height - 100)}px`);
+});
+dialog.oncancel = event => { if (pending) event.preventDefault(); };
+dialog.onclose = () => { viewport.disconnect(); form.reset(); source = undefined; };
+find('#cancel').onclick = find('#close').onclick = () => dialog.close();
+find('#add').onclick = () => openEditor();
+
+function openEditor(row, remove = false) {
+  source = row;
+  removing = remove;
+  form.reset();
+  dialog.className = remove ? 'remove' : 'identity-dialog nas-editor';
+  label('#title', remove ? text('移除存储连接？', 'Remove storage connection?') : row ? text('编辑存储', 'Edit storage') : addTitle);
+  label('#confirm strong', row?.name || '');
+  find('#confirm').hidden = !remove;
+  for (const selector of ['#fields','#protocol','#scan','#test']) find(selector).hidden = remove;
+  fields.kind.value = row?.kind ?? 'smb';
+  fields.library.value = row?.name ?? '';
+  fields.username.value = row?.username ?? '';
+  const location = row?.kind === 'smb' ? smbLocation(row.address) : { share: row?.address ?? '', folder: '' };
+  fields.address.value = location.share;
+  fields.folder.value = location.folder;
+  fields.scan.checked = !row;
+  refresh();
+  dialog.showModal();
+  viewport.observe(document.body);
+  dialog.scrollTop = 0;
+}
+
+function canKeep() {
+  const kind = fields.kind.value, target = endpoint(kind, fields.address.value.trim());
+  return target && source?.kind === kind && source.hasPassword && source.username === fields.username.value.trim() && endpoint(kind, source.address) === target;
+}
+
+function refresh() {
+  label('#error', '');
+  label('#success', '');
+  form.querySelector('[aria-invalid]')?.removeAttribute('aria-invalid');
+  const smb = fields.kind.value === 'smb', dav = fields.kind.value === 'webdav';
+  find('#credentials').hidden = !smb && !dav;
+  find('#folder').hidden = !smb;
+  label('#addressLabel', smb ? text('SMB 共享地址', 'SMB share URL') : dav ? text('WebDAV 目录地址', 'WebDAV directory URL') : text('相对目录', 'Relative directory'));
+  label('#help', smb ? text('可粘贴包含子目录的完整地址。', 'You can paste the full URL with its subfolder.') : dav ? text('输入共享目录的完整 HTTP(S) 地址。', 'Enter the full HTTP(S) address of the shared directory.') : text('相对于 LUNE_NAS_ROOT，点号（.）代表根目录。', 'Use a path under LUNE_NAS_ROOT, or a dot (.) for the root.'));
+  label('#nameLabel', smb ? text('片库名称（可选）', 'Library name (optional)') : text('片库名称', 'Library name'));
+  label('#userLabel', smb ? text('SMB 用户名', 'SMB username') : text('用户名（可选）', 'Username (optional)'));
+  fields.address.type = smb || dav ? 'url' : 'text';
+  fields.address.placeholder = smb ? 'smb://nas/Media' : dav ? 'https://nas.example/Media' : '.';
+  fields.library.required = !smb;
+  fields.library.placeholder = smb ? text('默认使用目录名', 'Defaults to the folder name') : '';
+  fields.username.required = smb;
+  fields.credential.disabled = fields.clear.checked;
+  find('#clear').hidden = find('#hint').hidden = !source?.hasPassword;
+  label('#hint', canKeep() ? text('留空会保留已保存的密码。', 'Leave blank to keep the saved password.') : text('连接信息变更后需要新的访问凭据。', 'Updating the connection requires new credentials.'));
+  actions();
+}
+function actions() {
+  for (const control of dialog.querySelectorAll('button,fieldset,#scan input')) control.disabled = !!pending;
+  label('#test', pending === 'nas.test' ? text('正在测试…', 'Testing…') : testTitle);
+  label('#save', removing ? text('移除连接', 'Remove connection') : pending === 'nas.save' ? text('正在保存…', 'Saving…') : fields.scan.checked ? text('保存并扫描', 'Save and scan') : text('保存连接', 'Save connection'));
+}
+form.oninput = ({ target }) => {
+  if (target.name === 'kind') {
+    for (const key of ['address','folder','username','credential']) fields[key].value = '';
+    fields.clear.checked = false;
+  }
+  if (target.name === 'clear') fields.credential.value = '';
+  refresh();
+};
+fields.address.onblur = () => {
+  if (fields.kind.value !== 'smb' || fields.folder.value) return;
+  const location = smbLocation(fields.address.value.trim());
+  if (location.folder) {
+    fields.address.value = location.share;
+    fields.folder.value = location.folder;
+  }
+};
+
+function input() {
+  function reject(control, message) {
+    control.setAttribute('aria-invalid', 'true');
+    control.focus();
+    label('#error', message);
+  }
+  const kind = fields.kind.value, smb = kind === 'smb', remote = kind !== 'mount';
+  const base = fields.address.value.trim(), folder = fields.folder.value.replace(/^\/+|\/+$/g, '');
+  if (!base || (remote ? !endpoint(kind, base) : base.startsWith('/') || base.includes('\\') || base.includes('://') || base.split('/').includes('..')))
+    return reject(fields.address, smb ? text('请输入有效的共享地址，例如 smb://nas/Media。', 'Enter a valid share address, such as smb://nas/Media.') : remote ? text('请输入 HTTP 或 HTTPS 目录地址。', 'Enter an HTTP or HTTPS directory URL.') : text('请输入挂载根目录下的相对路径。', 'Enter a path relative to the mount root.'));
+  const address = smb && folder ? `${base.replace(/\/+$/, '')}/${folder.split('/').map(encodeURIComponent).join('/')}` : base;
+  if (smb && !endpoint(kind, address)) return reject(fields.folder, text('请输入共享内的相对目录，如 影视/电影。', 'Enter a folder inside the share, such as Media/Movies.'));
+  const name = fields.library.value.trim() || (smb && (smbLocation(address).folder.split('/').pop() || decodeURIComponent(new URL(address).pathname.split('/')[1])));
+  if (!name) return reject(fields.library, text('请输入片库名称。', 'Enter a library name.'));
+  const username = fields.username.value.trim(), secret = fields.credential.value;
+  if (remote && (smb || secret) && !username) return reject(fields.username, text('请输入有读取权限的用户名。', 'Enter a username with read access.'));
+  if (remote && source?.hasPassword && !canKeep() && !secret && !fields.clear.checked)
+    return reject(fields.credential, text('连接信息已更改，请输入新密码或清除旧密码。', 'Connection details changed. Enter a new password or clear the old one.'));
+  return { id: source?.id, kind, address, name, scan: fields.scan.checked,
+    ...(remote && { username, ...(fields.clear.checked ? { clearPassword:true } : secret ? { password:secret } : {}) }) };
+}
+async function submit(method) {
+  if (pending) return;
+  refresh();
+  const params = removing ? { id:source.id } : input();
+  if (!params) return;
+  pending = method;
+  actions();
+  try {
+    await lune.call(method, params);
+    if (method === 'nas.test') label('#success', text('连接成功，可以读取目录。', 'Connection successful. The folder is readable.'));
+    else dialog.close();
+  } catch (error) { label('#error', error.message); }
+  finally { pending = undefined; actions(); render(); }
+}
+form.onsubmit = event => { event.preventDefault(); submit(removing ? 'nas.remove' : 'nas.save'); };
+find('#test').onclick = () => submit('nas.test');
+
+function status(scan) {
+  if (scan.state === 'running') return text('正在扫描文件…', 'Scanning files…');
+  if (scan.state === 'failed') return text('扫描未完成，仍可浏览上次成功扫描的文件。', 'Scan did not finish. The last successful index is still available.');
+  if (scan.state === 'idle') return text('尚未扫描。', 'Not yet scanned.');
+  if (scan.state !== 'success') return '';
+  const time = scan.finishedAt ? ` · ${new Intl.DateTimeFormat(lune.lang, { dateStyle:'short', timeStyle:'short' }).format(scan.finishedAt)}` : '';
+  return text('扫描完成', 'Scan complete') + time + '\n' + text(`新增 ${scan.added}，更新 ${scan.updated}，移除 ${scan.removed}，未变 ${scan.unchanged}。`, `${scan.added} added, ${scan.updated} updated, ${scan.removed} removed, ${scan.unchanged} unchanged.`);
+}
+function append(parent, tag, value, style) {
+  const element = document.createElement(tag);
+  element.textContent = value;
+  if (style) element.className = style;
+  parent.append(element);
+  return element;
+}
+const feedback = new Map();
+function render() {
+  const list = find('#list');
+  find('#empty').hidden = !!sources.length;
+  list.hidden = !sources.length;
+  const focused = document.activeElement?.dataset.action;
+  list.replaceChildren();
+  for (const row of sources) {
+    const item = append(list, 'li', '', 'nas-connection');
+    const title = append(item, 'div', '');
+    append(title, 'h3', row.name).dir = 'auto';
+    append(title, 'small', row.kind === 'mount' ? text('服务器挂载目录', 'Server mount') : row.kind === 'smb' ? text('SMB 直连', 'Direct SMB') : 'WebDAV');
+    const buttons = append(item, 'div', '', 'nas-actions');
+    const result = feedback.get(row.id);
+    function button(action, title, handler, secondary = false) {
+      const control = append(buttons, 'button', title, secondary ? 'secondary' : '');
+      control.dataset.action = row.id + action;
+      control.disabled = !!pending || (row.scan.state === 'running' && action !== 'nas.retry');
+      control.onclick = handler || (async () => {
+        pending = action;
+        feedback.delete(row.id);
+        render();
+        try {
+          await lune.call(action, { id:row.id });
+          if (action === 'nas.testSaved') feedback.set(row.id, { message:text('连接成功。', 'Connection successful.') });
+        } catch (error) { feedback.set(row.id, { message:error.message, error:true }); }
+        finally { pending = undefined; render(); }
+      });
+      if (control.dataset.action === focused) control.focus({preventScroll:true});
+    }
+    button('nas.testSaved', testTitle, null, true);
+    button('nas.scan', text('扫描文件', 'Scan files'), null, true);
+    button('edit', text('编辑', 'Edit'), () => { feedback.delete(row.id); openEditor(row); });
+    button('remove', text('移除', 'Remove'), () => openEditor(row, true));
+    if (result) append(item, 'p', result.message).role = result.error ? 'alert' : 'status';
+    append(item, 'p', status(row.scan), 'nas-scan').role = 'status';
+    if (row.scan.error) append(item, 'p', row.scan.error).role = 'alert';
+    if (row.scan.retry) button('nas.retry', text('重试', 'Retry'));
+  }
+  find('#add').disabled = !!pending;
+}
+window.addEventListener('lune:state', event => { sources = event.detail; render(); });
+</script>

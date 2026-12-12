@@ -54,7 +54,7 @@ def run(args, playwright):
             page.get_by_role('button', name='缓存所选', exact=True).click()
             page.get_by_text('已提交，关闭页面后仍会继续。', exact=True).wait_for(timeout=90_000)
             page.get_by_role('link', name='管理缓存', exact=True).click()
-            rows = page.locator('#video-cache .download-task-list > li')
+            rows = page.frame_locator('#video-cache iframe').locator('.download-task-list > li')
             for episode in (1, 2, 3):
                 row = rows.filter(has_text=title).filter(has_text=f'第 {episode} 集')
                 row.wait_for()

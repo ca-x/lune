@@ -23,7 +23,9 @@ def manual_source(app, upstream, browser, options, accept, partial=False):
         config = app.client.json('/api/server-config')
         config['videoCache'] = {'playbackEligible': True, 'autoCache': False}
         ctx.route('**/api/server-config', lambda route: route.fulfill(json=config))
-    ctx.route('**/api/video-cache?*', lambda route: route.fulfill(json={'quality': 'highest', 'jobs': [job]}))
+    stale = {**job, 'id': 'd' * 32, 'source': 'fast', 'episode': 2, 'episodeIdentity': 'label:e1',
+             'extension': 'mp4', 'status': 'ready'}
+    ctx.route('**/api/video-cache?*', lambda route: route.fulfill(json={'quality': 'highest', 'jobs': [stale, job]}))
     media = []
     def cached_file(route):
         media.append(route.request.url)
@@ -63,13 +65,15 @@ def manual_source(app, upstream, browser, options, accept, partial=False):
         ctx.close()
 
 
-def automatic_source(app, browser, options, fail_cached):
+def automatic_source(app, browser, options, fail_cached, first_status=200, gap=False):
     state = {'fromCatalog': True, 'resolvedSource': fixture['hint']('fast'), 'candidates': [fixture['hint']('late')]}
     ctx, page, errors, reads = fixture['launch'](app, browser, options, 'en-US', 1280, state)
     job = dict(id='a' * 32, source='late', sourceName='Late', videoId='71', episode=2,
                title=fixture['TITLE'], year='2026', episodeIdentity='label:e1', status='running',
                bytes=74000, extension='hls', quality='highest', accessed=1, currentFilter=True,
                durationSeconds=18, playableRanges=[[0, 13.32]])
+    if gap:
+        job['playableRanges'] = [[4, 17.32]]
     config = app.client.json('/api/server-config')
     config['videoCache'] = {'playbackEligible': True, 'autoCache': True}
     ctx.route('**/api/server-config', lambda route: route.fulfill(json=config))
@@ -77,6 +81,9 @@ def automatic_source(app, browser, options, fail_cached):
     def cache(route):
         if route.request.method == 'POST':
             posts.append((route.request.post_data_json['source'], parse_qs(urlsplit(route.request.url).query)))
+            if 'playback' in posts[-1][1] and sum('playback' in params for _, params in posts) == 1 and first_status != 200:
+                route.fulfill(status=first_status, json={'error': 'test cache failure'})
+                return
             route.fulfill(json=job)
         else:
             route.fulfill(json={'quality': 'highest', 'jobs': [job]})
@@ -93,15 +100,20 @@ def automatic_source(app, browser, options, fail_cached):
         ctx.route('**/api/media/relay/failing.mp4', lambda route: route.fulfill(status=503))
     try:
         page.goto(fixture['address'](app, episode=1, t=2))
-        selected = 'fast' if fail_cached else 'late'
+        selected = 'fast' if fail_cached or gap else 'late'
         fixture['stable'](page, selected)
         fixture['frames'](page)
-        page.wait_for_timeout(150)
-        assert reads[0:2] == ['fast', 'late'] and ('fast' in reads[2:]) == fail_cached, reads
-        assert parse_qs(urlsplit(page.url).query)['episode'] == (['1'] if fail_cached else ['2'])
+        page.wait_for_timeout(900 if first_status != 200 else 150)
+        if gap:
+            assert 'late' not in reads, reads
+        else:
+            assert reads[0:2] == ['fast', 'late'], reads
+        assert parse_qs(urlsplit(page.url).query)['episode'] == (['1'] if selected == 'fast' else ['2'])
         playback = [(source, query) for source, query in posts if 'playback' in query]
-        assert len(playback) == 1 and playback[0][0] == selected, posts
+        assert len(playback) == (2 if first_status == 503 else 1) and playback[0][0] == selected, posts
+        assert all(entry == playback[0] for entry in playback), posts
         assert playback[0][1].get('failedCacheId') == ([job['id']] if fail_cached else None), posts
+        assert playback[0][1].get('preferredCacheId') == ([job['id']] if selected == 'late' else None), posts
         assert not errors, errors
     finally:
         ctx.close()
@@ -135,8 +147,9 @@ def manager_source(app, upstream, browser, options, partial):
     ctx.route('**/api/video-cache/*/**', cached_file)
     try:
         page.goto(app.client.origin + '/downloads?tab=cache')
-        row = page.locator('#video-cache li').filter(has_text='Fast')
-        expect(page.locator('#video-cache li').filter(has_text='Unavailable').get_by_role('link')).to_have_count(0)
+        rows = page.frame_locator('#video-cache iframe').locator('li')
+        row = rows.filter(has_text='Fast')
+        expect(rows.filter(has_text='Unavailable').get_by_role('link')).to_have_count(0)
         link = row.get_by_role('link', name='Play while caching' if partial else 'Play', exact=True)
         expect(link).to_be_visible()
         link.click()
@@ -174,6 +187,11 @@ if __name__ == '__main__':
             for fail_cached in (False, True):
                 automatic_source(app, browser, options, fail_cached)
                 print('PASS automatic cache', 'handoff after failed playback' if fail_cached else 'selects 74% over catalogue source', flush=True)
+            for status in (503, 403):
+                automatic_source(app, browser, options, False, first_status=status)
+                print('PASS automatic cache retry policy', status, flush=True)
+            automatic_source(app, browser, options, False, gap=True)
+            print('PASS uncovered cache does not preempt the catalogue source', flush=True)
             for partial in (False, True):
                 manager_source(app, upstream, browser, options, partial)
                 print('PASS cache manager plays exact ID with CMS offline', 'partial' if partial else 'ready', flush=True)

@@ -188,7 +188,7 @@ function ResourceResults({ user, engines, revision, checking, onSettingsChanged,
   useEffect(() => {
     if (settingsChanged) onSettingsChanged();
   }, [settingsChanged, onSettingsChanged]);
-  const results = search.isError ? undefined : search.data?.results;
+  const results = search.isError || search.isFetching ? undefined : search.data?.results;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

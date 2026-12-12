@@ -1,0 +1,123 @@
+<style>
+  [hidden]{display:none!important}
+  header,footer{display:flex;align-items:baseline;gap:.55rem 1rem;flex-wrap:wrap}
+  header{justify-content:space-between;margin-bottom:.4rem}header label{font-weight:580}
+  span,small{color:var(--muted);font-size:.82rem}
+  select,input{width:100%;min-height:44px;text-overflow:ellipsis}
+  form{display:grid;gap:.55rem;padding-block:.8rem}
+  [role=alert]{color:var(--issue);margin:0}
+  button{min-height:44px}#actions button{background:none;border:0;color:var(--accent);font-size:.85rem;padding:0}
+</style>
+<header><label for="route"></label><span></span></header>
+<select id="route"></select>
+<small id="automatic" hidden></small>
+<form hidden novalidate>
+  <label for="address"></label>
+  <input id="address" type="url" dir="ltr" autocapitalize="none" spellcheck="false" autocomplete="off" aria-describedby="hint">
+  <small id="hint"></small>
+  <p role="alert" hidden></p>
+  <footer><button class="primary" type="submit"></button><button class="secondary" type="button"></button></footer>
+</form>
+<footer id="actions"><button id="edit"></button><button id="pin"></button><button id="reset"></button></footer>
+<script>
+  const text = (zh, en) => lune.lang === 'zh' ? zh : en;
+  const get = id => document.getElementById(id);
+  const select = get('route'), address = get('address'), form = document.querySelector('form');
+  const invalid = document.querySelector('[role=alert]');
+  let group, site, choice, editing = false, busy = false;
+  function render() {
+    const mode = editing ? 'custom' : choice?.mode || site;
+    select.value = mode;
+    document.querySelector('header span').textContent = choice ? text('个人线路', 'Personal route') : text('站点默认', 'Site default');
+    get('automatic').hidden = mode !== 'auto';
+    if (mode === 'auto') select.setAttribute('aria-describedby', 'automatic');
+    else select.removeAttribute('aria-describedby');
+    form.hidden = !editing;
+    get('actions').hidden = editing;
+    get('edit').hidden = mode !== 'custom';
+    get('edit').textContent = choice ? text('编辑地址', 'Edit address') : text('使用个人地址', 'Use a personal address');
+    get('pin').hidden = !!choice || mode === 'custom';
+    get('reset').hidden = !choice;
+  }
+  function validate(error) {
+    invalid.hidden = !error;
+    address.setAttribute('aria-invalid', String(error));
+  }
+  function edit() {
+    editing = true;
+    address.value = choice?.address || '';
+    validate(false);
+    render();
+    address.focus();
+  }
+  async function save(next) {
+    if (busy) return;
+    busy = true;
+    const controls = document.querySelectorAll('button,input,select');
+    controls.forEach(control => control.disabled = true);
+    try {
+      const result = await lune.call('route.save', next);
+      if (result?.invalid) validate(true);
+      else editing = false;
+    } catch {
+      render();
+    } finally {
+      busy = false;
+      controls.forEach(control => control.disabled = false);
+      render();
+    }
+  }
+  select.onchange = () => select.value === 'custom' ? edit() : save({mode: select.value});
+  get('edit').onclick = edit;
+  get('pin').onclick = () => save({mode: site});
+  get('reset').onclick = () => save(null);
+  address.oninput = () => validate(false);
+  form.onsubmit = event => {
+    event.preventDefault();
+    void save({mode: 'custom', address: address.value});
+  };
+  form.querySelector('.secondary').onclick = () => { editing = false; render(); };
+  get('pin').textContent = text('固定此线路', 'Use only this route');
+  get('reset').textContent = text('跟随站点', 'Use site default');
+  form.querySelector('.primary').textContent = text('保存地址', 'Save address');
+  form.querySelector('.secondary').textContent = text('取消', 'Cancel');
+  invalid.textContent = text('请输入其他站点的 HTTPS 地址，移除登录信息和片段。本机调试可用 HTTP。',
+    'Enter an HTTPS URL on a different origin without login details or a fragment. Localhost also supports HTTP.');
+  window.addEventListener('lune:state', ({detail}) => {
+    ({group, site, choice} = detail);
+    const image = group.endsWith('Image'), api = group === 'bangumiData';
+    const provider = group.startsWith('bangumi') ? 'Bangumi' : text('豆瓣', 'Douban');
+    document.querySelector('header label').textContent = image ? text(`${provider}图片代理`, `${provider} image proxy`)
+      : text(`${provider}数据代理`, `${provider} data proxy`);
+    get('automatic').textContent = image
+      ? text(`服务器优先加载${provider}原图，线路暂时不可用或图片无效时尝试备用线路。`, `The server loads the original ${provider} image first and tries backup routes if the route is temporarily unavailable or the image is invalid.`)
+      : text(`优先连接${provider}官方，线路暂时不可用或响应无效时尝试备用线路。`, `Connect to ${provider} first and try backup routes if the route is temporarily unavailable or the response is invalid.`);
+    form.querySelector('label').textContent = api ? text('API 基地址', 'API base URL') : text('代理前缀', 'Proxy prefix');
+    address.placeholder = api ? 'https://proxy.example/api' : 'https://proxy.example/?url=';
+    get('hint').textContent = api ? text('使用兼容 Bangumi 的 API 基地址，或以 ?url= 结尾的代理前缀。', 'Enter a Bangumi API base URL or a proxy prefix ending in ?url=.')
+      : text('浏览器会在前缀后拼接编码后的原始网址。', 'Your browser appends the encoded original URL to this prefix.');
+    const official = text('服务端转发（Bangumi 官方 API）', 'Server relay · official Bangumi API');
+    const names = {
+      auto: text('自动（失败时换线）', 'Automatic (switch on failure)'),
+      direct: api ? official : image ? text('直连（浏览器请求原图）', 'Direct · browser loads the image') : text('直连（服务器请求豆瓣）', 'Direct · server connects to Douban'),
+      server: image ? text('服务器代理（由服务器请求图片）', 'Server proxy · server loads the image') : official,
+      'cors-proxy-zwei': 'Cors Proxy By Zwei', 'cors-anywhere': 'Cors Anywhere',
+      'cmliussss-cdn-tencent': text('豆瓣 CDN By CMLiussss（腾讯云）', 'CMLiussss CDN · Tencent Cloud'),
+      'cmliussss-cdn-ali': text('豆瓣 CDN By CMLiussss（阿里云）', 'CMLiussss CDN · Alibaba Cloud'),
+      'cmliussss-unified': text('豆瓣 CDN By CMLiussss（统一域名）', 'CMLiussss CDN · Unified domain'),
+      img3: text('豆瓣官方精品 CDN（阿里云）', 'Douban img3 CDN · Alibaba Cloud'),
+      baidu: text('百度图片代理', 'Baidu image proxy'),
+      cmliussss: image ? text('Bangumi 图片 CDN By CMLiussss', 'Bangumi image CDN by CMLiussss') : text('Bangumi 反代 By CMLiussss（解决服务器被墙）', 'Bangumi reverse proxy by CMLiussss'),
+      corsapi: text('Cloudflare Worker 代理 By Smone', 'Cloudflare Worker by Smone'),
+      sakura: text('桜色镜像站（bangumi.lol）', 'Sakura mirror · bangumi.lol'),
+      custom: text('自定义代理', 'Custom proxy'),
+    };
+    const current = choice?.mode || site;
+    const options = detail.modes.includes(current) ? detail.modes : [current, ...detail.modes];
+    select.name = group;
+    if (Array.from(select.options, option => option.value).join() !== options.join()) {
+      select.replaceChildren(...options.map(mode => new Option(names[mode] || mode, mode)));
+    }
+    render();
+  });
+</script>

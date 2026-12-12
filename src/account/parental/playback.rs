@@ -10,14 +10,14 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{lock_site, require_enabled, schedule};
+use super::{Action, exhaustion, lock_site, require_enabled, schedule};
 use crate::{
     AppState, Error,
     account::{User, lock_live_session, now, read_snapshot, session_digest},
     plugins::ViewerCheck,
     storage::{
         self,
-        parental::{heartbeat, profile, watch},
+        parental::{heartbeat, logout, profile, watch},
     },
 };
 
@@ -99,6 +99,22 @@ fn remaining_millis(watch: &watch::Model, daily_minutes: i32) -> i64 {
     (i64::from(daily_minutes) * 60_000 - watch.used_millis).max(0)
 }
 
+pub(super) fn quota_deadline(watch: Option<watch::Model>, minutes: i32, at: i64) -> Option<i64> {
+    let Some(mut watch) = watch else {
+        return (minutes == 0).then_some(at);
+    };
+    settle(&mut watch, at);
+    lease_deadline(&watch, remaining_millis(&watch, minutes), at)
+}
+
+fn lease_deadline(watch: &watch::Model, remaining: i64, at: i64) -> Option<i64> {
+    if remaining == 0 {
+        return Some(at);
+    }
+    let deadline = watch.through.saturating_add(remaining);
+    (watch.session.is_some() && deadline <= watch.expires).then_some(deadline)
+}
+
 pub(super) fn usage(watch: Option<watch::Model>, minutes: i32, now: i64) -> (i64, i64) {
     let Some(mut watch) = watch else {
         return (0, i64::from(minutes) * 60);
@@ -121,6 +137,7 @@ async fn read(db: &impl ConnectionTrait, user: &str) -> Result<Remaining, Error>
     Ok(Remaining {
         remaining_seconds: usage(watch, schedule.minutes, now).1,
         blocked_by_schedule: schedule.blocked(now),
+        exhaustion_action: exhaustion::action(db, user).await?,
     })
 }
 
@@ -134,6 +151,16 @@ pub(crate) async fn viewing_time(
     require_enabled(&tx, &state.owner).await?;
     let time = read(&tx, user).await?;
     tx.commit().await?;
+    if time.exhaustion_action == Action::Logout && time.remaining_seconds == 0 {
+        let tx = state.db.begin().await?;
+        lock_site(&tx, &state.owner).await?;
+        storage::lock_viewer(&tx, user).await?;
+        let expired = exhaustion::refresh(&tx, user, None, now()).await?;
+        tx.commit().await?;
+        if expired {
+            return Err(Error::unauthorized());
+        }
+    }
     Ok(time)
 }
 
@@ -142,6 +169,8 @@ pub(crate) async fn viewing_time(
 pub(crate) struct Remaining {
     pub(crate) remaining_seconds: i64,
     pub(crate) blocked_by_schedule: bool,
+    #[serde(skip_serializing_if = "Action::is_rest")]
+    exhaustion_action: Action,
 }
 
 pub(super) async fn time(
@@ -204,6 +233,9 @@ pub(super) async fn update(
         .ok_or_else(Error::unauthorized)?;
     let clock = tick(&tx, &profile, digest, input, now()).await?;
     tx.commit().await?;
+    if clock.time.exhaustion_action == Action::Logout && clock.time.remaining_seconds == 0 {
+        return Err(Error::unauthorized());
+    }
     Ok(Json(clock))
 }
 
@@ -251,7 +283,6 @@ async fn tick(
         } else if held {
             clear(&mut watch);
         }
-        save(tx, watch, existed).await?;
         if let Some(value) = cursor {
             let mut row: heartbeat::ActiveModel = value.into();
             row.sequence = Set(input.sequence);
@@ -274,10 +305,22 @@ async fn tick(
             && remaining > 0
             && cursor.is_some_and(|row| row.sequence == input.sequence)
     };
+    let policy = logout::Entity::find_by_id(&profile.username)
+        .one(tx)
+        .await?;
+    let exhaustion_action = Action::from_logout(policy.is_some());
+    if let Some(policy) = policy {
+        let deadline = lease_deadline(&watch, remaining, now);
+        exhaustion::persist(tx, &profile.username, Some(policy), deadline, now).await?;
+    }
+    if above {
+        save(tx, watch, existed).await?;
+    }
     Ok(Clock {
         time: Remaining {
             remaining_seconds: (remaining + 999) / 1000,
             blocked_by_schedule: blocked,
+            exhaustion_action,
         },
         permitted,
         blocked_in_millis: boundary.filter(|_| permitted).map(|instant| instant - now),
@@ -330,6 +373,28 @@ pub(super) fn snapshot(mut watch: watch::Model, now: i64) -> watch::Model {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn only_a_final_uninterrupted_lease_schedules_logout() {
+        let at = Local
+            .with_ymd_and_hms(2027, 1, 15, 12, 0, 0)
+            .earliest()
+            .unwrap()
+            .timestamp_millis();
+        let mut state = empty("child".into(), at);
+        state.used_millis = 55_000;
+        state.session = Some("player".into());
+        state.expires = at + 4_999;
+        assert_eq!(quota_deadline(Some(state.clone()), 1, at), None);
+        state.expires += 1;
+        assert_eq!(
+            quota_deadline(Some(state.clone()), 1, at + 500),
+            Some(at + 5_000)
+        );
+        clear(&mut state);
+        assert_eq!(quota_deadline(Some(state), 1, at), None);
+        assert_eq!(quota_deadline(None, 0, at), Some(at));
+    }
 
     #[test]
     fn pause_expiry_and_calendar_change_settle_only_the_current_day() {

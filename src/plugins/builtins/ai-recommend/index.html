@@ -1,0 +1,29 @@
+<style>fieldset,label:not(:first-child){display:grid;gap:.5rem}fieldset{border:0;padding:0;margin:0;min-width:0}small{color:var(--muted)}</style>
+<fieldset disabled>
+  <label><input type="checkbox"> <span></span></label>
+  <label><span></span><input type="url" autocomplete="off" spellcheck="false"></label>
+  <label><span></span><input autocomplete="off" spellcheck="false"></label>
+  <small></small>
+</fieldset>
+<script>
+const labels = lune.lang === 'en'
+  ? ['Enable AI recommendations', 'OpenAI-compatible API address', 'Model ID', 'After saving, viewers can enable AI recommendations under Plugins.']
+  : ['启用 AI 观影推荐', 'OpenAI 兼容服务地址', '模型 ID', '保存后，用户可在「插件」中启用 AI 观影推荐。'];
+document.querySelectorAll('span,small').forEach((node, index) => node.textContent = labels[index]);
+const fields = document.querySelector('fieldset');
+const [enabled, apiUrl, model] = fields.querySelectorAll('input');
+let pending = 0;
+addEventListener('lune:state', ({ detail }) => {
+  fields.disabled = detail.disabled;
+  if (pending && !detail.disabled) return;
+  enabled.checked = detail.enabled;
+  if (apiUrl.value !== detail.apiUrl) apiUrl.value = detail.apiUrl;
+  if (model.value !== detail.model) model.value = detail.model;
+});
+fields.oninput = async () => {
+  pending++;
+  try {
+    await lune.call('discovery.edit', { enabled: enabled.checked, apiUrl: apiUrl.value, model: model.value });
+  } finally { pending--; }
+};
+</script>

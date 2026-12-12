@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, query } from "../api";
+import { api, ApiError, client, query } from "../api";
 import { useText } from "../preferences";
 import "./child-playback.css";
 
@@ -39,11 +39,9 @@ async function fetchWithTimeout<T>(url: string, signal: AbortSignal, options: Re
   else signal.addEventListener("abort", cancel, { once: true });
   const timer = window.setTimeout(cancel, REQUEST_TIMEOUT);
   try {
-    const response = await fetch(url, {
+    return await api<T>(url, {
       ...options, signal: attempt.signal, cache: "no-store", credentials: "same-origin",
     });
-    if (!response.ok) throw new ApiError(response.statusText, response.status);
-    return await response.json() as T;
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
@@ -169,6 +167,7 @@ function connect(video: HTMLVideoElement, username: string, update: (snapshot: S
       if (disposed || current !== request || request.playback !== playback) return;
       const remaining = seconds(result);
       if (typeof result.permitted !== "boolean") throw new Error("Invalid playback permission");
+      if (!remaining) void client.invalidateQueries({ queryKey: [`${ROOT}/time`, username] });
       const restriction = result.blockedBySchedule ? "schedule" : remaining === 0 ? "exhausted" : undefined;
       if (!signal.playing) {
         const notice = snapshot.notice === "exhausted" ? undefined : snapshot.notice;
@@ -271,6 +270,7 @@ function connect(video: HTMLVideoElement, username: string, update: (snapshot: S
     void fetchWithTimeout<Time>(timeUrl, check.signal).then((result) => {
       if (!stillCurrent()) return;
       const remaining = seconds(result);
+      if (!remaining) void client.invalidateQueries({ queryKey: [`${ROOT}/time`, username] });
       publish(remaining, result.blockedBySchedule ? "schedule" : remaining === 0 ? "exhausted" : snapshot.notice === "occupied" ? "occupied" : undefined);
     }).catch((error: unknown) => {
       if (stillCurrent()) publish(snapshot.remaining, failure(error));

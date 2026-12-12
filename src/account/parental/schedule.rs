@@ -395,6 +395,7 @@ async fn edit(
     } else {
         None
     };
+    let mut affected = Vec::new();
     if previous.on(today) != input.fields.limits.on(today) || windows.is_some() {
         for child in settings::Entity::find()
             .filter(settings::Column::TimePolicyId.eq(&id))
@@ -402,6 +403,7 @@ async fn edit(
             .await?
         {
             playback::finish(&tx, &child.username, None).await?;
+            affected.push(child.username);
         }
     }
     let mut row = row.into();
@@ -409,6 +411,9 @@ async fn edit(
     row.update(&tx).await.map_err(write_error)?;
     if let Some(rules) = windows {
         rules.store(&tx, id).await?;
+    }
+    for username in affected {
+        super::exhaustion::refresh(&tx, &username, None, super::super::now()).await?;
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

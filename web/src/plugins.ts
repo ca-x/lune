@@ -13,6 +13,7 @@ import { isChangedDownloadAccount, recordDownloadAccountChange } from "./downloa
 export type PluginKind = "playback" | "metadata" | "iptv" | "tool" | "appearance";
 export type Plugin = {
   id: string;
+  page?: string;
   kind: PluginKind;
   name?: string;
   downloadManager?: boolean;
@@ -48,7 +49,7 @@ function related(key: QueryKey, id: string, user: string) {
   if (id === "openlist") return second === user && ["download-providers", "file-library", "openlist-settings"].includes(group);
   if (id === "dropbox" || id === "pan123") return group === "file-library" && second === user && third === id;
   if (id === "hls-ad-filter" || id === "hls-ad-fingerprint") return second === user && group === "video-cache";
-  if (id === "server-video-download") return second === user && group === "server-video-downloads";
+  if (id === "server-video-download") return second === user && (group === "server-video-downloads" || group === "video-cache");
   if (id === "resource-search") return second === user && (group === "resource-search" || (group === "download-providers" && third === "resource-search"));
   if (id === "magnet-player") return second === user && group === "magnet-player";
   if (id === "nas-library") return second === user && (group === "nas-library" ||

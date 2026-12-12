@@ -227,6 +227,8 @@ async fn contract(url: &str) {
             .is_none()
     );
     let family = query(&app, CHILDREN, &owner, S::OK).await;
+    assert_eq!(family["exhaustionActionSupported"], true);
+    assert_eq!(family["children"][0]["exhaustionAction"], "rest");
     assert_eq!(
         family["children"][0]["blockedKeywords"],
         json!(["bad movie"])
@@ -819,6 +821,20 @@ async fn contract(url: &str) {
         json!({"remainingSeconds": 180, "blockedBySchedule":true})
     );
     assert_eq!(tick(&child, A, 7, true).await.0["permitted"], false);
+    call(
+        &app,
+        Method::PATCH,
+        &path,
+        &owner,
+        json!({"section":"time","timePolicyId":policy_id,"exhaustionAction":"logout"}),
+        S::NO_CONTENT,
+    )
+    .await;
+    let clock = tick(&child, A, 8, true).await.0;
+    assert_eq!(clock["exhaustionAction"], "logout");
+    assert_eq!(clock["permitted"], false);
+    assert_eq!(clock["blockedBySchedule"], true);
+    query(&app, "/api/session", &child, S::OK).await;
     // An old limits-only update retains the schedule.
     call(
         &app,
@@ -876,6 +892,82 @@ async fn contract(url: &str) {
         "user_auth={}",
         crate::account::issue(&state.db, "owner").await.unwrap()
     );
+    assert_eq!(
+        query(&app, CHILDREN, &owner, S::OK).await["children"][0]["exhaustionAction"],
+        "logout"
+    );
+    let (_, second) = call(&app, Method::POST, LOGIN, "", updated.clone(), S::OK).await;
+    call(
+        &app,
+        Method::PUT,
+        &policy_path,
+        &owner,
+        json!({"name":"School week","weekdayMinutes":1,"weekendMinutes":1,"windows":[]}),
+        S::NO_CONTENT,
+    )
+    .await;
+    query(&app, TIME, &child, S::UNAUTHORIZED).await;
+    query(&app, "/api/session", &second, S::UNAUTHORIZED).await;
+    let (denied, token) = call(&app, Method::POST, LOGIN, "", updated.clone(), S::FORBIDDEN).await;
+    assert_eq!(denied["error"], QUOTA_EXHAUSTED);
+    assert!(token.is_empty());
+    let today = playback::day(super::super::now());
+    let mut yesterday: storage::parental::logout::ActiveModel =
+        storage::parental::logout::Entity::find_by_id(CHILD)
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+    yesterday.day = Set(today - 1);
+    yesterday.update(&state.db).await.unwrap();
+    let mut yesterday: watch::ActiveModel = watch::Entity::find_by_id(CHILD)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    yesterday.day = Set(today - 1);
+    yesterday.update(&state.db).await.unwrap();
+    let (_, child) = call(&app, Method::POST, LOGIN, "", updated.clone(), S::OK).await;
+    assert_eq!(
+        query(&app, TIME, &child, S::OK).await["remainingSeconds"],
+        60
+    );
+    query(&app, "/api/session", &second, S::UNAUTHORIZED).await;
+    let mut balance: watch::ActiveModel = watch::Entity::find_by_id(CHILD)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    balance.day = Set(today);
+    balance.used_millis = Set(60_000);
+    balance.update(&state.db).await.unwrap();
+    call(
+        &app,
+        Method::POST,
+        PLAYBACK,
+        &child,
+        json!({"playerId":A,"sequence":1,"playing":true}),
+        S::UNAUTHORIZED,
+    )
+    .await;
+    query(&app, "/api/session", &child, S::UNAUTHORIZED).await;
+    call(
+        &app,
+        Method::PATCH,
+        &path,
+        &owner,
+        json!({"section":"time","timePolicyId":policy_id,"exhaustionAction":"rest"}),
+        S::NO_CONTENT,
+    )
+    .await;
+    let (_, child) = call(&app, Method::POST, LOGIN, "", updated.clone(), S::OK).await;
+    assert_eq!(
+        query(&app, TIME, &child, S::OK).await["remainingSeconds"],
+        0
+    );
     switch(&app, &owner, false, S::OK).await;
     assert_eq!(
         query(&app, LOGIN, "", S::OK).await,
@@ -918,7 +1010,16 @@ async fn contract(url: &str) {
 #[tokio::test]
 async fn child_access_playback_and_restore_sqlite() {
     let file = tempfile::NamedTempFile::new().unwrap();
-    contract(&format!("sqlite://{}?mode=rwc", file.path().display())).await;
+    let url = format!("sqlite://{}?mode=rwc", file.path().display());
+    let db = storage::connect(&url).await.unwrap();
+    db.execute_unprepared("DROP TABLE child_quota_logout")
+        .await
+        .unwrap();
+    storage::save_setting(&db, "schema_version", &7.into())
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+    contract(&url).await;
 }
 
 #[tokio::test]

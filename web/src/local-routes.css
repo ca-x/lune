@@ -3,9 +3,7 @@
   gap: clamp(1.2rem, 3vw, 2rem);
 }
 .local-routes > header,
-.local-route-provider > header,
-.local-route-title,
-.local-route-actions {
+.local-route-provider > header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -41,41 +39,6 @@
 }
 .local-route-field {
   min-width: 0;
-}
-.local-route-title {
-  align-items: baseline;
-  margin-bottom: 0.4rem;
-}
-.local-route-title label {
-  font-weight: 580;
-}
-.local-route-title span,
-.local-route-field small {
-  color: var(--muted);
-  font-size: 0.82rem;
-}
-.local-route-field :is(input, select) {
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  min-height: 44px;
-  font-size: 1rem;
-  text-overflow: ellipsis;
-}
-.local-route-actions {
-  justify-content: start;
-}
-.local-route-field form {
-  display: grid;
-  gap: 0.55rem;
-  padding-block: 0.8rem;
-}
-.local-route-field [role="alert"] {
-  color: var(--danger, var(--text));
-}
-.local-route-actions .text-action {
-  min-height: 44px;
-  font-size: 0.85rem;
 }
 .local-routes [role="status"] {
   min-height: 1.5em;

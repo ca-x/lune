@@ -1,0 +1,149 @@
+<style>
+main { display:grid; gap:.85rem; padding:clamp(.85rem,2.8vw,1.35rem); border:1px solid var(--line); border-radius:.9rem; background:var(--panel); margin-bottom:1.25rem }
+header { display:flex; flex-wrap:wrap; align-items:baseline; gap:.25rem .75rem }
+p,small { color:var(--muted); margin:0 }
+progress { accent-color:var(--accent); max-width:100% }
+ul { list-style:none; padding:0; margin:0 }
+li { display:grid; grid-template-columns:auto minmax(0,1.5fr) minmax(6rem,1fr) auto; align-items:center; gap:.55rem .9rem; min-height:4.25rem; padding-block:.65rem }
+li + li { border-block-start:1px solid var(--line) }
+li > div { display:grid; min-width:0; gap:.2rem }
+li progress { width:100%; max-width:16rem }
+.icon { display:grid; place-items:center; width:2.45rem; height:2.45rem; border-radius:.65rem; background:var(--soft); color:var(--accent) }
+footer { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:.55rem }
+button { min-height:44px }
+button:not(:disabled):hover { background:var(--soft) }
+#confirm,[role=alert] { color:var(--issue) }
+#empty { text-align:center; padding:2rem 0 }
+[hidden],p:empty { display:none!important }
+@media (max-width:44rem) {
+  li { grid-template-columns:auto minmax(0,1fr) }
+  li > :nth-child(n+3) { grid-column:2; justify-content:start }
+}
+</style>
+<main>
+  <div>
+    <header><strong id="heading"></strong><span id="space"></span></header>
+    <progress id="usage" max="100" value="0"></progress>
+    <p id="summary"></p>
+  </div>
+  <ul class="download-task-list" role="list"></ul>
+  <div id="empty" hidden><strong></strong><p></p></div>
+  <footer>
+    <button id="clear" class="secondary"></button>
+    <button id="cancel" class="secondary" hidden></button>
+    <button id="confirm" class="secondary" hidden></button>
+  </footer>
+  <p role="alert"></p>
+</main>
+<template>
+  <li>
+    <span class="icon" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2v9m-4-4 4 4 4-4M5 7 2 15v5h20v-5l-3-8M2 15h20M18 17.5h.01"/>
+      </svg>
+    </span>
+    <div><strong dir="auto"></strong><small></small></div>
+    <div class="state"><strong></strong><progress max="100"></progress><small></small></div>
+    <footer>
+      <button class="secondary" role="link" data-action="play"></button>
+      <button class="secondary" data-action="pause"></button>
+      <button class="secondary" data-action="pin"></button>
+      <button class="secondary" data-action="remove"></button>
+    </footer>
+  </li>
+</template>
+<script>
+const text = (zh, en) => lune.lang === 'zh' ? zh : en;
+const find = selector => document.querySelector(selector);
+const gib = bytes => `${((bytes ?? 0) / 1073741824).toFixed(2)} GiB`;
+const mib = bytes => `${(bytes / 1048576).toFixed(1)} MiB`;
+const date = new Intl.DateTimeFormat(lune.lang, { dateStyle:'medium', timeStyle:'short' });
+const rows = new Map();
+const list = find('ul');
+let data, busy = false, confirming = false;
+find('#heading').textContent = text('服务器缓存', 'Server cache');
+find('#usage').ariaLabel = text('已用缓存空间', 'Cache space used');
+find('#empty strong').textContent = text('还没有缓存', 'No cached episodes yet');
+find('#empty p').textContent = text('在播放器的「视频缓存」里选择剧集。', 'Pick episodes under Video cache in the player.');
+find('#clear').textContent = text('清理缓存', 'Clear cache');
+find('#cancel').textContent = text('取消', 'Cancel');
+find('#confirm').textContent = text('清除全部未固定缓存', 'Clear all unpinned');
+find('#clear').onclick = () => { confirming = true; render(); find('#cancel').focus(); };
+find('#cancel').onclick = () => { confirming = false; render(); find('#clear').focus(); };
+find('#confirm').onclick = () => act('clear', { confirm:true });
+
+async function act(action, params) {
+  if (busy) return;
+  busy = true;
+  find('[role=alert]').textContent = '';
+  render();
+  try {
+    await lune.call(`cache.${action}`, params);
+    confirming = false;
+  } catch (error) {
+    find('[role=alert]').textContent = error.message;
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+function update(row, job) {
+  const active = job.status === 'running' || job.status === 'queued';
+  const when = job.accessed ? date.format(job.accessed * 1000) : '—';
+  row.querySelector('strong').textContent = job.title;
+  row.querySelector('small').textContent = [job.source, text(`第 ${job.episode} 集`, `Episode ${job.episode}`),
+    job.filtered && text('去广告模式', 'Ad filter'), mib(job.bytes) + (job.total ? ` / ${mib(job.total)}` : ''),
+    text(`最近播放 ${when}`, `Last played ${when}`)].filter(Boolean).join(' · ');
+  row.querySelector('.state strong').textContent = job.status === 'ready' ? text('已缓存', 'Cached')
+    : job.status === 'running' ? text('正在缓存', 'Caching') : job.status === 'queued' ? text('排队中', 'Queued')
+    : job.failed ? text('失败', 'Failed') : text('已暂停', 'Paused');
+  const progress = row.querySelector('progress'), label = row.querySelector('.state small');
+  progress.hidden = label.hidden = !active;
+  progress.ariaLabel = text('缓存进度', 'Cache progress');
+  progress.value = job.percent ?? 0;
+  label.textContent = job.status === 'queued' && !job.bytes ? text('等待下载', 'Waiting to download') : job.progress;
+  function action(name, title, show, disabled = false) {
+    const button = row.querySelector(`[data-action="${name}"]`);
+    button.textContent = title;
+    button.hidden = !show;
+    button.disabled = disabled || busy;
+    button.onclick = () => act(name, { id:job.id, ...(name === 'pin' && { pinned:!job.pinned }) });
+  }
+  action('play', job.status === 'ready' ? text('播放', 'Play') : text('边下边播', 'Play while caching'), job.playable);
+  action('pause', text('暂停', 'Pause'), active);
+  action('pin', job.pinned ? text('取消固定', 'Unpin') : text('固定', 'Pin'), !active);
+  action('remove', text('删除', 'Delete'), true, active);
+}
+
+function render() {
+  const { used = 0, limit = 0, hits = 0, misses = 0, entries = 0, queued = 0, retentionDays = 30, jobs } = data;
+  const rate = hits + misses ? `${Math.round(hits * 100 / (hits + misses))}%` : '';
+  find('#space').textContent = `${gib(used)} / ${gib(limit)}`;
+  find('#usage').value = limit ? Math.min(100, used * 100 / limit) : 0;
+  find('#summary').textContent = text(
+    `${entries} 个已缓存 · ${queued} 个排队 · 命中率 ${rate || '—'} · 保留 ${retentionDays} 天`,
+    `${entries} cached · ${queued} queued · ${rate ? `${rate} hit rate` : 'no samples yet'} · kept ${retentionDays} days`);
+  const current = new Set(jobs.map(job => job.id));
+  for (const [id, row] of rows) {
+    if (!current.has(id)) { row.remove(); rows.delete(id); }
+  }
+  jobs.forEach((job, index) => {
+    let row = rows.get(job.id);
+    if (!row) {
+      row = find('template').content.firstElementChild.cloneNode(true);
+      rows.set(job.id, row);
+    }
+    if (row !== list.children[index]) list.insertBefore(row, list.children[index] ?? null);
+    update(row, job);
+  });
+  if (!jobs.length) confirming = false;
+  list.hidden = !jobs.length;
+  find('#empty').hidden = !!jobs.length;
+  find('#clear').hidden = confirming;
+  find('#clear').disabled = busy || !jobs.length;
+  find('#confirm').hidden = find('#cancel').hidden = !confirming;
+  find('#confirm').disabled = find('#cancel').disabled = busy;
+}
+window.addEventListener('lune:state', event => { data = event.detail; render(); });
+</script>

@@ -82,6 +82,8 @@ static HTTP: LazyLock<reqwest::Client> =
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Plugin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    page: Option<String>,
     id: String,
     name: String,
     description: String,
@@ -133,6 +135,8 @@ struct Proof {
 
 #[derive(Clone, Serialize)]
 struct Listing {
+    #[serde(skip)]
+    page: Option<String>,
     id: String,
     name: String,
     description: String,
@@ -248,6 +252,10 @@ impl Proof {
                 || entry.name.len() > 160
                 || entry.description.len() > 1000
                 || entry
+                    .page
+                    .as_ref()
+                    .is_some_and(|html| html.trim().is_empty() || html.len() > 64 * 1024)
+                || entry
                     .version
                     .as_deref()
                     .is_some_and(|tag| version(tag).is_none())
@@ -271,6 +279,7 @@ impl Catalog {
             id: plugin.id.clone(),
             name: plugin.name.clone(),
             description: plugin.description.clone(),
+            page: plugin.page.clone(),
             repository: self.repository.clone(),
             release: self.tag.clone(),
             version: plugin.version.clone().unwrap_or_else(|| self.tag.clone()),
@@ -652,6 +661,16 @@ struct MarketQuery {
     refresh: bool,
 }
 
+fn mark_updates(plugins: &mut [Listing], installed: &[Listing]) {
+    for listing in plugins {
+        listing.update_available = installed.iter().any(|entry| {
+            entry.id == listing.id
+                && entry.repository == listing.repository
+                && version(&entry.version) < version(&listing.version)
+        });
+    }
+}
+
 async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -668,13 +687,7 @@ async fn list(
     plugins.extend(topic.into_values().flatten());
     plugins.sort_by(|a, b| (&a.id, &a.repository).cmp(&(&b.id, &b.repository)));
     let installed = state.plugins.market().list();
-    for listing in &mut plugins {
-        listing.update_available = installed.iter().any(|entry| {
-            entry.id == listing.id
-                && entry.repository == listing.repository
-                && version(&entry.version) < version(&listing.version)
-        });
-    }
+    mark_updates(&mut plugins, &installed);
     Ok(Json(Market {
         plugins,
         installed,

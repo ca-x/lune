@@ -351,7 +351,7 @@ async fn restore_checked(
     use sea_orm::{ConnectionTrait, DbBackend};
     if tx.get_database_backend() == DbBackend::Postgres {
         tx.execute_unprepared(
-            "LOCK TABLE viewers, library_entries, sessions, invites, settings, nas_sources, nas_items, child_profiles, child_watch, child_heartbeats, child_time_policies, child_viewing_settings IN EXCLUSIVE MODE",
+            "LOCK TABLE viewers, library_entries, sessions, invites, settings, nas_sources, nas_items, child_profiles, child_watch, child_heartbeats, child_time_policies, child_viewing_settings, child_quota_logout IN EXCLUSIVE MODE",
         )
         .await?;
     }
@@ -438,6 +438,9 @@ async fn restore_checked(
             super::live::RESUME_KIND => super::live::valid_resume_backup(&item.key, &item.value),
             crate::plugins::preferences::KIND | crate::plugins::preferences::OPT_IN => {
                 crate::plugins::preferences::valid_backup_entry(&item.kind, &item.key, &item.value)
+            }
+            crate::plugins::pages::KIND => {
+                crate::plugins::pages::valid_backup(&item.key, &item.value)
             }
             crate::plugin_market::hls::KIND => {
                 crate::plugin_market::hls::valid_backup(&item.key, &item.value)

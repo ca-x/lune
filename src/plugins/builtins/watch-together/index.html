@@ -1,0 +1,173 @@
+<style>
+fieldset,form,label:not(.check){display:grid;min-width:0;gap:.5rem}
+fieldset{border:0;margin:0 0 1rem;padding:.25rem;background:var(--soft);border-radius:.8rem;grid-template-columns:1fr 1fr}
+fieldset label{position:relative;text-align:center;cursor:pointer}
+fieldset input{position:absolute;opacity:0}
+fieldset span{padding:.55rem;border-radius:.6rem}
+input:checked+span{background:var(--panel);color:var(--accent)}
+input:focus-visible+span{outline:2px solid var(--focus)}
+form{gap:1rem}small{color:var(--muted)}[role=alert]{color:var(--issue)}[hidden]{display:none!important}
+.scenes{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;background:var(--panel);border-radius:.9rem;padding:.45rem;width:fit-content;max-width:100%}
+.scenes button{border:2px solid transparent;border-radius:.6rem;min-height:44px;padding:.4rem .7rem;background:var(--soft) center/cover}
+.scenes button[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--panel)}
+.scenes button:not(:first-child){color:white;text-shadow:0 1px 4px #000,0 0 6px #000}
+</style>
+<div hidden id="scenery"><div class="scenes" role="group"></div><output></output></div>
+<section hidden>
+<fieldset><label><input type="radio" name="mode" checked><span></span></label><label><input type="radio" name="mode"><span></span></label></fieldset>
+<form>
+  <label><span></span><input required maxlength="80"></label>
+  <label><span></span><input type="password" autocomplete="off" maxlength="128"></label>
+  <label class="check"><input type="checkbox"> <span></span></label>
+  <small></small><button class="primary"></button>
+</form>
+<form hidden><label><span></span><input required maxlength="4096" autocapitalize="none" spellcheck="false"></label><button class="secondary"></button></form>
+<div role="alert"></div>
+</section>
+<script>
+const text = (zh, en) => lune.lang === 'en' ? en : zh;
+const labels = [text('创建房间','Create a room'),text('接受邀请','Join a room'),text('房间名称','Room name'),
+  text('入室密码（可选）','Room password (optional)'),text('列入本站公开房间','List in this site’s public rooms'),text('邀请链接或邀请码','Invite link or room code')];
+document.querySelectorAll('span').forEach((node,index) => node.textContent = labels[index]);
+const [create,join] = document.forms;
+const [room,secret,listed,submit] = create.elements;
+const [invite,enter] = join.elements;
+const modes = document.querySelector('fieldset');
+const problem = document.querySelector('[role=alert]');
+room.placeholder = text('周末放映','Weekend screening');
+submit.textContent = text('创建房间','Create room');
+enter.textContent = text('进入房间','Join room');
+let busy = false, pending = false;
+function render() {
+  modes.disabled = busy || pending;
+  create.hidden = modes.elements[1].checked;
+  join.hidden = !create.hidden;
+  submit.disabled = modes.disabled || !room.value.trim();
+  enter.disabled = modes.disabled || !invite.value.trim();
+  document.querySelector('small').textContent = listed.checked
+    ? text('已登录的用户可以在大厅找到此房间。','Signed-in users can find this room in the lobby.')
+    : text('仅持有邀请链接或邀请码的人可以找到此房间。','Only people with the invite link or code can find this room.');
+}
+addEventListener('input', () => { problem.textContent = ''; render(); });
+let initialized = false;
+addEventListener('lune:state', ({detail}) => {
+  if (detail.view === 'background') {
+    if (!initialized) setupScenes();
+    initialized = true;
+  } else {
+    document.querySelector('section').hidden = false;
+    busy = detail.busy;
+    render();
+  }
+});
+addEventListener('submit', async event => {
+  event.preventDefault();
+  if (busy || pending) return;
+  pending = true;
+  render();
+  try {
+    if (event.target === create) await lune.call('room.create', {name:room.value, secret:secret.value, listed:listed.checked});
+    else await lune.call('room.join', {invite:invite.value});
+  } catch (error) { problem.textContent = error.message; }
+  finally { pending = false; render(); }
+});
+render();
+
+const scenes = [
+  ['none', text('默认','Default')],
+  ['moon', text('月下群山','Moonrise'), '#101538','#697bd5','#fffae1','#263267','#101932'],
+  ['dawn', text('日出云海','Sunrise'), '#75466f','#ffb679','#fff2c6','#995878','#402e51'],
+  ['lake', text('青松映湖','Pine lake'), '#103b57','#98dcd2','#f4ffdf','#246879','#0a3546'],
+];
+function landscape([id,,sky,horizon,sun,ridge,shore]) {
+  if (id === 'none') return '';
+  const canvas = document.createElement('canvas');
+  canvas.width = 1600;
+  canvas.height = 1000;
+  const brush = canvas.getContext('2d');
+  const wash = brush.createLinearGradient(0,0,0,1000);
+  wash.addColorStop(0,sky);
+  wash.addColorStop(.57,horizon);
+  wash.addColorStop(1,shore);
+  brush.fillStyle = wash;
+  brush.fillRect(0,0,1600,1000);
+  brush.fillStyle = sun;
+  const light = id === 'dawn' ? 605 : 995;
+  brush.beginPath();
+  brush.arc(light,id === 'dawn' ? 424 : 238,90,0,Math.PI*2);
+  brush.fill();
+  if (id === 'moon') {
+    for (let star = 1; star < 190; star++) brush.fillRect(star*563%1600,star*star*37%433,2,2);
+  }
+  for (let layer = 0; layer < 3; layer++) {
+    brush.fillStyle = layer === 2 ? shore : ridge;
+    brush.globalAlpha = .42 + .27*layer;
+    brush.beginPath();
+    brush.moveTo(0,600);
+    for (let left = 0; left <= 1600; left += 8) {
+      const height = 370 + layer*70 + 65*Math.sin(left/127+layer) + 22*Math.cos(left/35) + 5*Math.sin(left/4);
+      brush.lineTo(left,height);
+    }
+    brush.lineTo(1600,600);
+    brush.fill();
+  }
+  brush.globalAlpha = .45;
+  brush.fillStyle = sun;
+  for (let wave = 1; wave < 100; wave++) {
+    brush.fillRect(light + Math.sin(wave*7)*wave - 32,600+wave*3,65+25*Math.cos(wave),2);
+  }
+  brush.globalAlpha = 1;
+  brush.fillStyle = shore;
+  for (let left = 0; left < 1600; left += 8) {
+    const top = 710 + 290*Math.sin(left/510) + 20*Math.sin(left/63);
+    brush.fillRect(left,top,8,1000-top);
+    if (id === 'lake' && left%40 === 0) {
+      brush.beginPath();
+      brush.moveTo(left-40,top+18);
+      brush.lineTo(left,top-180-75*Math.sin(left));
+      brush.lineTo(left+40,top+18);
+      brush.fill();
+    }
+  }
+  return canvas.toDataURL('image/jpeg',.83);
+}
+async function setupScenes() {
+  const group = document.querySelector('.scenes');
+  const status = document.querySelector('output');
+  group.setAttribute('aria-label',text('观影背景','Viewing background'));
+  document.querySelector('#scenery').hidden = false;
+  let snapshot;
+  const images = scenes.map(landscape);
+  async function display() {
+    const active = Math.max(0,scenes.findIndex(([id]) => id === snapshot.values.background));
+    await lune.call('room.background', images[active]);
+    Array.from(group.children).forEach((button,index) => button.setAttribute('aria-pressed', String(active === index)));
+  }
+  async function load() {
+    snapshot = await lune.call('settings.read');
+    await display();
+  }
+  scenes.forEach(([id,label],index) => {
+    const button = document.createElement('button');
+    button.textContent = label;
+    if (index) button.style.backgroundImage = `linear-gradient(#0004,#0004),url(${images[index]})`;
+    button.onclick = async () => {
+      group.inert = true;
+      status.textContent = '';
+      try {
+        if (!snapshot) await load();
+        snapshot = await lune.call('settings.write', {revision:snapshot.revision,values:{...snapshot.values,background:id}});
+        await display();
+      } catch {
+        status.textContent = text('未保存，请检查最新设置后重试。','Not saved. Check the latest settings and retry.');
+        await load().catch(() => {});
+      } finally { group.inert = false; }
+    };
+    group.append(button);
+  });
+  group.inert = true;
+  try { await load(); }
+  catch { status.textContent = text('读取背景失败，请重试。','Could not load the background. Please retry.'); }
+  finally { group.inert = false; }
+}
+</script>

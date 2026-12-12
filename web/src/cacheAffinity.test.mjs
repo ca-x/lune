@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { rankCachedSources } from './cacheAffinity.ts';
+import { matchesCachedEpisode, rankCachedSources } from './cacheAffinity.ts';
 
 const options = { title: '生化危机：爆发夜', year: '2026', episode: 1, seconds: 120,
   partial: true, quality: 'medium', filterAds: true, fingerprint: false,
@@ -10,6 +10,45 @@ const job = { id: 'cache-a', source: 'a', videoId: '874', title: options.title, 
   part: 1387, parts: 1883, durationSeconds: 1000, playableRanges: [[0, 740]], filterAds: true, currentFilter: true };
 const other = { ...job, id: 'cache-b', source: 'b', videoId: '9' };
 const rank = (jobs, overrides) => rankCachedSources(jobs, { ...options, ...overrides });
+
+test('direct playback rejects stale episode order and reused catalogue IDs', () => {
+  const film = { source: job.source, id: job.videoId, year: job.year, title: job.title, douban_id: 456 };
+  const cached = { ...job, status: 'ready', episodeIdentity: 'label:e2' };
+  assert.equal(matchesCachedEpisode(cached, film, 1, 'label:e2'), true);
+  assert.equal(matchesCachedEpisode(cached, film, 1, 'label:e1'), false);
+  assert.equal(matchesCachedEpisode(cached, film, 1, undefined), false);
+  for (const change of [{year:'2020'}, {title:'Another title'}, {error:'network'}, {doubanId:123}, {superseded:true}]) {
+    assert.equal(matchesCachedEpisode({...cached, ...change}, film, 1, 'label:e2'), false);
+  }
+});
+
+test('prefers uninterrupted playback over total cached percentage', () => {
+  const short = {...job, playableRanges:[[0, 127], [200, 990]]};
+  const long = {...other, playableRanges:[[120, 180]]};
+  const picks = rank([short, long]);
+  assert.deepEqual(picks.map(pick => pick.contiguousSeconds), [60, 7]);
+  assert.equal(picks[0].job.id, other.id);
+});
+
+test('rejects conflicting catalogue identities and ambiguous legacy cross-source selections', () => {
+  const identified = { ...job, doubanId: 1234 };
+  const known = { source: job.source, id: job.videoId, year: job.year, title: job.title };
+  assert.equal(rank([identified], { doubanId: '1234' }).length, 1);
+  assert.equal(rank([identified], { doubanId: 0 }).length, 1);
+  assert.deepEqual(rank([identified], { doubanId: '4321' }), []);
+  assert.deepEqual(rank([identified], { candidates: [{ ...known, douban_id: 4321 }] }), []);
+  const legacy = { ...job, episodeIdentity: null };
+  assert.deepEqual(rank([legacy]), []);
+  assert.equal(rank([legacy], { candidates: [known] }).length, 1);
+});
+
+test('only allows a shorter startup window at the actual end of the film', () => {
+  const tail = { ...job, playableRanges: [[997, 1000]] };
+  assert.equal(rank([tail], { seconds: 998 })[0].contiguousSeconds, 2);
+  assert.deepEqual(rank([tail], { seconds: 1000 }), []);
+  assert.deepEqual(rank([tail], { seconds: -1 }), []);
+  assert.deepEqual(rank([tail], { seconds: Number.NaN }), []);
+});
 
 test('prefers complete copies, then contiguous playback at the seek point, then large partial copies', () => {
   const gap = { ...other, playableRanges: [[200, 930]] };

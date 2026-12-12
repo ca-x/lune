@@ -12,7 +12,7 @@ use sea_orm::{
 };
 use serde_json::{Map, Value};
 
-const SCHEMA_VERSION: u64 = 7;
+const SCHEMA_VERSION: u64 = 8;
 
 pub(crate) async fn connect(url: &str) -> anyhow::Result<DatabaseConnection> {
     let mut options = ConnectOptions::new(url);
@@ -58,17 +58,28 @@ async fn migrate(tx: &DatabaseTransaction) -> Result<(), DbErr> {
         .await?;
     match current.as_ref().map(|row| row.value.as_u64()) {
         Some(Some(SCHEMA_VERSION)) => return Ok(()),
-        Some(Some(6)) => {
-            nas::migrate_browse_projection(tx).await?;
-            return save_setting(tx, "schema_version", &SCHEMA_VERSION.into()).await;
-        }
-        Some(Some(2..=5)) => {}
+        Some(Some(2..=7)) => {}
         None | Some(Some(1)) => migrate_base(tx, &schema).await?,
         _ => return Err(DbErr::Custom("数据库版本不兼容".into())),
     }
-    parental::migrate(tx, &schema).await?;
-    migrate_login_names(tx).await?;
-    nas::migrate_browse_projection(tx).await?;
+    let version = current
+        .and_then(|row| row.value.as_u64())
+        .unwrap_or_default();
+    if version < 6 {
+        parental::migrate(tx, &schema).await?;
+        migrate_login_names(tx).await?;
+    }
+    if version < 7 {
+        nas::migrate_browse_projection(tx).await?;
+    }
+    tx.execute_raw(
+        backend.build(
+            schema
+                .create_table_from_entity(parental::logout::Entity)
+                .if_not_exists(),
+        ),
+    )
+    .await?;
     save_setting(tx, "schema_version", &SCHEMA_VERSION.into()).await
 }
 

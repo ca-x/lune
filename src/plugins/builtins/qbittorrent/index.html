@@ -1,0 +1,240 @@
+<style>
+  [hidden], p:empty { display:none !important }
+  section { display:grid; grid-template-columns:minmax(12rem,.74fr) minmax(0,1.26fr); gap:1rem clamp(1rem,4vw,3.3rem); border-top:1px solid var(--line); padding:1.6rem 0 }
+  h2 { display:flex; align-items:center; gap:.6rem; margin:.3rem 0; font-size:1.15rem; line-height:1.35 }
+  svg { flex:none; width:1.1rem; height:1.1rem; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round }
+  h2 svg { color:var(--accent); width:21px; height:21px }
+  p { margin:.4rem 0 }
+  header p, #hint, small { color:var(--muted); font-size:.88rem; font-weight:450 }
+  article, dialog { border:1px solid var(--line); border-radius:.9rem; padding:clamp(.85rem,2.8vw,1.35rem); background:var(--panel); min-width:0 }
+  article { display:grid; align-content:start; gap:.85rem }
+  article > button { justify-self:start }
+  ul { margin:0; padding:0; list-style:none }
+  li, footer, .actions { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:.55rem }
+  li { justify-content:space-between; gap:.4rem .8rem; padding-block:.7rem }
+  li + li, #connection { border-top:1px solid var(--line) }
+  li:first-child { padding-block-start:0 }
+  li > div:first-child { display:grid; gap:.15rem; min-width:0 }
+  button { display:inline-flex; align-items:center; justify-content:center; min-height:2.6rem; gap:.4rem; font-weight:550 }
+  .icon { border:0; color:var(--accent); background:none; width:2.6rem; border-radius:.6rem }
+  .icon:hover, .secondary:hover { background:var(--soft) }
+  [role=status] { color:var(--accent) }
+  [role=alert], [data-error], .danger { color:var(--issue) }
+  dialog { position:absolute; width:min(30rem, calc(100% - 8px)); max-width:none; max-height:none; margin:.5rem auto; top:0; bottom:auto; color:inherit }
+  dialog::backdrop { background:#0005 }
+  fieldset, form, label { display:grid; gap:.6rem; min-width:0; margin:0; padding:0; border:0 }
+  label { gap:.3rem; font-weight:550 }
+  label:has(input[type=checkbox]) { display:flex; align-items:center; gap:.6rem; font-weight:500; min-height:42px; cursor:pointer }
+  input[type=checkbox] { flex:none; width:1.15rem; height:1.15rem; margin:0; accent-color:var(--accent-fill) }
+  input:not([type=checkbox]) { width:100%; font-weight:400 }
+  #connection { padding-block-start:.9rem }
+  footer { margin-top:.45rem }
+  @media (max-width:640px) { section { grid-template-columns:minmax(0,1fr); gap:.75rem; padding-block:1.1rem } }
+</style>
+<section>
+  <header>
+    <h2><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/></svg><span data-en="Download instances">下载实例</span></h2>
+    <p data-en="Connect qBittorrent and choose which instances other accounts can use.">连接 qBittorrent，管理哪些实例可供其他账号使用。</p>
+  </header>
+  <article>
+    <p id="hint" data-en="Loading download instances…">正在加载下载实例…</p>
+    <p id="problem" role="alert"></p>
+    <button id="retry" type="button" class="secondary" hidden data-en="Retry">重试</button>
+    <ul id="rows" role="list" hidden></ul>
+    <button id="add" type="button" class="secondary"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg><span data-en="Add instance">添加实例</span></button>
+    <p id="feedback" role="status"></p>
+  </article>
+</section>
+<template id="row">
+  <li>
+    <div><strong></strong><small></small></div>
+    <div class="actions">
+      <button class="icon edit" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5 4 4M3 21l5-1L21 7a2.83 2.83 0 0 0-4-4L4 16Z"/></svg></button>
+      <button class="icon remove" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button>
+    </div>
+  </li>
+</template>
+<dialog aria-labelledby="title" id="dialog">
+  <h2 id="title"></h2>
+  <form method="post" autocomplete="off" aria-labelledby="title" novalidate>
+    <p id="confirm"></p>
+    <fieldset id="fields">
+      <label><span data-en="Instance name">实例名称</span><input name="name" maxlength="256" required></label>
+      <label><span data-en="Web UI URL">Web UI 地址</span><input name="endpoint" type="url" maxlength="2048" required autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+      <label><span data-en="Username (optional)">用户名（可选）</span><input name="username" maxlength="256" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+      <label><span data-en="Password">密码</span><input name="password" type="password" autocomplete="new-password" maxlength="4096" aria-describedby="secretHint"></label>
+      <small id="secretHint"></small>
+      <label id="clearLabel"><input type="checkbox" name="clear"><span data-en="Use an empty password">使用空密码</span></label>
+      <label><input type="checkbox" name="enabled" checked><span data-en="Enable this instance">启用此实例</span></label>
+      <label><input type="checkbox" name="shared"><span data-en="Share with all signed-in users">共享给所有登录用户</span></label>
+      <div id="connection">
+        <button class="secondary" type="button" id="test" aria-describedby="status" data-en="Test connection">测试连接</button>
+        <p id="status" role="status"></p>
+      </div>
+    </fieldset>
+    <p id="error" role="alert"></p>
+    <footer><button id="cancel" class="secondary" type="button" data-en="Cancel">取消</button><button id="submit" type="submit"></button></footer>
+  </form>
+</dialog>
+<script>
+  const byId = id => document.getElementById(id);
+  const text = (zh, en) => lune.lang === 'en' ? en : zh;
+  if (lune.lang === 'en') for (const node of document.querySelectorAll('[data-en]')) node.textContent = node.dataset.en;
+  const dialog = byId('dialog'), form = dialog.querySelector('form'), controls = form.elements;
+  const secret = controls.namedItem('password'), address = controls.namedItem('endpoint'), instanceName = controls.namedItem('name');
+  const clear = controls.namedItem('clear'), username = controls.namedItem('username');
+  const check = byId('test'), save = byId('submit'), cancel = byId('cancel'), statusLine = byId('status');
+  const messages = {
+    qbt_auth_rejected: text('qBittorrent 拒绝了认证。请检查用户名和密码。', 'qBittorrent rejected the credentials. Check the username and password.'),
+    qbt_unreachable: text('无法连接 qBittorrent Web UI。请检查地址和网络。', 'Cannot reach the qBittorrent Web UI. Check the address and network.'),
+    qbt_timeout: text('连接超时。请检查网络后重试。', 'The connection timed out. Check the network and try again.'),
+    qbt_adapter_unavailable: text('下载适配器不可用。请检查服务器上的适配器安装。', 'Download adapter unavailable. Check the adapter installation on the server.'),
+    network: text('无法联系 Lune 服务器，请检查网络。', 'Cannot reach the Lune server. Check your network.'),
+  };
+  let current, removing = false, pending = false, conflict = false, testing = false, sequence = 0, previous;
+  window.addEventListener('lune:state', ({ detail }) => {
+    const { instances, error } = detail;
+    byId('problem').textContent = error || '';
+    byId('retry').hidden = !error;
+    byId('hint').textContent = error || instances?.length ? '' : instances
+      ? text('尚未添加下载实例。', 'No download instances configured.') : text('正在加载下载实例…', 'Loading download instances…');
+    const snapshot = JSON.stringify(instances);
+    if (previous === snapshot) return;
+    previous = snapshot;
+    const rows = byId('rows');
+    rows.hidden = !instances?.length;
+    rows.replaceChildren();
+    for (const item of instances || []) {
+      const row = byId('row').content.cloneNode(true);
+      row.querySelector('strong').textContent = item.name;
+      row.querySelector('small').textContent = [item.enabled ? text('已启用', 'Enabled') : text('已停用', 'Disabled'),
+        item.shared ? text('所有登录用户', 'All signed-in users') : text('仅站长', 'Owner only')].join(' · ');
+      const edit = row.querySelector('.edit'), remove = row.querySelector('.remove');
+      edit.setAttribute('aria-label', text('编辑 ', 'Edit ') + item.name);
+      remove.setAttribute('aria-label', text('移除 ', 'Remove ') + item.name);
+      edit.onclick = () => openEditor(item, false);
+      remove.onclick = () => openEditor(item, true);
+      rows.append(row);
+    }
+  });
+  byId('retry').onclick = () => lune.call('instances.refresh').catch(error => byId('problem').textContent = error.message);
+  byId('add').onclick = () => openEditor(undefined, false);
+  function moved() {
+    return current && (address.value.trim() !== current.endpoint || username.value !== current.username);
+  }
+  function update() {
+    byId('fields').disabled = pending || removing;
+    cancel.disabled = pending;
+    save.disabled = pending || conflict;
+    check.disabled = pending || testing || conflict;
+    save.textContent = pending ? text('处理中…', 'Working…') : removing ? text('移除实例', 'Remove instance') : text('保存实例', 'Save instance');
+    secret.disabled = clear.checked;
+    byId('secretHint').hidden = !current;
+    byId('secretHint').textContent = moved() ? text('地址或用户名已变更。请重新输入密码，或选择使用空密码。', 'Address or username changed. Re-enter the password or use an empty password.')
+      : current?.hasPassword ? text('留空保留已保存的密码。', 'Leave blank to keep the saved password.') : text('当前实例未保存密码。', 'This instance has no saved password.');
+  }
+  function clearCheck() {
+    if (testing) lune.call('instances.cancel').catch(() => {});
+    testing = false;
+    sequence++;
+    statusLine.textContent = '';
+    statusLine.removeAttribute('data-error');
+    for (const field of [secret, address, instanceName]) field.setCustomValidity('');
+  }
+  function openEditor(item, remove) {
+    current = item;
+    removing = remove;
+    conflict = false;
+    form.reset();
+    clearCheck();
+    byId('error').textContent = '';
+    byId('feedback').textContent = '';
+    byId('title').textContent = remove ? text('移除下载实例', 'Remove download instance') : item
+      ? text('编辑下载实例', 'Edit download instance') : text('添加下载实例', 'Add download instance');
+    byId('confirm').textContent = remove ? text(`从 Lune 移除「${item.name}」？已提交到该实例的任务将继续运行。`, `Remove ${item.name} from Lune? Tasks already sent to this instance will continue.`) : '';
+    byId('fields').hidden = remove;
+    byId('clearLabel').hidden = !item;
+    save.className = remove ? 'secondary danger' : 'primary';
+    if (item) {
+      instanceName.value = item.name;
+      address.value = item.endpoint;
+      username.value = item.username;
+      controls.namedItem('enabled').checked = item.enabled;
+      controls.namedItem('shared').checked = item.shared;
+    }
+    update();
+    dialog.showModal();
+  }
+  new ResizeObserver(() => {
+    document.body.style.minHeight = dialog.open ? `${dialog.offsetHeight + 20}px` : '';
+  }).observe(dialog);
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = event => { if (pending) event.preventDefault(); };
+  dialog.onclose = () => { clearCheck(); form.reset(); current = undefined; };
+  form.oninput = () => {
+    clearCheck();
+    if (clear.checked) secret.value = '';
+    update();
+  };
+  function validate() {
+    try {
+      const url = new URL(address.value.trim());
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error();
+      address.setCustomValidity('');
+    } catch {
+      address.setCustomValidity(text('请输入 HTTP 或 HTTPS 服务地址，用户名和密码请分别填写。', 'Enter an HTTP or HTTPS base URL. Enter credentials in their own fields.'));
+    }
+    secret.setCustomValidity(moved() && !secret.value && !clear.checked ? text('请重新输入密码，或勾选使用空密码。', 'Re-enter the password or choose to use an empty password.') : '');
+    return address.reportValidity() && secret.reportValidity();
+  }
+  function target() { return { id: current?.id, revision: current?.revision }; }
+  function connection() {
+    return { ...target(), endpoint: address.value.trim(), username: username.value, password: clear.checked ? '' : secret.value || undefined };
+  }
+  check.onclick = async () => {
+    if (pending || testing || conflict || !validate()) return;
+    const request = ++sequence;
+    testing = true;
+    update();
+    statusLine.removeAttribute('data-error');
+    statusLine.textContent = text('正在测试连接…', 'Testing connection…');
+    const result = await lune.call('instances.test', connection()).catch(() => ({ code: 'network' }));
+    if (request !== sequence) return;
+    testing = false;
+    update();
+    statusLine.toggleAttribute('data-error', !result.ok);
+    statusLine.textContent = result.ok ? text('连接成功。', 'Connected successfully.')
+      : [404, 409].includes(result.status) ? text('实例或账号已变更。请关闭此窗口并重新打开。', 'The instance or account has changed. Close and reopen this dialog.')
+      : [401, 403].includes(result.status) ? text('当前账号没有测试此连接的权限。', 'Your account does not have permission to test this connection.')
+      : messages[result.code] || text('连接测试失败。请检查连接设置。', 'Connection test failed. Check the connection settings.');
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (pending || conflict) return;
+    const name = instanceName.value.trim();
+    if (!removing) {
+      instanceName.setCustomValidity(name ? '' : text('请输入实例名称。', 'Enter an instance name.'));
+      if (!instanceName.reportValidity() || !validate()) return;
+    }
+    clearCheck();
+    pending = true;
+    byId('error').textContent = '';
+    update();
+    try {
+      const result = removing ? await lune.call('instances.remove', target())
+        : await lune.call('instances.save', { ...connection(), name, enabled: controls.namedItem('enabled').checked, shared: controls.namedItem('shared').checked });
+      if (result.ok) {
+        byId('feedback').textContent = removing ? text(`已移除「${name}」。`, `Removed ${name}.`) : text(`已保存「${name}」。`, `Saved ${name}.`);
+        dialog.close();
+      } else {
+        conflict = [404, 409].includes(result.status);
+        byId('error').textContent = conflict ? text('实例已变更。请关闭此窗口，查看最新设置后重试。', 'This instance has changed. Close this dialog and review the current settings.') : result.message || messages.network;
+      }
+    } catch (error) {
+      byId('error').textContent = error.message;
+    } finally {
+      pending = false;
+      update();
+    }
+  };
+</script>

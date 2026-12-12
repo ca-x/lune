@@ -9,6 +9,7 @@ fn job(ready: bool, bytes: u64, accessed: u64) -> Job {
         },
         title: "t".into(),
         year: None,
+        douban_id: None,
         episode_identity: None,
         source_name: None,
         automatic: false,
@@ -272,11 +273,38 @@ fn switched_sources_share_only_confirmed_episode_identity() {
     let mut other = job(false, 700, 0);
     other.year = Some("2026".into());
     other.episode_identity = Some("label:e2".into());
-    assert!(other.same_episode(" Ｔ ", Some("2026"), Some("label:e2")));
-    assert!(!other.same_episode("t", Some("2025"), Some("label:e2")));
-    assert!(!other.same_episode("t", None, Some("label:e2")));
-    assert!(!other.same_episode("t", Some("2026"), Some("label:s2e2")));
-    assert!(!other.same_episode("t", Some("2026"), None));
+    assert!(other.same_episode(" Ｔ ", Some("2026"), Some("label:e2"), None));
+    assert!(!other.same_episode("t", Some("2025"), Some("label:e2"), None));
+    assert!(!other.same_episode("t", None, Some("label:e2"), None));
+    assert!(!other.same_episode("t", Some("2026"), Some("label:s2e2"), None));
+    assert!(!other.same_episode("t", Some("2026"), None, None));
+    other.douban_id = Some(123);
+    assert!(other.same_episode("t", Some("2026"), Some("label:e2"), Some(123)));
+    assert!(!other.same_episode("t", Some("2026"), Some("label:e2"), Some(456)));
+}
+
+#[test]
+fn playback_prefers_only_the_selected_usable_job() {
+    let selected = job(true, 10, 1);
+    let mut larger = job(true, 100, 2);
+    larger.selection.source = "alternative".into();
+    let selection = &selected.selection;
+    let mut scope = Scope {
+        playback: true,
+        preferred_cache_id: Some("chosen".into()),
+        ..Default::default()
+    };
+    assert!(
+        selected.preference("chosen", selection, &scope)
+            > larger.preference("other", selection, &scope)
+    );
+    assert!(!larger.preference("chosen", selection, &scope).0);
+    assert!(!job(false, 10, 0).preference("chosen", selection, &scope).0);
+    scope.failed_cache_id = scope.preferred_cache_id.clone();
+    assert!(!selected.preference("chosen", selection, &scope).0);
+    scope.failed_cache_id = None;
+    scope.playback = false;
+    assert!(!selected.preference("chosen", selection, &scope).0);
 }
 
 #[test]

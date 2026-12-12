@@ -713,6 +713,7 @@ impl Catalog {
 
 pub(crate) struct EpisodeAddress {
     pub(crate) year: Option<String>,
+    pub(crate) douban_id: Option<u64>,
     pub(crate) episode_identity: Option<String>,
     pub(crate) title: String,
     pub(crate) source_revision: String,
@@ -803,6 +804,10 @@ pub(crate) async fn episode_address(
         .ok_or_else(|| crate::Error::bad("Episode is unavailable"))?;
     let address = url(address)?;
     Ok(EpisodeAddress {
+        douban_id: video["douban_id"]
+            .as_u64()
+            .or_else(|| video["douban_id"].as_str()?.trim().parse().ok())
+            .filter(|id| (1..=9_007_199_254_740_991).contains(id)),
         year: video["year"]
             .as_str()
             .filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))

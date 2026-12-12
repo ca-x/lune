@@ -22,6 +22,7 @@ export type Site = {
 export type Session = { username: string; admin: boolean; role: string; needsLocalPassword?: boolean };
 export type Film = {
   id: string;
+  douban_id?: string | number;
   title: string;
   poster: string;
   poster_source?: string;

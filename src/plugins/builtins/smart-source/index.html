@@ -1,0 +1,46 @@
+<!doctype html>
+<style>
+  p { margin:0; padding-inline:1rem; color:var(--muted); font-size:.82rem }
+  label { display:flex; align-items:center; padding:.65rem 1rem; gap:.75rem; cursor:pointer; font-weight:550 }
+  label > span { min-width:0; flex:1 }
+  small { display:block; margin-top:.2rem; font-size:.76rem; font-weight:450; color:var(--muted); line-height:1.45 }
+  input { appearance:none; margin:0; flex:none; width:2.55rem; height:1.5rem; border-radius:1rem; border:1.5px solid var(--muted); background:var(--soft); display:flex; align-items:center; padding-inline:.17rem; cursor:pointer }
+  input::after { content:''; width:1rem; height:1rem; border-radius:50%; background:var(--muted) }
+  input:checked { background:var(--accent-fill); border-color:var(--accent-fill); justify-content:flex-end }
+  input:checked::after { background:var(--on-accent) }
+  @media (forced-colors:active) { input { appearance:auto } input::after { display:none } }
+</style>
+<p id="notice"></p>
+<label><span><span id="parallel-name"></span><small id="parallel-hint"></small></span>
+  <input type="checkbox" role="switch" id="parallel" aria-labelledby="parallel-name" aria-describedby="parallel-hint" disabled>
+</label>
+<label><span><span id="mirrors-name"></span><small id="mirrors-hint"></small></span>
+  <input type="checkbox" role="switch" id="mirrors" aria-labelledby="mirrors-name" aria-describedby="mirrors-hint" disabled>
+</label>
+<script>
+  const text = (zh, en) => lune.lang === 'zh' ? zh : en;
+  const notice = document.getElementById('notice');
+  notice.textContent = text('这些偏好保存在当前浏览器。', 'These preferences are saved in this browser.');
+  function bind(key, name, hint, selected) {
+    document.getElementById(`${key}-name`).textContent = name;
+    document.getElementById(`${key}-hint`).textContent = hint;
+    const input = document.getElementById(key);
+    input.checked = selected;
+    input.disabled = false;
+    input.onchange = async () => {
+      try { await lune.call('playback.preference', { key, value: input.checked }); }
+      catch (error) { input.checked = !input.checked; notice.textContent = error.message; }
+    };
+  }
+  function render(state) {
+    const parallel = !state.enabled ? text('开启智能选源后生效。', 'Takes effect when smart source selection is on.')
+      : state.mode !== 'desktop' ? text('当前设备或网络使用省流选源策略。', 'This device or connection uses a low-data selection strategy.') : '';
+    const mirrors = state.support === 'low-data' ? text('当前网络为省流或 2G，镜像已暂停。', 'Mirrors are paused on Data Saver or 2G connections.')
+      : state.support === 'unsupported' ? text('当前浏览器不支持镜像播放所需的媒体能力。', 'This browser lacks the media support needed for mirror playback.') : '';
+    bind('parallel', text('并行准备候选片源', 'Prepare sources in parallel'),
+      text('桌面端遇到慢源时，最多同时准备 4 个候选，可能多用流量。', 'Prepare up to four candidates when a source is slow on desktop. This may use more data.') + ' ' + parallel, state.parallel);
+    bind('mirrors', text('默认使用已验证分段镜像', 'Use verified segment mirrors by default'),
+      text('适用于站长已配置 SHA-256 分段校验的 HLS 剧集。可在播放器的「播放」或「视频下载」中单独选择。', 'Available for HLS episodes with SHA-256 segment verification set up by the site owner. Choose a route per episode in Playback or Video downloads.') + ' ' + mirrors, state.mirrors);
+  }
+  window.addEventListener('lune:state', event => render(event.detail));
+</script>

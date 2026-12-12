@@ -2,7 +2,7 @@ import type { Film } from "./api";
 
 export type SourceCandidate = Pick<
   Film,
-  "id" | "source" | "source_name" | "title" | "year"
+  "id" | "source" | "source_name" | "title" | "year" | "douban_id"
 >;
 
 function normalized(title: string) {
@@ -49,6 +49,7 @@ export function candidateHints(state: unknown): SourceCandidate[] {
           (typeof item.source_name === "string" && item.source_name) ||
           item.source,
         year: typeof item.year === "string" ? item.year : undefined,
+        ...(typeof item.douban_id === "string" || typeof item.douban_id === "number" ? { douban_id: item.douban_id } : {}),
       },
     ];
   });
