@@ -48,6 +48,7 @@ const fixed: Record<string, readonly [string, string]> = {
   "douban-image": ["豆瓣图片加速", "Douban image acceleration"],
   "bangumi-data": ["番组计划资料加速", "Bangumi data acceleration"],
   "bangumi-image": ["番组计划图片加速", "Bangumi image acceleration"],
+  "content-source": ["小果视频源", "Xiaoguo Video Sources"],
   "nas-library": ["本地片库", "Local library"],
   "magnet-player": ["磁力播放", "Magnet player"],
   "watch-together": ["一起看", "Watch together"],
@@ -77,6 +78,7 @@ function settingsPath(plugin: Plugin, owner: boolean) {
     case "hls-ad-filter": return "/hls-ad-filter";
     case "parental-control": return owner ? "/parental-control" : undefined;
     case "remote-backup": return owner && plugin.enabled ? "/admin?section=backup" : undefined;
+    case "content-source": return plugin.enabled ? "/content-source" : undefined;
     case "nas-library": return owner && plugin.enabled ? "/nas?section=connections" : undefined;
     case "qbittorrent":
     case "openlist": return owner && plugin.enabled ? `/downloads?tab=${plugin.id}` : undefined;

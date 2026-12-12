@@ -2,9 +2,11 @@ import { useProviderPoster } from "./useProviderPoster";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type Hls from "hls.js";
 import { Check } from "lucide-react";
-import { safeMedia } from "./api";
+import { useQuery } from "@tanstack/react-query";
+import { api, message, query, safeMedia } from "./api";
+import { signedRelayUrl } from "./smartSources";
 import { useText } from "./preferences";
-import { Problem } from "./ui";
+import { Problem, Waiting } from "./ui";
 import { usePluginEnabled } from "./plugins";
 import { bindHlsChoices, type PlayerAudioTracks } from "./player-tools/mediaChoices";
 import { pausePlayback } from "./player-tools/playbackAudio";
@@ -50,9 +52,52 @@ type Props = {
   renderTools?: RenderPlayerTools;
   adjacent?: AdjacentEpisode;
 };
-export default function Media({
+const resolveEndpoint = "/api/plugins/content-source/play";
+
+export default function Media(props: Props) {
+  // Only content episodes returned by the host may request a playback grant.
+  if (props.streamId?.source.startsWith("content-source:") && !props.childUsername && !props.serverCached) {
+    const path = safeMedia(props.url);
+    const url = path ? new URL(path) : undefined;
+    if (url?.origin === location.origin && url.pathname === resolveEndpoint)
+      return <ContentMedia key={JSON.stringify([props.streamId.account, path])} media={props} marker={url} />;
+  }
+  return <MediaStream {...props} />;
+}
+
+function ContentMedia({media, marker}: {media: Props; marker: URL}) {
+  const t = useText();
+  const {account, source, id} = media.streamId!;
+  const provider = marker.searchParams.get("provider"), rawId = marker.searchParams.get("id");
+  const playlistId = marker.searchParams.get("playlistId"), episodeId = marker.searchParams.get("episodeId");
+  const play = useQuery({
+    queryKey: ["content-play", account, source, id, rawId, playlistId, episodeId],
+    queryFn: async ({signal}) => {
+      if (!provider || `content-source:${provider}` !== source || !rawId || !playlistId || !episodeId)
+        throw new Error(t("剧集地址无效。", "Invalid episode address."));
+      const result = await api<{url: string; format: string}>(query(resolveEndpoint, {expectedUser: account}), {
+        method: "POST", body: JSON.stringify({provider, id: rawId, playlistId, episodeId}), signal, cache: "no-store",
+      });
+      const url = signedRelayUrl(result.url);
+      if (!url) throw new Error(t("播放地址不可用。", "The stream is unavailable."));
+      return {url, format: result.format};
+    },
+    retry: false, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  });
+  const failed = useRef(media.startup?.onFailure ?? media.onFailure);
+  failed.current = media.startup?.onFailure ?? media.onFailure;
+  useEffect(() => { if (play.isError) failed.current?.(); }, [play.isError, play.errorUpdatedAt]);
+  if (play.isFetching) return <Waiting>{t("正在解析播放地址…", "Resolving stream…")}</Waiting>;
+  if (play.isError) return <Problem retry={play.refetch}>{message(play.error)}</Problem>;
+  if (!play.data) return <Waiting />;
+  return <MediaStream {...media} url={play.data.url} relay={undefined} format={play.data.format} renew={() => void play.refetch()} />;
+}
+
+function MediaStream({
   url,
   serverCached = false,
+  format,
+  renew,
   relay,
   localKey,
   preferMse = false,
@@ -81,7 +126,7 @@ export default function Media({
   startup,
   renderTools,
   adjacent,
-}: Props) {
+}: Props & {format?: string; renew?: () => void}) {
   const t = useText(),
     [element, setElement] = useState<HTMLVideoElement | null>(null),
     probe = useRef(startup),
@@ -400,7 +445,7 @@ export default function Media({
     el.addEventListener("error", error);
     window.addEventListener("pagehide", pageHide);
     document.addEventListener("visibilitychange", hide);
-    const isHls = usingLocal ? localFile?.playlist : /\.m3u8(?:$|[?#/])/i.test(src);
+    const isHls = usingLocal ? localFile?.playlist : format === "hls" || /\.m3u8(?:$|[?#/])/i.test(src);
     // Chromium reports "maybe" for HLS without exposing it through MSE, so
     // canPlayType alone would skip hls.js and its buffering, track and relay
     // handling. Only WebKit (Safari, iOS browsers) plays HLS natively.
@@ -551,7 +596,7 @@ export default function Media({
       el.removeAttribute("src");
       el.load();
     };
-  }, [element, url, relay, forceRelay, attempt, live, preferMse, localFile, pendingLocal, usingLocal, verifiedStream]);
+  }, [element, url, relay, forceRelay, attempt, live, format, preferMse, localFile, pendingLocal, usingLocal, verifiedStream]);
   useEffect(() => { applyBuffer.current?.(); }, [strategy]);
   useEffect(() => {
     if (failed) probe.current?.onFailure();
@@ -641,7 +686,7 @@ export default function Media({
         </div>
       )}
       {failed && (
-        <Problem retry={() => retry((n) => n + 1)}>
+        <Problem retry={renew ?? (() => retry((n) => n + 1))}>
           {t(
             "当前视频无法播放。请重试或选择其他来源。",
             "Cannot play this stream. Retry or choose another source.",

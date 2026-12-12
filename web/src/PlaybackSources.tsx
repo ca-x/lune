@@ -1,11 +1,14 @@
 import { useId, useRef, useState } from "react";
 import { useIsMutating, useMutation } from "@tanstack/react-query";
+import { PluginSourceIcon } from "./PluginSourceIcon";
+import { Link } from "react-router-dom";
 import { Switch } from "react-aria-components";
 import { message } from "./api";
 import {
   playbackSourceType,
   setPluginEnabled,
   usePlugins,
+  usePluginEnabled,
   type Plugin,
 } from "./plugins";
 import { useText } from "./preferences";
@@ -46,7 +49,7 @@ function SourceRow({ source, selected, readOnly, onSelect, onToggle }: {
         aria-describedby={`${id}-type`}
       >
         <span className="plugin-label">
-          <span id={`${id}-name`}>{source.name || source.id.split(":")[1]}</span>
+          <span id={`${id}-name`}>{source.name || source.id.split(":")[1]}{source.providerPlugin && <PluginSourceIcon />}</span>
           <small id={`${id}-type`}>{playbackSourceType(source.id)}{source.adult && ` · ${t("成人内容", "Adult content")}`}</small>
         </span>
         <span className="plugin-switch" aria-hidden="true"><i /></span>
@@ -58,6 +61,7 @@ function SourceRow({ source, selected, readOnly, onSelect, onToggle }: {
 export function SourcePreferences({ kind = "playback", standalone = false }: { kind?: "playback" | "iptv"; standalone?: boolean }) {
   const t = useText();
   const { list, user } = usePlugins();
+  const contentSubscriptions = usePluginEnabled("content-source");
   const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
   const saving = useRef(false);
   const mutationKey = ["source-preferences", kind, user];
@@ -97,6 +101,7 @@ export function SourcePreferences({ kind = "playback", standalone = false }: { k
   return (
     <>
     {kind === "playback" && <PersonalSubscriptions key={user} />}
+    {kind === "playback" && contentSubscriptions && <Link className="secondary" to="/content-source">{t("管理小果视频源订阅", "Manage Xiaoguo subscriptions")}</Link>}
     <section className="admin-section playback-preferences">
       <header>
         {(!standalone || kind === "iptv") && <h2>{kind === "iptv" ? t("当前账号的直播源", "Live TV sources for this account") : t("我的播放源", "My playback sources")}</h2>}

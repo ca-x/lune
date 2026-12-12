@@ -2,13 +2,14 @@
 
 mod cache;
 mod cms;
+mod content;
 mod diagnostics;
 mod live;
 mod mirrors;
 pub(crate) mod personal;
 mod plugins;
 mod relay;
-pub(crate) use relay::rewrite_cache_manifest;
+pub(crate) use relay::{content_grant, public_document, rewrite_cache_manifest};
 mod search;
 #[cfg(test)]
 mod tests;
@@ -86,6 +87,7 @@ fn url(value: &str) -> Result<Url> {
 
 #[derive(Default, Clone)]
 pub(crate) struct Source {
+    content: Option<content::Binding>,
     mirrors: Option<Arc<mirrors::Policy>>,
     pub(crate) personal_revision: Option<Arc<str>>,
     pub(crate) key: String,
@@ -100,6 +102,9 @@ pub(crate) struct Source {
     pub(crate) ua: String,
 }
 impl Source {
+    pub(crate) fn provider_plugin(&self) -> Option<&'static str> {
+        self.content.as_ref().map(|_| crate::plugin_market::CONTENT)
+    }
     fn load(value: &Value, names: &[&str], address: &str) -> Vec<Self> {
         let mut sources = Vec::new();
         let Some(entries) = names.iter().find_map(|key| value.get(key)) else {
@@ -119,6 +124,7 @@ impl Source {
             let attr = |k: &str| v[k].as_str().unwrap_or_default().trim().to_owned();
             let name = v["name"].as_str().unwrap_or(key);
             sources.push(Source {
+                content: None,
                 mirrors: None,
                 personal_revision: None,
                 key: key.into(),
@@ -395,7 +401,8 @@ impl Sources {
             .plugins
             .service::<IptvProviders>()?
             .enabled(value, &access, disabled);
-        let personal = personal::sources(state, value, username, &access).await?;
+        let mut personal = personal::sources(state, value, username, &access).await?;
+        personal.extend(content::sources(state, username).await?);
         let version = personal::catalog_version(value, &personal);
         sites.extend(
             personal
@@ -652,6 +659,7 @@ pub(crate) struct Catalog {
     redis: Option<Arc<RedisCache>>,
     slots: Arc<Semaphore>,
     request_budget: Arc<Semaphore>,
+    content_cursors: moka::future::Cache<String, Value>,
     relay: Arc<relay::Relay>,
 }
 impl Default for Catalog {
@@ -662,6 +670,10 @@ impl Default for Catalog {
             slots: Arc::new(Semaphore::new(24)),
             request_budget: Arc::new(Semaphore::new(256)),
             metrics: Default::default(),
+            content_cursors: moka::future::Cache::builder()
+                .max_capacity(2048)
+                .time_to_live(std::time::Duration::from_secs(300))
+                .build(),
             relay: Default::default(),
         }
     }

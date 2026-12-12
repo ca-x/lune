@@ -1,3 +1,4 @@
+import { PluginSourceIcon } from "./PluginSourceIcon";
 import { useEffect, useRef, useState } from "react";
 import {
   Dialog,
@@ -10,7 +11,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, Check, ChevronRight, ListVideo, X } from "lucide-react";
 import { client, message, query, useApi, type Film, type Site, type Session } from "./api";
 import { candidateHints, candidateKey, matchingCandidates, type SourceCandidate } from "./sourceCandidates";
-import { useEnabledSourceKeys, usePluginEnabled } from "./plugins";
+import { useEnabledSourceKeys, usePluginSources, usePluginEnabled } from "./plugins";
 import { rememberSource, selectSmart, useProbeMode, type Measurement, type Probe } from "./smartSources";
 import { useParallelSources, useStreamStrategy } from "./player-tools/parallel";
 import { deliveryGrade, latencyGrade } from "./player-tools/streamPolicy";
@@ -82,6 +83,8 @@ function SourceList({
   close,
   matches,
 }: SwitchProps & { close: () => void; matches: NonNullable<SwitchProps["matches"]> }) {
+  const sources = usePluginSources("playback");
+  const pluginKeys = new Set(sources.data?.filter(s => s.providerPlugin).map(s => s.key));
   const t = useText();
   const nav = useNavigate();
   const location = useLocation();
@@ -222,7 +225,7 @@ function SourceList({
             <ArrowLeft size={16} />
             {t("全部片源", "All sources")}
           </Button>
-          <h3>{selected.source_name}</h3>
+          <h3>{selected.source_name}{pluginKeys.has(selected.source) && <PluginSourceIcon />}</h3>
           {detail.isPending && (
             <ListSkeleton className="picker-episodes picker-episodes-loading" count={5}
               label={t("正在读取剧集…", "Loading episodes…")} />
@@ -264,7 +267,7 @@ function SourceList({
         <section className="picker-body">
           <dl className="source-current">
             <dt>{t("当前片源", "Current source")}</dt>
-            <dd><strong>{film.source_name}</strong><Check size={18} aria-hidden /></dd>
+            <dd><strong>{film.source_name}{pluginKeys.has(film.source) && <PluginSourceIcon />}</strong><Check size={18} aria-hidden /></dd>
           </dl>
           {metrics(film)}
           {options.length > 0 && <>
@@ -293,7 +296,7 @@ function SourceList({
                     onPress={() => select(f)}
                   >
                     <span>
-                      <strong>{f.source_name}</strong>
+                      <strong>{f.source_name}{pluginKeys.has(f.source) && <PluginSourceIcon />}</strong>
                       <small>
                         {f.year?.match(/^\d{4}$/)?.[0]}
                       </small>

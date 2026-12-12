@@ -71,6 +71,16 @@ pub(crate) struct User {
     pub role: &'static str,
 }
 
+pub(crate) async fn allows_personal_subscriptions(
+    db: &impl sea_orm::ConnectionTrait,
+    username: &str,
+) -> Result<bool, Error> {
+    Ok(viewer::Entity::find_by_id(username)
+        .one(db)
+        .await?
+        .is_some_and(|viewer| !viewer.banned && viewer.hash != parental::CHILD_VIEWER))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Credentials {

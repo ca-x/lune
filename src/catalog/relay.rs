@@ -43,9 +43,12 @@ pub(super) enum Feed {
     Vod,
     Live,
     Poster,
+    Content,
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Grant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content: Option<ContentScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mirror: Option<mirrors::Scope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +64,17 @@ struct Grant {
     a: String,
     e: u64,
 }
+#[derive(Serialize, Deserialize, Clone)]
+struct ContentScope {
+    mature: bool,
+    session: String,
+    referer: Option<String>,
+    origin: Option<String>,
+    user_agent: Option<String>,
+    #[serde(default)]
+    playlist: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 struct ChildGrant {
     session: String,
@@ -388,12 +402,16 @@ impl Relay {
                 URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
             )
         };
-        let suffix = target
-            .path()
-            .rsplit('.')
-            .next()
-            .filter(|s| s.len() <= 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .unwrap_or("bin");
+        let suffix = if grant.content.as_ref().is_some_and(|scope| scope.playlist) {
+            "m3u8"
+        } else {
+            target
+                .path()
+                .rsplit('.')
+                .next()
+                .filter(|s| s.len() <= 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+                .unwrap_or("bin")
+        };
         Ok(format!("/api/media/relay/{token}/stream.{suffix}"))
     }
     fn verify(&self, token: &str) -> Result<Vec<u8>> {
@@ -418,6 +436,7 @@ impl Relay {
     }
     fn grant(&self, cfg: &Sources, source: &Source, f: Feed, address: &str) -> Grant {
         Grant {
+            content: None,
             mirror: None,
             child: None,
             personal: source.personal_revision.is_some(),
@@ -435,6 +454,9 @@ impl Relay {
             .unwrap_or_default()
     }
     pub(super) fn vod(&self, cfg: &Sources, site: &Source, mut video: Value) -> Value {
+        if site.content.is_some() {
+            return video;
+        }
         let work = video["id"].as_str().map(str::to_owned);
         let vod_grant = |index, address: &str| {
             let mut grant = self.grant(cfg, site, Feed::Vod, address);
@@ -535,7 +557,7 @@ impl Relay {
     }
 
     pub(super) fn personal_poster(&self, cfg: &Sources, site: &Source, row: &mut Value) {
-        if site.personal_revision.is_some() {
+        if site.content.is_none() && site.personal_revision.is_some() {
             row["poster"] = self
                 .mint(
                     cfg,
@@ -559,8 +581,20 @@ impl Relay {
         &self,
         configured: Option<&Url>,
         ua: &str,
+        target: Url,
+        media_headers: Option<&HeaderMap>,
+    ) -> Result<(Url, reqwest::Response)> {
+        self.request(configured, ua, target, media_headers, None, false)
+            .await
+    }
+    async fn request(
+        &self,
+        configured: Option<&Url>,
+        ua: &str,
         mut target: Url,
         media_headers: Option<&HeaderMap>,
+        content: Option<&ContentScope>,
+        require_https: bool,
     ) -> Result<(Url, reqwest::Response)> {
         let clients = self.clients()?;
         let origins = if media_headers.is_some() {
@@ -572,12 +606,21 @@ impl Relay {
         for _ in 0..=4 {
             if target.password().is_some()
                 || !target.username().is_empty()
+                || (require_https && target.scheme() != "https")
                 || !matches!(target.scheme(), "http" | "https")
             {
                 return Err(DENIED);
             }
             let mut request = origins.for_hop(configured, &target)?.get(target.clone());
             request = request.header(header::USER_AGENT, user_agent(ua));
+            if let Some(scope) = content {
+                if let Some(referer) = &scope.referer {
+                    request = request.header(header::REFERER, referer);
+                }
+                if let Some(origin) = &scope.origin {
+                    request = request.header(header::ORIGIN, origin);
+                }
+            }
             if let Some(headers) = media_headers {
                 request = request.header(header::ACCEPT_ENCODING, "identity");
                 // Rewriting playlist links changes the byte offsets. Ranges only apply to
@@ -654,6 +697,10 @@ impl Relay {
                         None
                     }
                 }),
+                content: grant.content.clone().map(|mut scope| {
+                    scope.playlist = playlist;
+                    scope
+                }),
                 a: resolved.into(),
                 episode: playlist.then(|| grant.episode.clone()).flatten(),
                 ..grant.clone()
@@ -693,6 +740,90 @@ impl Relay {
         }
         Ok(out)
     }
+}
+pub(crate) async fn public_document(
+    state: &AppState,
+    address: &str,
+) -> std::result::Result<(Url, String), crate::Error> {
+    tokio::time::timeout(Duration::from_secs(18), async {
+        let address =
+            Url::parse(address).map_err(|_| crate::Error::bad("Invalid subscription address"))?;
+        if address.scheme() != "https" || !public_http(&address) {
+            return Err(crate::Error::bad("A public HTTPS address is required"));
+        }
+        let (resolved, response) = state
+            .catalog
+            .relay
+            .request(None, "", address, None, None, true)
+            .await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(crate::Error(
+                StatusCode::NOT_FOUND,
+                "Source document missing".into(),
+            ));
+        }
+        if resolved.scheme() != "https" || !response.status().is_success() {
+            return Err(crate::Error::upstream("Content source download failed"));
+        }
+        let mut chunks = response.bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = chunks.next().await {
+            let chunk =
+                chunk.map_err(|_| crate::Error::upstream("Content source download failed"))?;
+            if bytes.len() + chunk.len() > 1024 * 1024 {
+                return Err(crate::Error::bad("Content source document too large"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((
+            resolved,
+            String::from_utf8(bytes)
+                .map_err(|_| crate::Error::bad("Invalid content source document"))?,
+        ))
+    })
+    .await
+    .map_err(|_| crate::Error::upstream("Content source timed out"))?
+}
+
+pub(crate) fn content_grant(
+    state: &AppState,
+    user: &str,
+    session: String,
+    provider: &str,
+    revision: &str,
+    (stream, mature): (&Value, bool),
+) -> std::result::Result<String, crate::Error> {
+    let field = |name: &str| {
+        stream["headers"]
+            .as_object()
+            .and_then(|h| h.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)))
+            .and_then(|(_, v)| v.as_str())
+            .filter(|v| v.len() <= 1024 && HeaderValue::from_str(v).is_ok())
+            .map(str::to_owned)
+    };
+    let address = stream["url"]
+        .as_str()
+        .ok_or_else(|| crate::Error::upstream("Missing playback URL"))?;
+    Ok(state.catalog.relay.sign(&Grant {
+        content: Some(ContentScope {
+            mature,
+            session,
+            referer: field("referer"),
+            origin: field("origin"),
+            user_agent: field("user-agent"),
+            playlist: stream["format"] == "hls",
+        }),
+        mirror: None,
+        child: None,
+        personal: true,
+        episode: None,
+        u: user.into(),
+        s: provider.into(),
+        v: revision.into(),
+        f: Feed::Content,
+        a: address.into(),
+        e: now() + 12 * 60 * 60,
+    })?)
 }
 fn playlist_path(target: &Url) -> bool {
     target
@@ -745,11 +876,38 @@ pub(super) async fn serve(
         (None, None) => {}
         _ => return Err(DENIED),
     }
+    let content_source;
     let source = match grant.f {
+        Feed::Content => {
+            let scope = grant.content.as_ref().ok_or(DENIED)?;
+            if cfg.child.is_some()
+                || crate::account::session_digest(&headers).map_err(|_| DENIED)? != scope.session
+                || !crate::plugin_market::content::permits_grant(
+                    &state,
+                    &cfg.username,
+                    &grant.s,
+                    &grant.v,
+                    scope.mature,
+                )
+                .await
+                .map_err(|_| DENIED)?
+            {
+                return Err(DENIED);
+            }
+            content_source = Source {
+                address: grant.a.clone(),
+                ua: scope.user_agent.clone().unwrap_or_default(),
+                personal_revision: Some(grant.v.clone().into()),
+                ..Default::default()
+            };
+            &content_source
+        }
         Feed::Vod | Feed::Poster => cfg.site(&grant.s)?,
         Feed::Live => cfg.live(&grant.s)?,
     };
-    if grant.v != fingerprint(source) || grant.personal != source.personal_revision.is_some() {
+    if !matches!(grant.f, Feed::Content)
+        && (grant.v != fingerprint(source) || grant.personal != source.personal_revision.is_some())
+    {
         return Err(EXPIRED);
     }
     if matches!(grant.f, Feed::Poster) {
@@ -809,7 +967,14 @@ pub(super) async fn serve(
         return Ok(response);
     }
     let (mut target, mut origin) = relay
-        .response(allowed_origin, &source.ua, url(&grant.a)?, Some(&headers))
+        .request(
+            allowed_origin,
+            &source.ua,
+            url(&grant.a)?,
+            Some(&headers),
+            grant.content.as_ref(),
+            false,
+        )
         .await?;
     let mut content_type = media_type(&origin);
     if headers.contains_key(header::RANGE)
@@ -817,13 +982,21 @@ pub(super) async fn serve(
             origin.status(),
             StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE
         )
-        && is_playlist(&target, &content_type)
+        && (grant.content.as_ref().is_some_and(|s| s.playlist)
+            || is_playlist(&target, &content_type))
     {
         // Extensionless endpoints disclose their type only after the first response.
         // Reclassify every redirect on the retry and never parse a fragment of a playlist.
         drop(origin);
         (target, origin) = relay
-            .response(allowed_origin, &source.ua, target, Some(&HeaderMap::new()))
+            .request(
+                allowed_origin,
+                &source.ua,
+                target,
+                Some(&HeaderMap::new()),
+                grant.content.as_ref(),
+                false,
+            )
             .await?;
         content_type = media_type(&origin);
     }
@@ -831,7 +1004,10 @@ pub(super) async fn serve(
     if !status.is_success() && status != StatusCode::RANGE_NOT_SATISFIABLE {
         return Err(Failure(status, "媒体源请求失败"));
     }
-    let mut response = if status.is_success() && is_playlist(&target, &content_type) {
+    let mut response = if status.is_success()
+        && (grant.content.as_ref().is_some_and(|s| s.playlist)
+            || is_playlist(&target, &content_type))
+    {
         if status == StatusCode::PARTIAL_CONTENT {
             return Err(UPSTREAM);
         }
@@ -1150,6 +1326,7 @@ mod tests {
         let cfg = Sources::new(&config, "viewer");
         let source = cfg.site("a").unwrap();
         let grant = Grant {
+            content: None,
             mirror: None,
             child: None,
             personal: false,

@@ -1,4 +1,5 @@
 //! GitHub is a distribution channel. A pinned LUNE author key authenticates the catalog.
+pub(crate) mod content;
 pub(crate) mod hls;
 mod runtime;
 #[cfg(test)]
@@ -42,6 +43,7 @@ const CATALOG_TIMEOUT: Duration = Duration::from_secs(12);
 const CERT_CONTEXT: &[u8] = b"LUNE plugin repository signing key v1\0";
 const CATALOG_CONTEXT: &[u8] = b"LUNE plugin release catalog v1\0";
 pub(crate) const HLS: &str = "hls-ad-filter";
+pub(crate) const CONTENT: &str = "content-source";
 const PARENTAL: &str = "parental-control";
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
@@ -138,6 +140,7 @@ struct Listing {
 
 #[derive(Clone, Copy)]
 enum Capability {
+    Content,
     Hls,
     Parental,
 }
@@ -147,6 +150,7 @@ impl Capability {
         match id {
             HLS => Some(Self::Hls),
             PARENTAL => Some(Self::Parental),
+            CONTENT => Some(Self::Content),
             _ => None,
         }
     }
@@ -231,7 +235,8 @@ impl Proof {
         }
         let mut ids = std::collections::HashSet::new();
         for entry in &catalog.plugins {
-            if !valid_id(&entry.id)
+            if (entry.id == CONTENT && !matches!(entry.license, Requirement::Professional))
+                || !valid_id(&entry.id)
                 || !ids.insert(&entry.id)
                 || entry.name.is_empty()
                 || entry.name.len() > 160
@@ -638,4 +643,5 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/plugins/market", get(list).post(install))
         .route("/api/plugins/market/{id}", delete(remove))
         .merge(hls::settings::routes())
+        .merge(content::routes())
 }

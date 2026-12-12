@@ -68,6 +68,7 @@ import "./settings.css";
 import "./navigation.css";
 import { DailyArtwork, Startup, useLoginArtwork, useRememberLoginArtwork } from "./DailyArtwork";
 const Plugins = lazy(() => import("./PluginsPage"));
+const ContentSource = lazy(() => import("./ContentSource"));
 const HlsAdSettings = lazy(() => import("./HlsAdSettings"));
 const ParentalControl = lazy(() => import("./ParentalControl"));
 const KidsArea = lazy(() => import("./KidsArea"));
@@ -587,6 +588,7 @@ function App() {
               />
               <Route path="/play" element={<Player />} />
               <Route path="/plugins" element={<Plugins />} />
+              <Route path="/content-source" element={<ContentSource />} />
               <Route path="/hls-ad-filter" element={<HlsAdSettings />} />
               <Route path="/parental-control" element={session.data.role === "owner" ? <ParentalControl /> : (
                 <Problem>{t("仅站长可以管理家长控制。", "Only the site owner can manage parental controls.")}</Problem>

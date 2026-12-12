@@ -235,6 +235,8 @@ async fn main() -> anyhow::Result<()> {
     let tracking = account::tracking::start(state.clone());
     let backups = account::remote_backup::start(state.clone());
     let subscriptions = tokio::spawn(config::refresh_subscriptions(state.clone()));
+    let content_subscriptions =
+        tokio::spawn(plugin_market::content::refresh_subscriptions(state.clone()));
     if let Ok(cache) = state.plugins.service::<player_tools::Cache>()
         && let Err(error) = cache.resume(&state).await
     {
@@ -257,6 +259,7 @@ async fn main() -> anyhow::Result<()> {
             tracking.abort();
             backups.abort();
             subscriptions.abort();
+            content_subscriptions.abort();
             let _ = stop.send(());
             // Live streams can be open indefinitely. Give ordinary writes a chance to finish.
             match tokio::time::timeout(Duration::from_secs(5), server).await {

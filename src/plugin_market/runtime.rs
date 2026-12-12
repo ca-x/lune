@@ -29,6 +29,7 @@ struct Learning {
 type Free = unsafe extern "C" fn(*mut c_char);
 
 enum Function {
+    Content(Transform),
     Hls(Clean),
     Parental(Transform),
     #[cfg(test)]
@@ -64,6 +65,11 @@ impl Module {
                 Capability::Hls => Function::Hls(
                     *library
                         .get(b"plugin_clean_playlist\0")
+                        .map_err(|_| invalid())?,
+                ),
+                Capability::Content => Function::Content(
+                    *library
+                        .get(b"plugin_content_call\0")
                         .map_err(|_| invalid())?,
                 ),
                 Capability::Parental => Function::Parental(
@@ -220,6 +226,16 @@ impl Module {
         self.output(unsafe { clean(input.as_ptr(), base.as_ptr(), data.as_ptr()) })
     }
 
+    pub(super) fn content(&self, request: serde_json::Value) -> Option<serde_json::Value> {
+        let Function::Content(call) = self.function else {
+            return None;
+        };
+        let input = CString::new(serde_json::to_vec(&request).ok()?).ok()?;
+        // SAFETY: the verified module and its input remain alive until the ABI call returns.
+        let result = self.output(unsafe { call(input.as_ptr()) })?;
+        serde_json::from_str(&result).ok()
+    }
+
     pub(crate) fn normalize(&self, value: &str) -> Option<String> {
         match self.function {
             Function::Parental(normalize) => {
@@ -229,7 +245,7 @@ impl Module {
             }
             #[cfg(test)]
             Function::Fixture(normalize) => Some(normalize(value)),
-            Function::Hls(_) => None,
+            Function::Hls(_) | Function::Content(_) => None,
         }
     }
 }
@@ -255,7 +271,7 @@ impl Runtime {
 
     pub(crate) fn load_dir(dir: PathBuf) -> Self {
         let mut installed = HashMap::new();
-        for id in [HLS, PARENTAL] {
+        for id in [HLS, PARENTAL, super::CONTENT] {
             match File::open(dir.join(id)) {
                 Ok(file) => match Self::restore(&dir, id, file) {
                     Ok(entry) => {

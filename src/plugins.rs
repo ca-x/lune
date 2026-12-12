@@ -208,6 +208,8 @@ pub(crate) struct Entry {
     adult: bool,
     #[serde(rename = "downloadManager", skip_serializing_if = "std::ops::Not::not")]
     download_manager: bool,
+    #[serde(rename = "providerPlugin", skip_serializing_if = "Option::is_none")]
+    provider_plugin: Option<&'static str>,
     enabled: bool,
 }
 
@@ -229,6 +231,7 @@ impl Entry {
             name,
             adult: false,
             download_manager: false,
+            provider_plugin: None,
             enabled: true,
         }
     }
@@ -297,6 +300,13 @@ async fn list(
             None,
         ));
     }
+    if user.role != "child" && managed_plugin(&state, crate::plugin_market::CONTENT) {
+        entries.push(Entry::new(
+            crate::plugin_market::CONTENT.into(),
+            Kind::Playback,
+            None,
+        ));
+    }
     if let Some(filter) = crate::plugin_market::module(&state, crate::plugin_market::HLS) {
         entries.push(Entry::new(
             crate::plugin_market::HLS.into(),
@@ -311,11 +321,11 @@ async fn list(
             ));
         }
     }
-    entries.extend(
-        personal
-            .iter()
-            .map(|source| Entry::cms(&source.key, &source.name, source.adult)),
-    );
+    entries.extend(personal.iter().map(|source| {
+        let mut entry = Entry::cms(&source.key, &source.name, source.adult);
+        entry.provider_plugin = source.provider_plugin();
+        entry
+    }));
     for entry in &mut entries {
         entry.enabled = preferences::default_enabled(&entry.id) != exceptions.contains(&entry.id);
     }
@@ -350,16 +360,19 @@ async fn update(
         .iter()
         .any(|e| e.id == choice.id)
         || ((choice.id == crate::plugin_market::HLS
+            || (choice.id == crate::plugin_market::CONTENT && user.role != "child")
             || (choice.id == crate::account::parental::PLUGIN_ID && user.role == "owner"))
             && managed_plugin(&state, &choice.id))
         || (choice.id == crate::plugin_market::hls::OPTION
             && crate::plugin_market::module(&state, crate::plugin_market::HLS)
                 .is_some_and(|filter| filter.supports_learning()));
-    let private_source = if let Some(key) = choice.id.strip_prefix("cms:personal-cms-") {
+    let private_source = if choice.id.starts_with("cms:personal-cms-")
+        || choice.id.starts_with("cms:content-source:")
+    {
         catalog::personal::plugin_sources(&state, &config, &user)
             .await?
             .iter()
-            .any(|source| source.key.strip_prefix("personal-cms-") == Some(key))
+            .any(|source| choice.id.strip_prefix("cms:") == Some(source.key.as_str()))
     } else {
         false
     };

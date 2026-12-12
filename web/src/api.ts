@@ -3,7 +3,7 @@ import { text } from "./preferences";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { clearVideoTasks } from "./player-tools/videoDownloadTasks";
 
-export type Source = { key: string; name: string };
+export type Source = { key: string; name: string; providerPlugin?: string };
 export type Site = {
   providerRoutes?: Partial<import("./providerRoutes").SiteRoutes>;
   viewDefaults?: Partial<import("./viewPreferences").ViewModes>;

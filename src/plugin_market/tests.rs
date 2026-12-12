@@ -651,6 +651,35 @@ async fn public_release_install_relay_and_remove() {
         )
         .await;
     }
+    if let Some(directory) = &bundle {
+        install_from_bundle(&state, directory, "content-source");
+        request(
+            &app,
+            Method::PUT,
+            "/api/plugins",
+            &cookie,
+            json!({"id":"content-source","enabled":true}),
+            StatusCode::OK,
+        )
+        .await;
+        let (body, _) = request(
+            &app,
+            Method::GET,
+            "/api/plugins/content-source",
+            &cookie,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        let summary: Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            summary["presets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == "vod")
+        );
+    }
     let loaded = Runtime::load_dir(plugin_dir.clone());
     assert!(loaded.module(HLS, false).is_none());
     assert_eq!(

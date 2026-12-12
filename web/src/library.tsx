@@ -434,7 +434,7 @@ export function Browse({ admin, site }: { admin: boolean; site: Site }) {
                 )}
                 {sources.data?.map((s) => (
                   <option value={s.key} key={s.key}>
-                    {s.name}
+                    {s.providerPlugin ? `🧩 ${s.name}` : s.name}
                   </option>
                 ))}
               </select>

@@ -16,6 +16,7 @@ export type Plugin = {
   kind: PluginKind;
   name?: string;
   downloadManager?: boolean;
+  providerPlugin?: string;
   adult?: boolean;
   enabled: boolean;
 };
@@ -23,6 +24,7 @@ type Catalog = { plugins: Plugin[]; configVersion?: string; checkingCmsAccess?: 
 type Change = Pick<Plugin, "id" | "enabled">;
 type SourceKind = "playback" | "iptv" | "emby";
 export function playbackSourceType(id: string) {
+  if (id.startsWith("cms:content-source:")) return "小果视频源";
   if (id.startsWith("cms:")) return "CMS";
   if (id.startsWith("emby:")) return "Emby";
   if (id.startsWith("iptv:")) return "IPTV";
@@ -40,6 +42,7 @@ const channel =
 function related(key: QueryKey, id: string, user: string) {
   const [group, second, third] = key;
   if (typeof group !== "string") return false;
+  if (id === "content-source") return group === "/api/plugins/content-source" && second === user;
   if (id === "remote-backup") return group === "/api/admin/remote-backups" && second === user;
   if (id === "qbittorrent") return second === user && (group === "download-providers" || group === "download-instances");
   if (id === "openlist") return second === user && ["download-providers", "file-library", "openlist-settings"].includes(group);
@@ -95,6 +98,7 @@ function related(key: QueryKey, id: string, user: string) {
 function applyChange(user: string, change: Change, local: boolean) {
   if (activeUser() !== user) return;
   const queryKey = listKey(user);
+  const contentIds = change.id === "content-source" ? (client.getQueryData<Catalog>(queryKey)?.plugins ?? []).filter(p => p.id.startsWith("cms:content-source:")).map(p => p.id) : [];
   void client.cancelQueries({ queryKey }, { revert: false });
   // A remote enable is verified against the server before it grants access.
   if (local || !change.enabled)
@@ -104,19 +108,19 @@ function applyChange(user: string, change: Change, local: boolean) {
         previous && {
           ...previous,
           plugins: previous.plugins.map((p) =>
-            p.id === change.id ? { ...p, enabled: change.enabled } : p,
+            p.id === change.id || (!change.enabled && contentIds.includes(p.id)) ? { ...p, enabled: change.enabled } : p,
           ),
         },
     );
   const predicate = (q: { queryKey: QueryKey }) =>
-    related(q.queryKey, change.id, user);
+    related(q.queryKey, change.id, user) || contentIds.some(id => related(q.queryKey, id, user));
   if (change.id === "ai-recommend")
     void client.resetQueries({ queryKey: ["/api/discovery/providers", user] });
   if (["nas-library", "douban-catalog", "remote-backup", "qbittorrent", "resource-search", "magnet-player", "dropbox", "pan123"].includes(change.id)) {
     void client.cancelQueries({ predicate }, { revert: false });
     client.removeQueries({ predicate });
     if (change.id === "douban-catalog") void client.resetQueries({queryKey: ["/api/discovery/providers"]});
-  } else if (change.id.startsWith("cms:")) {
+  } else if (change.id.startsWith("cms:") || change.id === "content-source") {
     // Invalidation leaves old rows visible while a refetch is pending or offline.
     client.removeQueries({ predicate: q => !q.getObserversCount() && predicate(q) });
     void client.resetQueries({ predicate });
@@ -233,6 +237,7 @@ function useCatalog(user: string, child: boolean) {
         .map((p) => ({
           key: p.id.slice(prefix.length),
           name: p.name || p.id.slice(prefix.length),
+          providerPlugin: p.providerPlugin,
         }));
       return {
         sources,

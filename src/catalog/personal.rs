@@ -296,13 +296,15 @@ pub(crate) async fn plugin_sources(
     if user.role == "child" {
         return Ok(vec![]);
     }
-    sources(
+    let mut rows = sources(
         state,
         config,
         &user.username,
         &SourceAccess::new(config, &user.username),
     )
-    .await
+    .await?;
+    rows.extend(super::content::sources(state, &user.username).await?);
+    Ok(rows)
 }
 
 async fn list(

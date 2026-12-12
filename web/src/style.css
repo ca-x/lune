@@ -1712,3 +1712,5 @@ html:lang(en) .brand {
 }
 
 .unavailable-film .poster-play { display: none; }
+
+.source-plugin-icon { display: inline-flex; margin-inline-start: .35em; vertical-align: -.12em; color: currentColor; }

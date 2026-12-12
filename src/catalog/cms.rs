@@ -339,12 +339,16 @@ fn basic(site: &Source, item: &Value) -> Option<Value> {
     if id.is_empty() || title.is_empty() {
         return None;
     }
-    let poster = Url::parse(&site.address)
-        .ok()
-        .and_then(|base| {
-            ["vod_pic", "pic", "poster", "cover", "vod_pic_thumb"]
-                .iter()
-                .find_map(|key| poster_url(item[*key].as_str()?, &base))
+    let base = Url::parse(&site.address).ok();
+    let poster = ["vod_pic", "pic", "poster", "cover", "vod_pic_thumb"]
+        .iter()
+        .find_map(|key| {
+            let raw = item[*key].as_str().or_else(|| item[*key]["url"].as_str())?;
+            if let Some(base) = &base {
+                poster_url(raw, base)
+            } else {
+                poster_url(raw, &Url::parse(raw).ok()?)
+            }
         })
         .unwrap_or_default();
     Some(
@@ -385,7 +389,7 @@ pub(super) fn video(site: &Source, item: &Value, detail: bool) -> Option<Value> 
     let mut result = basic(site, item)?;
     let content = text(item, &["vod_content"]);
     let (mut urls, titles) = playback(item["vod_play_url"].as_str().unwrap_or_default());
-    if urls.is_empty() {
+    if urls.is_empty() && site.content.is_none() {
         if !detail {
             return None;
         }
@@ -464,6 +468,9 @@ pub(super) async fn payload(
     ttl: Duration,
     params: &[(&str, &str)],
 ) -> Result<Value> {
+    if site.content.is_some() {
+        return super::content::payload(state, site, params).await;
+    }
     let document = state
         .catalog
         .fetch(
@@ -726,7 +733,9 @@ pub(super) async fn detail(
     let site = cfg
         .site(field(&query, "source")?)
         .map_err(|_| Failure(StatusCode::BAD_REQUEST, "无效的API来源"))?;
-    if let Some(title) = query.get("title").filter(|s| !s.trim().is_empty()) {
+    if site.content.is_none()
+        && let Some(title) = query.get("title").filter(|s| !s.trim().is_empty())
+    {
         cfg.check_search(title)?;
         if cfg.include_adult_categories(site)
             && let Ok((rows, _)) = page(&state, site, cfg.ttl, title.trim(), 1).await
@@ -812,6 +821,9 @@ pub(super) async fn api_detail(
     ttl: Duration,
     id: &str,
 ) -> Result<Value> {
+    if site.content.is_some() {
+        return super::content::detail(state, site, id).await;
+    }
     let data = payload(state, site, ttl, &[("ac", "videolist"), ("ids", id)]).await?;
     items(&data)
         .iter()
