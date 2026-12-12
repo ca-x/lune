@@ -4,7 +4,6 @@ import { ArrowUpRight, CircleCheck } from "lucide-react";
 import type { PlayerToolsProps, Text } from "../PlayerTools";
 import { usePluginEnabled } from "../plugins";
 import {
-  cachePercent,
   cacheProgressLabel,
   cacheProblem,
   matchesCacheAdFilter, useCacheAdFilter,
@@ -72,7 +71,28 @@ function mib(bytes: number) {
   return `${(bytes / 1048576).toFixed(1)} MiB`;
 }
 
-export function CacheFeedback({ job, t }: { job: CacheJob; t: Text }) {
+type EpisodeJob = Extract<CacheJob, { bytes: number }>;
+
+function progress(job: EpisodeJob) {
+  const ratio = job.total ? job.bytes / job.total : job.parts ? job.part / job.parts : undefined;
+  return ratio === undefined ? undefined : Math.min(99, Math.floor(100 * ratio));
+}
+
+function CacheSpeed({ bytes, sampledAt }: { bytes: number; sampledAt: number }) {
+  const previous = useRef({ bytes, sampledAt });
+  const [rate, setRate] = useState<number>();
+  useEffect(() => {
+    const elapsed = sampledAt - previous.current.sampledAt;
+    if (!elapsed) return;
+    const delta = bytes - previous.current.bytes;
+    previous.current = { bytes, sampledAt };
+    setRate(elapsed > 0 && elapsed <= 10000 && delta >= 0 ? delta * 1000 / elapsed : undefined);
+  }, [bytes, sampledAt]);
+  if (rate === undefined) return null;
+  return <span className="pt-cache-speed">{rate >= 1048576 ? mib(rate) : `${Math.round(rate / 1024)} KiB`}/s</span>;
+}
+
+function CacheFeedback({ job, t, sampledAt }: { job: CacheJob; t: Text; sampledAt: number }) {
   if (!("bytes" in job)) {
     return (
       <p role="status">
@@ -82,12 +102,12 @@ export function CacheFeedback({ job, t }: { job: CacheJob; t: Text }) {
       </p>
     );
   }
-  const percent = cachePercent(job);
+  const percent = progress(job);
   const label =
     job.status === "ready"
       ? t("已缓存，可直接播放。", "Cached. Playback starts immediately.")
       : job.status === "running"
-        ? t("正在缓存…", "Caching…")
+        ? t(`正在缓存第 ${job.episode} 集`, `Caching episode ${job.episode}`)
         : job.status === "queued"
           ? t("已排队，等待前面的任务完成。", "Queued behind the episode that is caching now.")
         : job.error
@@ -95,9 +115,12 @@ export function CacheFeedback({ job, t }: { job: CacheJob; t: Text }) {
           : t("已暂停，可继续。", "Paused. You can resume.");
   return (
     <>
-      <p role="status">{label}</p>
+      <div className="pt-cache-actions">
+        <p role="status">{label}</p>
+        {job.status === "running" && <CacheSpeed key={job.id} bytes={job.bytes} sampledAt={sampledAt} />}
+      </div>
       {(job.status === "running" || job.status === "queued") && (
-        <div className="pt-transfer">
+        <div className="pt-transfer pt-cache-progress">
           <progress
             aria-label={t("缓存进度", "Cache progress")}
             max={100}
@@ -233,6 +256,9 @@ export function OfflinePanel({
               const job = jobFor(n);
               const state = cacheState(job);
               const label = t(`第 ${n} 集`, `Episode ${n}`);
+              const percent = job?.status === "running" && "bytes" in job ? progress(job) : undefined;
+              const detail = state === "active" ? t("缓存中", "Caching") + (percent === undefined ? "" : ` ${percent}%`)
+                : state === "queued" ? t("排队中", "Queued") : state === "failed" ? t("失败", "Failed") : undefined;
               return (
                 <button
                   key={n}
@@ -241,20 +267,14 @@ export function OfflinePanel({
                   data-state={state}
                   aria-pressed={selected.has(n)}
                   aria-label={label}
-                  aria-describedby={state === "done" ? statusId : undefined}
-                  title={state === "done" ? cachedLabel : undefined}
+                  aria-describedby={state === "done" ? statusId : detail ? `${statusId}-${n}` : undefined}
+                  title={state === "done" ? cachedLabel : detail}
                   onClick={() => toggle(n)}
                 >
+                  {percent !== undefined && <span aria-hidden className="pt-water" style={{ transform: `translateY(${100 - percent}%)` }} />}
                   <span>{String(n).padStart(2, "0")}</span>
-                  {state === "active" && job && "bytes" in job ? (
-                    <small>{cacheProgressLabel(job)}</small>
-                  ) : state === "queued" ? (
-                    <small>{t("排队中", "Queued")}</small>
-                  ) : state === "done" ? (
-                    <CircleCheck className="pt-episode-cached" size={14} aria-hidden />
-                  ) : state === "failed" ? (
-                    <small>{t("失败", "Failed")}</small>
-                  ) : null}
+                  {detail && <small id={`${statusId}-${n}`}>{percent === undefined ? detail : `${percent}%`}</small>}
+                  {state === "done" && <CircleCheck className="pt-episode-cached" size={14} aria-hidden />}
                 </button>
               );
             })}
@@ -295,7 +315,7 @@ export function OfflinePanel({
           {status === "failed" && error != null && (
             <p role="status">{cacheProblem(error, t)}</p>
           )}
-          {running && "bytes" in running && <CacheFeedback job={running} t={t} />}
+          {running && !query.isError && <CacheFeedback key={`${account}:${running.id}`} job={running} t={t} sampledAt={query.dataUpdatedAt} />}
           {query.isError && <p role="status">{cacheProblem(query.error, t)}</p>}
         </div>
       </section>

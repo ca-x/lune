@@ -120,7 +120,7 @@ def verify_playback(app, upstream, page):
     print('PASS verified mirror playback, paused position and override reset', flush=True)
 
 
-def submit(app, page, zh):
+def open_downloads(app, page, zh):
     page.goto(app.client.origin + '/play?source=verified&id=71&episode=1')
     page.locator('.art-video-player').hover()
     compact = page.locator('.art-lune-compact-settings')
@@ -131,6 +131,34 @@ def submit(app, page, zh):
         page.get_by_role('button', name='下载' if zh else 'Downloads', exact=True).press('Enter')
     else:
         page.get_by_role('button', name='视频下载' if zh else 'Video downloads', exact=True).press('Enter')
+
+
+def check_progress(app, page, zh):
+    data = app.client.json('/api/video-cache?' + urlencode({'expectedUser': app.owner}))
+    job = next(item for item in data['jobs'] if item['episode'] == 1)
+    job.update(status='running', part=1132, parts=1133, total=None)
+
+    def sample(route):
+        job['bytes'] += 1048576
+        route.fulfill(json=data)
+
+    page.route('**/api/video-cache?*', sample)
+    open_downloads(app, page, zh)
+    active = page.locator('.pt-episode[data-state=active]')
+    expect(active.locator('small')).to_have_text('99%')
+    expect(page.locator('.pt-cache-progress')).to_contain_text('1132/1133')
+    expect(page.locator('.pt-cache-speed')).to_contain_text('iB/s')
+    assert active.locator('small').evaluate('el => el.offsetWidth <= el.parentElement.clientWidth')
+    page.emulate_media(reduced_motion='reduce')
+    assert active.locator('.pt-water').evaluate("el => getComputedStyle(el, '::before').animationName === 'none'")
+    job['status'] = 'ready'
+    expect(page.locator('.pt-episode[data-state=done]')).to_have_count(2)
+    expect(page.locator('.pt-cache-speed')).to_have_count(0)
+    print('PASS cache water level, speed, reduced motion and completion', flush=True)
+
+
+def submit(app, page, zh):
+    open_downloads(app, page, zh)
     save = page.get_by_role('button', name='缓存所选' if zh else 'Cache selected', exact=True)
     page.get_by_role('button', name='清空选择' if zh else 'Clear selection', exact=True).press('Enter')
     expect(save).to_be_disabled()
@@ -182,6 +210,7 @@ def run(app, upstream, browser, options, chunks):
             else:
                 first_ids = ids
                 print('PASS HLS and MP4 complete after page close with byte-identical assets', flush=True)
+            check_progress(app, context.new_page(), zh)
             assert not errors, errors
         finally:
             context.close()

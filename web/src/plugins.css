@@ -334,6 +334,24 @@
 .market-network button {
   justify-self: start;
 }
+.market-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.875rem;
+}
+.market-picker button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+}
+.market-picker span,
+.market-network .market-file-hint {
+  color: var(--muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
 
 .market-transfer { grid-column: 1 / -1; display:grid; gap:.35rem; min-width:0; }
 .market-transfer progress { width:100%; accent-color:var(--accent); }

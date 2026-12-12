@@ -12,7 +12,7 @@ use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
     http::HeaderMap,
-    routing::{delete, get},
+    routing::{delete, get, post},
 };
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use futures_util::{StreamExt, stream};
@@ -315,25 +315,29 @@ impl Network {
                 return Err(Error::bad("Maximum 12 servers per list"));
             }
             for item in list.iter_mut() {
-                let url =
-                    url::Url::parse(item.trim()).map_err(|_| Error::bad("Invalid proxy URL"))?;
-                if !url.has_host()
-                    || item.len() > 2048
-                    || url.query().is_some()
-                    || url.fragment().is_some()
-                    || !(url.scheme() == "https" || !mirror && url.scheme() == "http")
-                    || (mirror && url.authority().contains('@'))
-                    || (!mirror && url.path() != "/")
-                {
-                    return Err(Error::bad("Invalid proxy URL"));
-                }
-                *item = url.as_str().trim_end_matches('/').to_owned();
+                *item = normalize_address(item, mirror)?;
             }
             let mut seen = std::collections::HashSet::new();
             list.retain(|v| seen.insert(v.clone()));
         }
         Ok(())
     }
+}
+
+fn normalize_address(item: &str, mirror: bool) -> Result<String, Error> {
+    let url = url::Url::parse(item.trim()).map_err(|_| Error::bad("Invalid proxy URL"))?;
+    if !url.has_host()
+        || item.len() > 2048
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !(url.scheme() == "https"
+            || !mirror && matches!(url.scheme(), "http" | "socks5" | "socks5h"))
+        || (mirror && url.authority().contains('@'))
+        || (!mirror && !matches!(url.path(), "" | "/"))
+    {
+        return Err(Error::bad("Invalid proxy URL"));
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 async fn read_network(
     State(state): State<AppState>,
@@ -361,6 +365,61 @@ async fn write_network(
     TOPIC_INDEX.expire().await;
     Ok(Json(network))
 }
+fn proxy_client(address: &str) -> Result<reqwest::Client, Error> {
+    let proxy = reqwest::Proxy::all(address).map_err(|_| Error::bad("Invalid download proxy"))?;
+    market_builder()
+        .proxy(proxy)
+        .build()
+        .map_err(Error::internal)
+}
+
+async fn probe(address: String, mirror: bool) -> Option<u64> {
+    const TARGET: &str = "https://www.cloudflare.com/cdn-cgi/trace";
+    let (client, url) = if mirror {
+        (HTTP.clone(), mirror_asset(&address, TARGET))
+    } else {
+        (proxy_client(&address).ok()?, TARGET.to_owned())
+    };
+    let started = Instant::now();
+    let bytes = timeout(
+        Duration::from_secs(8),
+        fetch_with(&client, &url, 4096, None),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let trace = std::str::from_utf8(&bytes).ok()?;
+    (trace.lines().any(|line| line == "h=www.cloudflare.com")
+        && trace.lines().any(|line| line.starts_with("colo=")))
+    .then(|| started.elapsed().as_millis() as u64)
+}
+
+#[derive(Deserialize)]
+struct ProbeList {
+    mirror: bool,
+    addresses: Vec<String>,
+}
+
+async fn test_network(
+    Extension(user): Extension<User>,
+    Query(check): Query<ViewerCheck>,
+    Json(input): Json<ProbeList>,
+) -> Result<Json<Vec<Option<u64>>>, Error> {
+    manage(&user, &check)?;
+    if !(1..=12).contains(&input.addresses.len()) {
+        return Err(Error::bad("Expected 1 to 12 servers"));
+    }
+    let results = stream::iter(input.addresses)
+        .map(|address| async move {
+            let address = normalize_address(&address, input.mirror).ok()?;
+            probe(address, input.mirror).await
+        })
+        .buffered(4)
+        .collect()
+        .await;
+    Ok(Json(results))
+}
+
 async fn fetch(network: &Network, url: &str, limit: usize) -> Result<Vec<u8>, Error> {
     fetch_tracked(network, url, limit, None).await
 }
@@ -398,11 +457,7 @@ async fn fetch_tracked(
         }
     }
     for proxy in &network.download {
-        let proxy = reqwest::Proxy::all(proxy).map_err(|_| Error::bad("Invalid download proxy"))?;
-        let client = market_builder()
-            .proxy(proxy)
-            .build()
-            .map_err(Error::internal)?;
+        let client = proxy_client(proxy)?;
         if let Ok(bytes) = fetch_with(&client, url, limit, progress).await {
             return Ok(bytes);
         }
@@ -837,6 +892,7 @@ pub(crate) fn routes() -> Router<AppState> {
             get(read_network).put(write_network),
         )
         .route("/api/plugins/market/{id}", delete(remove))
+        .route("/api/plugins/market/network/test", post(test_network))
         .merge(transfer::routes())
         .merge(hls::settings::routes())
         .merge(content::routes())

@@ -1,6 +1,6 @@
 [package]
 name = "lune"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 rust-version = "1.95"
 description = "Self-hosted video library with an embedded React client"
@@ -45,7 +45,7 @@ openidconnect = "4"
 mime_guess = "2"
 rand = "0.8"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "rustls-tls-native-roots", "gzip", "brotli"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "socks", "rustls-tls", "rustls-tls-native-roots", "gzip", "brotli"] }
 roxmltree = "0.21"
 rust-embed = { version = "8", features = ["debug-embed", "interpolate-folder-path"] }
 sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "with-json"] }

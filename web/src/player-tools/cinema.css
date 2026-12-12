@@ -393,7 +393,8 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
   pointer-events: auto;
 }
 .cinema-stage:is([data-web-fullscreen], :fullscreen):has(.art-lune-screen-lock) .cinema-heading {
-  inset-inline-end: calc(var(--cinema-lock-end) + var(--cinema-lock-size) + 0.5rem);
+  padding-inline-end: calc(var(--cinema-lock-end) + var(--cinema-lock-size) + 0.5rem);
+  pointer-events: none;
 }
 @media (any-hover: hover) {
   .cinema-stage:is([data-web-fullscreen], :fullscreen) .cinema-heading { pointer-events: auto; }

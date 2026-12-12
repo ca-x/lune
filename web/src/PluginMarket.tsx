@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button, Dialog, DialogTrigger, Popover, Tooltip, TooltipTrigger } from "react-aria-components";
-import { ArrowDownToLine, ArrowUpCircle, Check, LockKeyhole, LockKeyholeOpen, RefreshCw, Search, ShieldCheck, Trash2, Tv } from "lucide-react";
+import { ArrowDownToLine, ArrowUpCircle, Check, FileUp, LockKeyhole, LockKeyholeOpen, RefreshCw, Search, ShieldCheck, Trash2, Tv } from "lucide-react";
 import { ApiError, api, client, message, query } from "./api";
 import { useText } from "./preferences";
 import { refreshPluginCatalog } from "./plugins";
@@ -25,6 +25,30 @@ type Release = {
   update_available: boolean;
 };
 type Network = { download: string[]; githubRelease: string[] };
+function ProxyTest({ user, addresses, mirror = false }: { user: string; addresses: string[]; mirror?: boolean }) {
+  const t = useText();
+  const test = useMutation({
+    mutationFn: () => api<(number | null)[]>(query(`${endpoint}/network/test`, { expectedUser: user }), {
+      method: "POST",
+      body: JSON.stringify({ addresses, mirror }),
+    }),
+  });
+  return <div>
+    <button type="button" className="secondary" disabled={!addresses.length || addresses.length > 12 || test.isPending}
+      onClick={() => test.mutate()}>
+      {test.isPending ? t("正在测试…", "Testing…") : mirror ? t("测试加速代理", "Test mirrors") : t("测试下载代理", "Test download proxies")}
+    </button>
+    {addresses.length > 12 && <Problem>{t("最多 12 个地址", "Up to 12 addresses")}</Problem>}
+    <div role="status">
+      {test.data?.map((ms, index) => <div key={index}>
+        {t(`第 ${index + 1} 个地址`, `Server ${index + 1}`)} · {ms === null ? t("测试失败", "Test failed") : `${ms} ms`}
+      </div>)}
+      {mirror && test.data?.includes(null) && t("部分加速代理只允许 GitHub，测试失败不代表无法下载插件。", "GitHub-only mirrors may block Cloudflare but still work for downloads.")}
+    </div>
+    {test.isError && <Problem>{message(test.error)}</Problem>}
+  </div>;
+}
+
 function NetworkSettings({
   user,
   network,
@@ -67,8 +91,8 @@ function NetworkSettings({
       >
         <p>
           {t(
-            "每行一个服务器。下载代理使用 HTTP 或 HTTPS 正向代理；GitHub Release 加速地址使用 HTTPS 前缀。加速地址可以带 /https://github.com。插件包先尝试加速地址，再按顺序尝试下载代理，最后直连。",
-            "Enter one server per line. Use HTTP or HTTPS forward proxies for downloads and HTTPS URL prefixes for GitHub release mirrors. Release assets try mirrors first, then download proxies, then a direct connection.",
+            "每行一个地址。下载代理支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H。GitHub 加速地址使用 HTTPS 前缀，可带 /https://github.com。下载时先尝试加速地址，再按顺序尝试下载代理，最后直连。测试通过各地址访问 Cloudflare，不保存设置。",
+            "One address per line. Downloads support HTTP, HTTPS, SOCKS5 and SOCKS5H. Release assets try HTTPS mirror prefixes first, then download proxies, then a direct connection. Tests contact Cloudflare through each address without saving changes.",
           )}
         </p>
         <label>
@@ -76,12 +100,14 @@ function NetworkSettings({
           <textarea
             rows={3}
             value={download}
+            placeholder="socks5://127.0.0.1:1080"
             onChange={(e) => {
               save.reset();
               setDownload(e.target.value);
             }}
           />
         </label>
+        <ProxyTest key={`download:${download}`} user={user} addresses={lines(download)} />
         <label>
           {t("GitHub Release 加速代理", "GitHub release mirrors")}
           <textarea
@@ -93,6 +119,7 @@ function NetworkSettings({
             }}
           />
         </label>
+        <ProxyTest key={`mirror:${release}`} user={user} addresses={lines(release)} mirror />
         <button className="secondary" disabled={save.isPending}>
           {t("保存代理设置", "Save proxy settings")}
         </button>
@@ -197,9 +224,13 @@ function ManualInstall({
           if (ready) upload.mutate();
         }}
       >
-        <label>
-          {t("选择发行文件", "Choose release files")}
+        <div className="market-picker">
+          <button type="button" className="secondary" disabled={upload.isPending} onClick={() => input.current?.click()}>
+            <FileUp size={18} aria-hidden />
+            {files.length ? t("重新选择", "Choose again") : t("选择发行文件", "Choose release files")}
+          </button>
           <input
+            hidden
             ref={input}
             type="file"
             multiple
@@ -210,13 +241,17 @@ function ManualInstall({
               setFiles(Array.from(e.target.files ?? []));
             }}
           />
-        </label>
-        <p>
+          <span role="status">
+            {files.length === 0 ? t("一次选择 5 个文件", "Select 5 files together") : files.length === 1 ? files[0].name :
+              t(`已选 ${files.length} 个文件`, `${files.length} files selected`)}
+          </span>
+        </div>
+        <p className="market-file-hint">
           {t(
-            "同时选择与服务器架构匹配的 .so 文件，以及同一发行版的以下四个文件。",
-            "Select the .so for this server and the following four files from the same release.",
-          )}{" "}
-          {required.join("、")}
+            "选择与服务器架构匹配的 .so 文件和同一版本的四个签名相关文件：",
+            "Choose the .so for this server and these four files from the same release:",
+          )}
+          <br />{required.join(t("、", ", "))}
         </p>
         <button className="secondary" disabled={!ready || upload.isPending}>
           {upload.isPending

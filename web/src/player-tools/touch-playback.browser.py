@@ -245,6 +245,7 @@ def exercise_fullscreen(browser, origin, clip, mode):
     feedback = stage.locator(".art-lune-touch-feedback")
     lock = stage.get_by_role("button", name="Enable input lock", exact=True)
     expect(lock).to_be_visible()
+    expect(lock).to_have_css("background-color", "rgba(0, 0, 0, 0)")
     if bridge:
         button = lock.bounding_box()
         assert button and button["y"] >= 61 and button["x"] + button["width"] <= 330
@@ -357,18 +358,14 @@ def desktop_screen_lock(browser, origin, clip):
         expect(fullscreen).to_have_attribute("aria-pressed", "true")
         heading.hover()
         expect(heading).to_have_css("opacity", "1")
-        lock = stage.get_by_role("button", name="Enable input lock", exact=True)
-        lock.click()
-        expect(stage.locator(".art-lock-on")).to_have_count(1)
-        heading.hover()
-        stage.get_by_role("button", name="Disable input lock", exact=True).click()
-        expect(stage.locator(".art-lock-on")).to_have_count(0)
+        expect(stage.locator(".art-lune-screen-lock")).to_have_count(0)
+        assert abs(heading.bounding_box()["width"] - stage.bounding_box()["width"]) < 1
         stage.locator(".art-video-player").hover()
         fullscreen.click()
         expect(fullscreen).to_have_attribute("aria-pressed", "false")
     assert not errors, errors
     context.close()
-    print("PASS desktop fullscreen title hover leaves lock and unlock clickable")
+    print("PASS desktop fullscreen title spans the stage without a touch lock")
 
 
 if __name__ == "__main__":

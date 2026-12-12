@@ -59,6 +59,18 @@ fn mirror_accepts_base_and_prefixed_github_addresses() {
     }
 }
 #[tokio::test]
+async fn market_proxy_probe_never_falls_back_to_direct() {
+    for scheme in ["socks5", "socks5h", "https", "http"] {
+        let address = format!("{scheme}://127.0.0.1:1");
+        assert_eq!(normalize_address(&address, false).unwrap(), address);
+        proxy_client(&address).unwrap();
+        assert!(probe(address, false).await.is_none());
+    }
+    assert!(normalize_address("socks5://localhost:1080", true).is_err());
+    assert!(normalize_address("socks5://localhost:1080/path", false).is_err());
+}
+
+#[tokio::test]
 async fn market_download_uses_configured_forward_proxy() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

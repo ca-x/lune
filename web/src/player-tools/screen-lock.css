@@ -8,13 +8,14 @@
   inline-size: var(--cinema-lock-size, 44px);
   block-size: var(--cinema-lock-size, 44px);
   color: var(--art-font-color, white);
-  background: var(--art-widget-background, rgb(16 19 23 / 94%));
-  border: 1px solid rgb(255 255 255 / 28%);
+  background: transparent;
+  border: 0;
   border-radius: 0.6rem;
 }
 
 .art-video-player .art-lune-screen-lock svg {
   fill: none;
+  filter: drop-shadow(0 1px 2px #000);
 }
 
 .art-video-player .art-lune-screen-lock:focus-visible {
