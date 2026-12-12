@@ -95,6 +95,21 @@
 .watch-card .poster-play {
   display: none;
 }
+.watch-continue, .watch-replay {
+  color: var(--accent);
+  font-size: 0.85rem;
+}
+.watch-replay {
+  display: grid;
+  align-items: center;
+  min-block-size: 44px;
+  padding-inline: 0.65rem;
+}
+.watch-replay:hover { text-decoration: underline; }
+@media (max-width: 34rem) {
+  .watch-entry-main:has(.watch-replay) { flex-direction: column; align-items: stretch; }
+  .watch-replay { border-block-start: 1px solid var(--line); text-align: center; }
+}
 .watch-copy {
   display: grid;
   gap: 0.18rem;

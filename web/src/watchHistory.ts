@@ -4,6 +4,40 @@ export type WatchRecord = Saved & { media_key: string };
 export type WatchCollection = Record<string, WatchRecord>;
 export type WatchEntry = { key: string; record: WatchRecord };
 
+export function finishedEpisode(record: WatchRecord, percent: number) {
+  const { index, total_episodes, play_time, total_time } = record;
+  return Number.isSafeInteger(total_episodes) && total_episodes > 1 &&
+    index !== undefined && Number.isSafeInteger(index) && index > 0 && index <= total_episodes &&
+    typeof total_time === "number" && Number.isFinite(total_time) && total_time > 0 &&
+    typeof play_time === "number" && Number.isFinite(play_time) && play_time * 100 >= total_time * percent;
+}
+
+export function historyContinuations(groups: WatchEntry[][], percent: number) {
+  const series = new Map<string, Map<number, WatchRecord>>();
+  const next = new Map<WatchRecord, { index: number; play_time: number }>();
+  for (const { record } of groups.flat()) {
+    if (!record.index) continue;
+    const episodes = series.get(record.media_key) ?? new Map<number, WatchRecord>();
+    if (!episodes.has(record.index)) episodes.set(record.index, record);
+    series.set(record.media_key, episodes);
+  }
+  for (const episodes of series.values()) {
+    const indices = [...episodes.keys()].sort((left, right) => right - left);
+    for (const index of indices) {
+      const record = episodes.get(index)!;
+      if (!finishedEpisode(record, percent)) continue;
+      const following = episodes.get(index + 1);
+      if (following && finishedEpisode(following, percent)) {
+        const target = next.get(following);
+        if (target) next.set(record, target);
+      } else if (following || index < record.total_episodes) {
+        next.set(record, { index: index + 1, play_time: following?.play_time ?? 0 });
+      }
+    }
+  }
+  return next;
+}
+
 function normalized(value: unknown) {
   return typeof value === "string" ? value.normalize("NFKC").toLowerCase().trim().replace(/\s+/gu, " ") : "";
 }

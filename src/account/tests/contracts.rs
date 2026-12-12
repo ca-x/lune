@@ -358,7 +358,23 @@ async fn view_choices(app: &Router, owner: &str, staff: &str, alice: &str, bob: 
         get(app, "/api/server-config", "").await["viewDefaults"],
         json!({"catalogView":"standard","playerView":"standard"})
     );
-    let defaults = json!({"CatalogView":"posters","PlayerView":"compact"});
+    assert_eq!(
+        get(app, "/api/server-config", "").await["EpisodeWatchedPercent"],
+        90
+    );
+    for invalid in [json!(0), json!(101), json!(90.5), json!("95")] {
+        call(
+            app,
+            Method::POST,
+            site,
+            owner,
+            json!({"EpisodeWatchedPercent":invalid}),
+            S::BAD_REQUEST,
+        )
+        .await;
+    }
+    let defaults =
+        json!({"CatalogView":"posters","PlayerView":"compact","EpisodeWatchedPercent":95});
     for user in [staff, alice] {
         call(
             app,
@@ -380,6 +396,10 @@ async fn view_choices(app: &Router, owner: &str, staff: &str, alice: &str, bob: 
     )
     .await;
     call(app, Method::POST, site, owner, defaults, S::OK).await;
+    assert_eq!(
+        get(app, "/api/server-config", "").await["EpisodeWatchedPercent"],
+        95
+    );
     call(
         app,
         Method::GET,

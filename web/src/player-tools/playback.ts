@@ -105,13 +105,18 @@ export function playerKeys(
       event.target === video &&
       doc.activeElement === video &&
       video.matches(":focus");
+    const seekFromControl =
+      !event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+      event.target instanceof HTMLElement && event.target === doc.activeElement &&
+      inside(event.target) && event.target.matches(".art-bottom :is(button, [role=button])") &&
+      !event.target.closest(".art-lune-panel, [role=menu], [role=listbox], [role=slider], [aria-expanded=true], [contenteditable]");
     const onPage =
       (neutral(event.target) || inside(event.target)) &&
       (neutral(doc.activeElement) || inside(doc.activeElement)) &&
       !interactive(event.target) &&
       !interactive(doc.activeElement);
     if (
-      (!onVideo && !onPage) ||
+      (!onVideo && !onPage && !seekFromControl) ||
       event.defaultPrevented ||
       event.isComposing ||
       locked?.() ||
@@ -149,6 +154,7 @@ export function playerKeys(
       return;
     }
     const seekBy = (seconds: number) => {
+      if (seekFromControl) video.focus({ preventScroll: true });
       const before = video.currentTime;
       jump(video, seconds);
       const moved = Math.round(Math.abs(video.currentTime - before));

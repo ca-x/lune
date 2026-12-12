@@ -15,6 +15,7 @@ export type Site = {
   RequireInviteCode?: boolean;
   requireInviteCode?: boolean;
   FluidSearch?: boolean;
+  EpisodeWatchedPercent?: number;
   DiscoveryDirectSearch?: boolean;
   videoCache?: { playbackEligible: boolean; autoCache: boolean; taskLimit: number | null };
   custom_category?: Array<{ name: string; type: string; query: string }>;

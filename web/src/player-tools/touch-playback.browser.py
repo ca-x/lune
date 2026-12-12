@@ -345,7 +345,7 @@ def exercise_fullscreen(browser, origin, clip, mode):
 
 
 def desktop_screen_lock(browser, origin, clip):
-    context, page, _, errors = fixture["session"](
+    context, page, video, errors = fixture["session"](
         browser, origin, clip,
         context_options={"viewport": {"width": 1440, "height": 900}},
     )
@@ -356,6 +356,12 @@ def desktop_screen_lock(browser, origin, clip):
         stage.locator(".art-video-player").hover()
         fullscreen.click()
         expect(fullscreen).to_have_attribute("aria-pressed", "true")
+        video.evaluate("video => {video.pause(); video.currentTime = 20}")
+        page.wait_for_function("!document.querySelector('video').seeking")
+        page.keyboard.press("ArrowRight")
+        assert video.evaluate("video => video.currentTime > 20")
+        page.keyboard.press("ArrowLeft")
+        assert abs(video.evaluate("video => video.currentTime") - 20) < 0.1
         heading.hover()
         expect(heading).to_have_css("opacity", "1")
         expect(stage.locator(".art-lune-screen-lock")).to_have_count(0)

@@ -2,14 +2,14 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { Check, ChevronRight, Play, Trash2 } from "lucide-react";
-import { api, client, deleteMedia, message, query, savedFilm, watchHistoryPath, type Film } from "./api";
+import { api, client, deleteMedia, message, query, savedFilm, useApi, watchHistoryPath, type Film, type Site } from "./api";
 import { useSavedFilmArt } from "./catalogPosters";
 import { ListSkeleton } from "./ListSkeleton";
 import { useEnabledSourceKeys } from "./plugins";
 import { useText } from "./preferences";
 import { useTabListLimit } from "./TabProgress";
 import { Button, Empty, Poster, Problem } from "./ui";
-import { groupWatchHistory, watchEpisode, type WatchCollection, type WatchEntry, type WatchRecord } from "./watchHistory";
+import { finishedEpisode, groupWatchHistory, historyContinuations, watchEpisode, type WatchCollection, type WatchEntry, type WatchRecord } from "./watchHistory";
 import "./watch-timeline.css";
 
 const pageSize = 48;
@@ -28,7 +28,7 @@ function watchProgress(record: WatchRecord) {
     : undefined;
 }
 
-function resumePath(film: Film, record: WatchRecord) {
+function resumePath(film: Film, record: Pick<WatchRecord, "index" | "play_time" | "total_time">) {
   const seconds = record.play_time;
   const position = typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0
     ? (record.total_time && seconds >= record.total_time ? 0 : seconds)
@@ -41,7 +41,9 @@ function resumePath(film: Film, record: WatchRecord) {
   });
 }
 
-function HistoryEntry({ entries, film, manage, available, remove, formatTime }: {
+function HistoryEntry({ entries, film, manage, available, remove, formatTime, continuations, percent }: {
+  percent: number;
+  continuations: ReturnType<typeof historyContinuations>;
   entries: WatchEntry[];
   film: Film;
   manage: boolean;
@@ -56,8 +58,12 @@ function HistoryEntry({ entries, film, manage, available, remove, formatTime }: 
     .filter(Boolean).join(" · ");
   const canPlay = available?.has(film.source);
   const progress = watchProgress(record);
+  const finished = finishedEpisode(record, percent);
+  const target = continuations.get(record);
+  const replay = (row: WatchRecord) => ({ autoplay: true, replayKey: row.media_key, replayEpisode: row.index });
+  const action = target ? t(`续播第 ${target.index} 集`, `Continue to episode ${target.index}`) : t("重看本集", "Replay episode");
   const progressLabel = (value: number | undefined) => value === undefined ? "" : t(`已看 ${value}%`, `${value}% watched`);
-  const meta = [record.source_name, progressLabel(progress)].filter(Boolean).join(" · ");
+  const meta = [record.source_name, finished ? t("已看完", "Watched") : progressLabel(progress)].filter(Boolean).join(" · ");
   const copy = (
     <>
       <Poster film={film} />
@@ -65,7 +71,8 @@ function HistoryEntry({ entries, film, manage, available, remove, formatTime }: 
         <strong>{film.title}</strong>
         {label && <span className="watch-episode">{label}</span>}
         {meta && <small>{meta}</small>}
-        {progress !== undefined && <progress aria-label={t("观看进度", "Watch progress")} max={100} value={progress} />}
+        {finished && canPlay && <span className="watch-continue">{action}</span>}
+        {!finished && progress !== undefined && <progress aria-label={t("观看进度", "Watch progress")} max={100} value={progress} />}
         {!canPlay && <small>{t("片源不可用", "Source unavailable")}</small>}
       </div>
       {canPlay && <span className="watch-play" aria-hidden><Play size={17} fill="currentColor" /></span>}
@@ -80,10 +87,12 @@ function HistoryEntry({ entries, film, manage, available, remove, formatTime }: 
     <div className="watch-entry">
       <div className="watch-entry-main">
         {canPlay ? (
-          <Link className="watch-card" to={resumePath(film, record)} state={{ autoplay: true }}>{copy}</Link>
+          <Link className="watch-card" to={resumePath(film, target ?? (finished ? { index: record.index, play_time: 0 } : record))}
+            state={finished && !target ? replay(record) : { autoplay: true }}>{copy}</Link>
         ) : (
           <div className="watch-card">{copy}</div>
         )}
+        {target && canPlay && !manage && <Link className="watch-replay" to={resumePath(film, { index: record.index, play_time: 0 })} state={replay(record)}>{t("重看本集", "Replay episode")}</Link>}
         {manage && entries.length === 1 && removeButton(record)}
       </div>
       {entries.length > 1 && (
@@ -111,7 +120,7 @@ function HistoryEntry({ entries, film, manage, available, remove, formatTime }: 
               );
               return (
                 <li key={key}>
-                  {enabled ? <Link to={resumePath(sourceFilm, row)} state={{ autoplay: true }}>{info}</Link> : <div>{info}</div>}
+                  {enabled ? <Link to={resumePath(sourceFilm, row)} state={finishedEpisode(row, percent) ? replay(row) : { autoplay: true }}>{info}</Link> : <div>{info}</div>}
                   {manage && removeButton(row)}
                 </li>
               );
@@ -138,6 +147,8 @@ export default function WatchHistoryPage() {
     refetchOnWindowFocus: "always",
   });
   const groups = useMemo(() => groupWatchHistory(rows.data), [rows.data]);
+  const percent = useApi<Site>("/api/server-config").data?.EpisodeWatchedPercent ?? 90;
+  const continuations = useMemo(() => historyContinuations(groups, percent), [groups, percent]);
   const primaryFilms = useMemo(() => groups.slice(0, limit).map(([{ record }]) => savedFilm(record.media_key, record)), [groups, limit]);
   const artwork = useSavedFilmArt(primaryFilms);
   const locale = t("zh-CN", "en-US");
@@ -209,7 +220,7 @@ export default function WatchHistoryPage() {
                 {group.items.map(({ entries, film, time }) => (
                   <li key={entries[0].key}>
                     {time && <time className="watch-item-time" dateTime={time.toISOString()}>{timeFormat.format(time)}</time>}
-                    <HistoryEntry entries={entries} film={film} manage={manage} available={available} remove={remove} formatTime={sourceTime} />
+                    <HistoryEntry entries={entries} film={film} continuations={continuations} percent={percent} manage={manage} available={available} remove={remove} formatTime={sourceTime} />
                   </li>
                 ))}
               </ol>

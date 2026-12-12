@@ -34,6 +34,7 @@ fn defaults() -> Value {
             "SiteName":env_text("NEXT_PUBLIC_SITE_NAME","月白"),"Announcement":env_text("ANNOUNCEMENT",""),
             "SearchDownstreamMaxPage":env_text("NEXT_PUBLIC_SEARCH_MAX_PAGE","5").parse::<u16>().unwrap_or(5).clamp(1,50),
             "FluidSearch":env_text("NEXT_PUBLIC_FLUID_SEARCH","true")!="false",
+            "EpisodeWatchedPercent":90,
             "DiscoveryDirectSearch":env_text("NEXT_PUBLIC_DISCOVERY_DIRECT_SEARCH","false")=="true",
             "DisableYellowFilter":env_text("NEXT_PUBLIC_DISABLE_YELLOW_FILTER","false")=="true",
             "DoubanProxyType":env_text("NEXT_PUBLIC_DOUBAN_PROXY_TYPE","direct"),"DoubanProxy":env_text("NEXT_PUBLIC_DOUBAN_PROXY",""),
@@ -80,6 +81,13 @@ pub(crate) fn validate(config: &Value) -> Result<(), Error> {
         return Err(Error::bad("Configuration must be a JSON object"));
     }
     crate::account::validate_oidc_defaults(config)?;
+    if let Some(percent) = config["SiteConfig"].get("EpisodeWatchedPercent")
+        && !matches!(percent.as_u64(), Some(1..=100))
+    {
+        return Err(Error::bad(
+            "EpisodeWatchedPercent must be an integer from 1 to 100",
+        ));
+    }
     for (group, field) in [
         ("api_site", "api"),
         ("lives", "url"),
@@ -199,6 +207,7 @@ pub(super) async fn public(State(state): State<AppState>) -> Reply {
         json!({"providerRoutes":crate::discovery::provider_defaults(&value),"SiteName":site["SiteName"].as_str().unwrap_or("月白"),"Announcement":site["Announcement"].as_str().unwrap_or_default(),
         "videoCache": {"playbackEligible":cache_eligible,"autoCache":cache_eligible && crate::player_tools::playback_cache(&value),"taskLimit":state.licenses.video_cache_task_limit()},
         "viewDefaults":views.public(),
+        "EpisodeWatchedPercent":site["EpisodeWatchedPercent"].as_u64().unwrap_or(90),
         "StorageType":match state.db.get_database_backend() {sea_orm::DbBackend::Sqlite => "sqlite", sea_orm::DbBackend::Postgres => "postgres", _ => "unknown"},"Version":env!("CARGO_PKG_VERSION"),"SetupPending":setup,"AllowRegister":!setup && users["AllowRegister"].as_bool().unwrap_or(true),"RequireInviteCode":require,"requireInviteCode":require,
         "FluidSearch":site["FluidSearch"].as_bool().unwrap_or(true),"DiscoveryDirectSearch":site["DiscoveryDirectSearch"].as_bool().unwrap_or(false),"custom_category":category_rows(&value).iter().filter(|c| c["disabled"] != true).map(|c|json!({"name":c["name"].as_str().filter(|s| !s.is_empty()).or_else(|| c["query"].as_str()),"type":c["type"].as_str(),"query":c["query"].as_str()})).collect::<Vec<_>>() }),
     ))

@@ -23,10 +23,12 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
   const [tab, selectTab] = useState<Key>("general");
   const [typingIn, setTypingIn] = useState<Lang | null>(null);
   const concurrencyId = useId();
+  const watchedId = useId();
   const searchHelp = useId();
   const cacheBitrateId = useId();
   const cacheBitrateHelp = useId();
   const site = config.SiteConfig as Config | undefined;
+  const watchedPercent = Number(site?.EpisodeWatchedPercent ?? 90);
   const netdisk = config.NetDiskConfig as Config | undefined;
   const danmu = config.DanmuApiConfig as Config | undefined;
   const cache = config.VideoCacheConfig as Config | undefined;
@@ -163,6 +165,14 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
         </TabPanel>
         <TabPanel id="playback">
           <fieldset className="admin-settings-fields" disabled={disabled}>
+            <div className="site-playback-concurrency">
+              <label htmlFor={watchedId}>{t("剧集已看完阈值", "Episode completion threshold")} · {watchedPercent}%</label>
+              <input id={watchedId} type="range" min={1} max={100} step={1} value={watchedPercent}
+                aria-valuetext={`${watchedPercent}%`} aria-describedby={`${watchedId}-help`}
+                onChange={(event) => change("EpisodeWatchedPercent", event.target.valueAsNumber)} />
+              <small id={`${watchedId}-help`}>{t("达到该进度后，观看历史优先续播下一集。仅适用于多集视频，不改变原始进度。",
+                "At this percentage, history continues to the next episode. Saved positions and single videos are unchanged.")}</small>
+            </div>
             <label className="check-label">
               <input type="checkbox" checked={danmu?.enabled === true} onChange={(event) => {
                 edit({ ...config, DanmuApiConfig: { ...danmu, enabled: event.target.checked } });

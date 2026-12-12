@@ -230,7 +230,8 @@ function Watch({
   const episodeUrl = child ? canonical : episodes[episode - 1];
   const cacheEnabled = usePluginEnabled("server-video-download") === true && !child;
   const cacheConfig = useApi<Site>("/api/server-config").data?.videoCache;
-  const automaticCache = cacheConfig?.autoCache === true;
+  const replaying = loc.state?.replayKey === key && loc.state?.replayEpisode === episode;
+  const automaticCache = cacheConfig?.autoCache === true && !replaying;
   const cache = usePlaybackJobs(user, cacheEnabled, {
     matchTitle: film.title, matchSource: film.source, matchVideoId: film.id,
   });
