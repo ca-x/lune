@@ -344,3 +344,7 @@
 .market-network button {
   justify-self: start;
 }
+
+.market-transfer { grid-column: 1 / -1; display:grid; gap:.35rem; min-width:0; }
+.market-transfer progress { width:100%; accent-color:var(--accent); }
+.market-transfer small { font-variant-numeric:tabular-nums; }

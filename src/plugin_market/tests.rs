@@ -23,6 +23,42 @@ const FIXTURE: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXTINF:12,\nbefore.ts
 const CLEAN: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXTINF:12,\nbefore.ts\n#EXT-X-ENDLIST\n";
 
 #[tokio::test]
+#[ignore = "downloads a signed release catalog through LUNE_TEST_GITHUB_MIRROR"]
+async fn signed_catalog_through_mirror() {
+    let mirror = std::env::var("LUNE_TEST_GITHUB_MIRROR").unwrap();
+    let base = format!("https://github.com/{REPOSITORY}/releases/latest/download");
+    let load = |name: &str, limit| {
+        let url = mirror_asset(&mirror, &format!("{base}/{name}"));
+        async move { fetch_with(&HTTP, &url, limit, None).await.unwrap() }
+    };
+    let (catalog, signature, certificate, certificate_signature) = tokio::join!(
+        load(CATALOG, MANIFEST_LIMIT),
+        load(SIGNATURE, 64),
+        load(CERTIFICATE, 4096),
+        load(CERT_SIGNATURE, 64)
+    );
+    let proof = Proof {
+        catalog,
+        signature,
+        certificate,
+        certificate_signature,
+    };
+    assert_eq!(proof.verify().unwrap().repository, REPOSITORY);
+}
+#[test]
+fn mirror_accepts_base_and_prefixed_github_addresses() {
+    let target = "https://github.com/example/project/releases/download/v1/plugin.so";
+    for mirror in [
+        "https://mirror.example",
+        "https://mirror.example/https://github.com/",
+    ] {
+        assert_eq!(
+            mirror_asset(mirror, target),
+            format!("https://mirror.example/{target}")
+        );
+    }
+}
+#[tokio::test]
 async fn market_download_uses_configured_forward_proxy() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -709,7 +745,54 @@ async fn public_release_install_relay_and_remove() {
         .await;
     }
     if let Some(directory) = &bundle {
-        install_from_bundle(&state, directory, "content-source");
+        let catalog: Catalog =
+            serde_json::from_slice(&std::fs::read(directory.join(CATALOG)).unwrap()).unwrap();
+        let filename = &catalog
+            .plugins
+            .iter()
+            .find(|p| p.id == CONTENT)
+            .unwrap()
+            .binaries[&platform()]
+            .name;
+        let mut body = Vec::new();
+        for name in [CATALOG, SIGNATURE, CERTIFICATE, CERT_SIGNATURE, filename] {
+            body.extend(format!("--lune-test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n").bytes());
+            body.extend(std::fs::read(directory.join(name)).unwrap());
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(b"--lune-test--\r\n");
+        let upload = |cookie: &str, data: Vec<u8>| {
+            app.clone().oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/plugins/market/upload")
+                    .header(header::COOKIE, cookie)
+                    .header(
+                        header::CONTENT_TYPE,
+                        "multipart/form-data; boundary=lune-test",
+                    )
+                    .body(Body::from(data))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            upload(&admin, body.clone()).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let mut corrupt = body.clone();
+        let index = corrupt.len() - 32;
+        corrupt[index] ^= 1;
+        assert!(
+            !upload(&cookie, corrupt)
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        assert_eq!(
+            upload(&cookie, body).await.unwrap().status(),
+            StatusCode::OK
+        );
         request(
             &app,
             Method::PUT,

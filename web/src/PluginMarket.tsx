@@ -67,7 +67,7 @@ function NetworkSettings({
       >
         <p>
           {t(
-            "每行一个服务器。下载代理使用 HTTP 或 HTTPS 正向代理；GitHub Release 加速地址使用 HTTPS 前缀。插件包先尝试加速地址，再按顺序尝试下载代理，最后直连。",
+            "每行一个服务器。下载代理使用 HTTP 或 HTTPS 正向代理；GitHub Release 加速地址使用 HTTPS 前缀。加速地址可以带 /https://github.com。插件包先尝试加速地址，再按顺序尝试下载代理，最后直连。",
             "Enter one server per line. Use HTTP or HTTPS forward proxies for downloads and HTTPS URL prefixes for GitHub release mirrors. Release assets try mirrors first, then download proxies, then a direct connection.",
           )}
         </p>
@@ -114,7 +114,8 @@ type Market = {
   unavailable: boolean;
   topicUnavailable: boolean;
 };
-type Change = { plugin: Release; remove?: boolean };
+type Change = { plugin: Release; remove?: boolean; operation?: string };
+type Transfer = {received:number;total:number|null;verifying:boolean};
 
 function pluginInfo(plugin: Release, t: ReturnType<typeof useText>) {
   if (plugin.id === "hls-ad-filter") return {
@@ -146,6 +147,96 @@ function LicenseTip({ paid, name }: { paid: boolean; name: string }) {
   );
 }
 
+function transferSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+function ManualInstall({
+  user,
+  done,
+}: {
+  user: string;
+  done: () => Promise<unknown>;
+}) {
+  const t = useText();
+  const [files, setFiles] = useState<File[]>([]);
+  const input = useRef<HTMLInputElement>(null);
+  const upload = useMutation({
+    mutationFn: async () => {
+      const form = new FormData();
+      for (const file of files) form.append("file", file, file.name);
+      return api<Release>(query(`${endpoint}/upload`, { expectedUser: user }), {
+        method: "POST",
+        body: form,
+      });
+    },
+    onSuccess: async () => {
+      setFiles([]);
+      if (input.current) input.current.value = "";
+      await done();
+    },
+  });
+  const required = [
+    "plugins.json",
+    "plugins.json.sig",
+    "plugin-key.json",
+    "plugin-key.json.sig",
+  ];
+  const ready =
+    files.length === 5 &&
+    required.every((name) => files.some((file) => file.name === name)) &&
+    files.some((file) => file.name.endsWith(".so"));
+  return (
+    <details className="market-network">
+      <summary>{t("手动安装插件", "Install from files")}</summary>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (ready) upload.mutate();
+        }}
+      >
+        <label>
+          {t("选择发行文件", "Choose release files")}
+          <input
+            ref={input}
+            type="file"
+            multiple
+            accept=".so,.json,.sig"
+            disabled={upload.isPending}
+            onChange={(e) => {
+              upload.reset();
+              setFiles(Array.from(e.target.files ?? []));
+            }}
+          />
+        </label>
+        <p>
+          {t(
+            "同时选择与服务器架构匹配的 .so 文件，以及同一发行版的以下四个文件。",
+            "Select the .so for this server and the following four files from the same release.",
+          )}{" "}
+          {required.join("、")}
+        </p>
+        <button className="secondary" disabled={!ready || upload.isPending}>
+          {upload.isPending
+            ? t("正在上传并验签…", "Uploading and verifying…")
+            : t("验签并安装", "Verify and install")}
+        </button>
+        {files.length > 0 && !ready && (
+          <span role="status">
+            {t("请选择完整的五个文件。", "Select all five release files.")}
+          </span>
+        )}
+        {upload.isError && <Problem>{message(upload.error)}</Problem>}
+        {upload.isSuccess && (
+          <span role="status">{t("插件已安装", "Plugin installed")}</span>
+        )}
+      </form>
+    </details>
+  );
+}
+
 export default function PluginMarket({ user, owner }: { user: string; owner: boolean }) {
   const t = useText();
   const [search, setSearch] = useState("");
@@ -172,13 +263,13 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
     void market.refetch({ cancelRefetch: false });
   };
   const change = useMutation({
-    mutationFn: async ({ plugin, remove }: Change) => {
+    mutationFn: async ({ plugin, remove, operation }: Change) => {
       if (remove) {
         await api<void>(query(`${endpoint}/${encodeURIComponent(plugin.id)}`, { expectedUser: user }), { method: "DELETE" });
         return;
       }
       const { id, repository, release } = plugin;
-      await api<Release>(query(endpoint, { expectedUser: user }), { method: "POST", body: JSON.stringify({ id, repository, release }) });
+      await api<Release>(query(endpoint, { expectedUser: user }), { method: "POST", body: JSON.stringify({ id, repository, release, operation }) });
     },
     onSettled: () => Promise.all([
       market.refetch(),
@@ -186,10 +277,12 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
       client.invalidateQueries({ queryKey: [parentalLogin] }),
     ]),
   });
-  if (market.isPending) return <ListSkeleton count={2} label={t("正在读取插件市场…", "Loading plugin market…")} />;
-  if (market.isError && !market.data) return <Problem retry={refreshMarket}>{message(market.error)}</Problem>;
-  const data = market.data;
-  if (!data) return null;
+  const operation=change.isPending ? change.variables?.operation : undefined;
+  const progress=useQuery({queryKey:[endpoint,"progress",user,operation],enabled:!!operation,queryFn:({signal})=>api<Transfer|null>(query(`${endpoint}/progress/${operation}`,{expectedUser:user}),{signal,cache:"no-store"}),refetchInterval:operation?500:false,retry:false,gcTime:0});
+  const manual=owner && <ManualInstall user={user} done={()=>Promise.all([market.refetch(),refreshPluginCatalog()])} />;
+  const settings=owner && network.data && <NetworkSettings key={user} user={user} network={network.data} />;
+  const data=market.data;
+  if (!data) return <section className="plugin-market">{manual}{settings}{market.isError ? <Problem retry={refreshMarket}>{message(market.error)}</Problem> : <ListSkeleton count={2} label={t("正在读取插件市场…", "Loading plugin market…")} />}</section>;
   const remote = data.plugins;
   const installed = new Map(data.installed.map((plugin) => [plugin.id, plugin]));
   const rows = [
@@ -205,7 +298,8 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
   });
   return (
     <section className="plugin-market" aria-label={t("插件市场", "Plugin market")}>
-      {owner && network.data && <NetworkSettings key={user} user={user} network={network.data} />}
+      {manual}
+      {settings}
       {owner && network.isError && <Problem retry={network.refetch}>{message(network.error)}</Problem>}
       <div className="plugin-market-toolbar">
         <label className="plugin-market-search">
@@ -230,45 +324,134 @@ export default function PluginMarket({ user, owner }: { user: string; owner: boo
           const active = current?.repository === plugin.repository ? current : undefined;
           const paid = plugin.license === "professional";
           const pending = change.isPending && change.variables?.plugin.id === plugin.id;
+          const transfer = pending && change.variables?.plugin.repository===plugin.repository && !!operation;
+          const bytes=progress.data?.received??0, total=progress.data?.total;
+          const transferLabel=progress.data?.verifying?t("正在验签并安装…","Verifying and installing…"):progress.data?t("正在下载","Downloading"):t("正在获取发行信息…","Fetching release details…");
           const failed = change.isError && change.variables?.plugin.id === plugin.id && change.variables.plugin.repository === plugin.repository;
           const action = plugin.update_available && active ? t("更新", "Update") : t("安装", "Install");
           const ActionIcon = active ? ArrowUpCircle : ArrowDownToLine;
           return (
-            <li className="plugin-market-row" key={`${plugin.repository}/${plugin.id}`}>
-              <span className="plugin-market-glyph"><Icon size={22} strokeWidth={1.7} aria-hidden /></span>
+            <li
+              className="plugin-market-row"
+              key={`${plugin.repository}/${plugin.id}`}
+            >
+              <span className="plugin-market-glyph">
+                <Icon size={22} strokeWidth={1.7} aria-hidden />
+              </span>
               <div className="plugin-market-text">
                 <div className="plugin-market-name">
                   <h2>{name}</h2>
                   <LicenseTip paid={paid} name={name} />
                 </div>
                 <p>{description}</p>
-                <small><a href={`https://github.com/${plugin.repository}/releases/tag/${plugin.release}`} target="_blank" rel="noreferrer">{plugin.repository}</a> <span>{active?.version ?? plugin.version}</span></small>
+                <small>
+                  <a
+                    href={`https://github.com/${plugin.repository}/releases/tag/${plugin.release}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {plugin.repository}
+                  </a>{" "}
+                  <span>{active?.version ?? plugin.version}</span>
+                </small>
               </div>
               <div className="plugin-market-actions">
-                {active && <span className="plugin-market-installed"><Check size={15} aria-hidden />{t("已安装", "Installed")}</span>}
-                {owner && plugin.supported && (!current || plugin.update_available && active) && (
-                  <Button type="button" className="plugin-market-install" aria-label={`${action} ${name}`} isPending={pending && !change.variables?.remove} isDisabled={change.isPending && !pending || paid && !data.licensed} onPress={() => change.mutate({ plugin })}>
-                    <ActionIcon size={17} aria-hidden /> {action}
-                  </Button>
+                {active && (
+                  <span className="plugin-market-installed">
+                    <Check size={15} aria-hidden />
+                    {t("已安装", "Installed")}
+                  </span>
                 )}
-                {!plugin.supported && !active && <small>{t("当前服务器暂不支持", "Unavailable on this server")}</small>}
+                {owner &&
+                  plugin.supported &&
+                  (!current || (plugin.update_available && active)) && (
+                    <Button
+                      type="button"
+                      className="plugin-market-install"
+                      aria-label={`${action} ${name}`}
+                      isPending={pending && !change.variables?.remove}
+                      isDisabled={
+                        (change.isPending && !pending) ||
+                        (paid && !data.licensed)
+                      }
+                      onPress={() =>
+                        change.mutate({
+                          plugin,
+                          operation: Array.from(
+                            crypto.getRandomValues(new Uint8Array(16)),
+                            (b) => b.toString(16).padStart(2, "0"),
+                          ).join(""),
+                        })
+                      }
+                    >
+                      <ActionIcon size={17} aria-hidden /> {action}
+                    </Button>
+                  )}
+                {!plugin.supported && !active && (
+                  <small>
+                    {t("当前服务器暂不支持", "Unavailable on this server")}
+                  </small>
+                )}
                 {owner && active && (
                   <DialogTrigger>
-                    <Button type="button" className="icon-btn plugin-action" aria-label={`${t("卸载", "Uninstall")} ${name}`} isDisabled={change.isPending}>
+                    <Button
+                      type="button"
+                      className="icon-btn plugin-action"
+                      aria-label={`${t("卸载", "Uninstall")} ${name}`}
+                      isDisabled={change.isPending}
+                    >
                       <Trash2 size={17} aria-hidden />
                     </Button>
-                    <Popover className="plugin-tip" placement="bottom end" offset={5}>
+                    <Popover
+                      className="plugin-tip"
+                      placement="bottom end"
+                      offset={5}
+                    >
                       <Dialog aria-label={t("确认卸载", "Confirm uninstall")}>
-                        {({ close }) => <>
-                          <p>{t(`卸载 ${name}？`, `Uninstall ${name}?`)}</p>
-                          <Button className="plugin-market-install" onPress={() => { close(); change.mutate({ plugin, remove: true }); }}>{t("卸载", "Uninstall")}</Button>
-                        </>}
+                        {({ close }) => (
+                          <>
+                            <p>{t(`卸载 ${name}？`, `Uninstall ${name}?`)}</p>
+                            <Button
+                              className="plugin-market-install"
+                              onPress={() => {
+                                close();
+                                change.mutate({ plugin, remove: true });
+                              }}
+                            >
+                              {t("卸载", "Uninstall")}
+                            </Button>
+                          </>
+                        )}
                       </Dialog>
                     </Popover>
                   </DialogTrigger>
                 )}
               </div>
-              {failed && <p className="plugin-error" role="alert">{message(change.error)}</p>}
+              {transfer && (
+                <div className="market-transfer">
+                  <span role="status">{transferLabel}</span>
+                  <progress
+                    aria-label={transferLabel}
+                    max={total || 1}
+                    value={
+                      total && !progress.data?.verifying ? bytes : undefined
+                    }
+                  />
+                  {!!progress.data && (
+                    <small>
+                      {transferSize(bytes)}
+                      {total
+                        ? ` / ${transferSize(total)} · ${Math.min(100, Math.floor((bytes * 100) / total))}%`
+                        : ""}
+                    </small>
+                  )}
+                </div>
+              )}
+              {failed && (
+                <p className="plugin-error" role="alert">
+                  {message(change.error)}
+                </p>
+              )}
             </li>
           );
         })}

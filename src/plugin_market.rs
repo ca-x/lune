@@ -4,6 +4,7 @@ pub(crate) mod hls;
 mod runtime;
 #[cfg(test)]
 mod tests;
+mod transfer;
 
 use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
@@ -49,20 +50,25 @@ const PARENTAL: &str = "parental-control";
 fn market_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(6))
+        .read_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(25))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             let url = attempt.url();
             if attempt.previous().len() < 5
                 && url.scheme() == "https"
-                && matches!(
-                    url.host_str(),
-                    Some(
-                        "github.com"
-                            | "api.github.com"
-                            | "release-assets.githubusercontent.com"
-                            | "objects.githubusercontent.com"
-                    )
-                )
+                && (attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|first| first.origin() == url.origin())
+                    || matches!(
+                        url.host_str(),
+                        Some(
+                            "github.com"
+                                | "api.github.com"
+                                | "release-assets.githubusercontent.com"
+                                | "objects.githubusercontent.com"
+                        )
+                    ))
             {
                 attempt.follow()
             } else {
@@ -347,11 +353,37 @@ async fn write_network(
     Ok(Json(network))
 }
 async fn fetch(network: &Network, url: &str, limit: usize) -> Result<Vec<u8>, Error> {
+    fetch_tracked(network, url, limit, None).await
+}
+fn mirror_asset(mirror: &str, url: &str) -> String {
+    let base = mirror.trim_end_matches('/');
+    let base = base.strip_suffix("/https://github.com").unwrap_or(base);
+    format!("{base}/{url}")
+}
+fn asset_shape(url: &str, bytes: &[u8]) -> bool {
+    if url.ends_with(".json") {
+        serde_json::from_slice::<serde_json::Value>(bytes).is_ok()
+    } else if url.ends_with(".sig") {
+        bytes.len() == 64
+    } else if url.ends_with(".so") {
+        bytes.starts_with(b"\x7fELF")
+    } else {
+        true
+    }
+}
+async fn fetch_tracked(
+    network: &Network,
+    url: &str,
+    limit: usize,
+    progress: Option<&transfer::Progress>,
+) -> Result<Vec<u8>, Error> {
     if url.starts_with("https://github.com/")
         && (url.contains("/releases/download/") || url.contains("/releases/latest/download/"))
     {
         for mirror in &network.github_release {
-            if let Ok(bytes) = fetch_with(&HTTP, &format!("{mirror}/{url}"), limit).await {
+            if let Ok(bytes) = fetch_with(&HTTP, &mirror_asset(mirror, url), limit, progress).await
+                && asset_shape(url, &bytes)
+            {
                 return Ok(bytes);
             }
         }
@@ -362,18 +394,31 @@ async fn fetch(network: &Network, url: &str, limit: usize) -> Result<Vec<u8>, Er
             .proxy(proxy)
             .build()
             .map_err(Error::internal)?;
-        if let Ok(bytes) = fetch_with(&client, url, limit).await {
+        if let Ok(bytes) = fetch_with(&client, url, limit, progress).await {
             return Ok(bytes);
         }
     }
-    fetch_with(&HTTP, url, limit).await
+    fetch_with(&HTTP, url, limit, progress).await
 }
-async fn fetch_with(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>, Error> {
+async fn fetch_with(
+    client: &reqwest::Client,
+    url: &str,
+    limit: usize,
+    progress: Option<&transfer::Progress>,
+) -> Result<Vec<u8>, Error> {
     fn unavailable(error: reqwest::Error) -> Error {
         tracing::debug!(error = %error.without_url(), "Plugin repository request failed");
         Error::upstream("Plugin repository is unavailable")
     }
+    if let Some(p) = progress {
+        p.download(0, None);
+    }
     let request = client.get(url);
+    let request = if limit == BINARY_LIMIT {
+        request.timeout(Duration::from_secs(600))
+    } else {
+        request
+    };
     let mut response = request
         .try_clone()
         .expect("bodyless plugin request")
@@ -395,12 +440,16 @@ async fn fetch_with(client: &reqwest::Client, url: &str, limit: usize) -> Result
     {
         return Err(invalid());
     }
+    let total = body.content_length();
     let mut data = Vec::new();
     while let Some(chunk) = body.chunk().await.map_err(unavailable)? {
         if chunk.len() > limit - data.len() {
             return Err(invalid());
         }
         data.extend_from_slice(&chunk);
+        if let Some(p) = progress {
+            p.download(data.len(), total);
+        }
     }
     Ok(data)
 }
@@ -640,6 +689,7 @@ struct Install {
     repository: String,
     id: String,
     release: String,
+    operation: Option<String>,
 }
 
 async fn install(
@@ -676,28 +726,39 @@ async fn install(
         .binaries
         .get(&platform())
         .ok_or_else(|| Error::bad("Plugin does not support this platform"))?;
-    let bytes = fetch(
+    let progress = transfer::start(input.operation.as_deref()).await?;
+    let bytes = fetch_tracked(
         &network,
         &format!(
             "https://github.com/{}/releases/download/{}/{}",
             catalog.repository, catalog.tag, binary.name
         ),
         BINARY_LIMIT,
+        progress.as_deref(),
     )
     .await?;
+    if let Some(progress) = progress {
+        progress.verifying();
+    }
+    apply_install(&state, input.id, capability, plugin.license, proof, bytes).await
+}
+async fn apply_install(
+    state: &AppState,
+    id: String,
+    capability: Capability,
+    license: Requirement,
+    proof: Proof,
+    bytes: Vec<u8>,
+) -> Result<Json<Listing>, Error> {
     let market = state.plugins.market();
     let _change = market.change().await;
-    if !plugin
-        .license
-        .available(state.licenses.professional_plugins())
-    {
+    if !license.available(state.licenses.professional_plugins()) {
         return Err(Error::forbidden());
     }
     let runtime = market.clone();
-    let row =
-        tokio::task::spawn_blocking(move || runtime.install(&input.id, capability, proof, &bytes))
-            .await
-            .map_err(Error::internal)??;
+    let row = tokio::task::spawn_blocking(move || runtime.install(&id, capability, proof, &bytes))
+        .await
+        .map_err(Error::internal)??;
     Ok(Json(row))
 }
 
@@ -763,6 +824,7 @@ pub(crate) fn routes() -> Router<AppState> {
             get(read_network).put(write_network),
         )
         .route("/api/plugins/market/{id}", delete(remove))
+        .merge(transfer::routes())
         .merge(hls::settings::routes())
         .merge(content::routes())
 }
