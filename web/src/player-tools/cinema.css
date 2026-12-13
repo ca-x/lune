@@ -533,7 +533,59 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
   border-color: transparent;
   background: transparent;
 }
-.art-lune-panel .art-lune-panel-header > .art-lune-panel-pin { display: none; }
+.art-lune-panel .art-lune-panel-pin[aria-pressed="true"] svg { fill: currentColor; }
+.art-lune-tool-shortcuts::after {
+  content: "";
+  block-size: 18px;
+  border-inline-end: 1px solid rgb(255 255 255 / 30%);
+  margin-inline: 5px;
+}
+.pt-speed-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-block-start: 0.55rem;
+}
+.pt-speed { container-type: inline-size; }
+.art-lune-panel .pt-speed-options button {
+  flex: 1 0 3.25rem;
+  padding: 0;
+  min-block-size: 44px;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+@container (max-width: 24.3rem) {
+  .art-lune-panel .pt-speed-options button { flex-basis: calc(25% - 4px); }
+}
+.art-lune-panel .pt-group > .pt-fields {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: stretch;
+}
+.art-lune-panel .pt-fields > label.pt-slider {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-self: stretch;
+  width: 100%;
+  gap: 0;
+}
+.art-lune-panel .pt-slider input[type="range"] {
+  padding: 0;
+  margin: 0;
+  width: 100%;
+  accent-color: var(--accent);
+}
+.art-lune-panel .pt-speed-options button[aria-pressed="true"] {
+  color: var(--panel);
+  background: var(--accent);
+  font-weight: 700;
+}
+.art-lune-panel .art-lune-settings-nav button[aria-pressed="true"] {
+  box-shadow: inset 0 -2px var(--accent);
+}
+.art-lune-panel .art-lune-panel-header button:focus-visible { outline-offset: -2px; }
+@media (hover: hover) {
+  .art-lune-panel .pt-speed-options button:hover { border-color: var(--accent); }
+}
 .art-lune-panel-header button svg,
 .art-lune-panel .pt-jump svg { fill: none; }
 .art-lune-buttons .art-lune-compact-settings { display: none; }
@@ -546,7 +598,7 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
 }
 .art-lune-panel .art-lune-settings-nav button {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 0 auto;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -612,7 +664,6 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
 @container cinema-player (max-width: 34rem) {
   .art-lune-tool-shortcuts { display: none; }
   .art-lune-buttons .art-lune-compact-settings { display: grid; }
-  .art-lune-panel .art-lune-panel-header > .art-lune-panel-pin { display: grid; }
 }
 @container cinema-player (max-width: 27rem) {
   .art-media .art-lune-panel {
@@ -650,6 +701,12 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
     max-block-size: min(30rem, 64dvh);
   }
 }
+@media (max-width: 21rem) and (orientation: portrait) {
+  .cinema-stage:not([data-web-fullscreen], :fullscreen) .art-media .art-lune-panel {
+    inset-inline: 0;
+  }
+  .art-lune-panel-header { gap: 0; padding-inline: 0; }
+}
 @media (pointer: coarse) {
   .cinema-stage .art-video-player.art-mobile {
     --art-control-height: 44px;
@@ -674,12 +731,8 @@ body:has(.cinema-stage[data-web-fullscreen]) { overflow: hidden; }
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .art-media .art-lune-buttons {
-  position: relative;
-  z-index: 90;
-}
-.art-lune-buttons button { transition: scale 120ms var(--ease-out); }
-  .art-lune-buttons button:active { scale: 0.93; }
+  .art-lune-buttons button { transition: scale 120ms var(--ease-out), background-color 120ms ease-out; }
+  .art-lune-buttons button:active { scale: 0.96; }
   .art-lune-panel:not([hidden]) { animation: player-settings-in 150ms var(--ease-out); }
   @keyframes player-settings-in {
     from { opacity: 0; translate: 0 4px; }

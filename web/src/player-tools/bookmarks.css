@@ -47,10 +47,3 @@
 .pt-bookmark-editor label { display: grid; gap: 0.3rem; }
 .pt-bookmark-editor input { min-inline-size: 0; }
 .pt-bookmark-editor > div { display: flex; gap: 0.4rem; }
-@container cinema-player (max-width: 22rem) {
-  .art-lune-panel-header:has(.art-lune-settings-nav > button:nth-child(5)) {
-    flex-wrap: wrap;
-    justify-content: flex-end;
-  }
-  .art-lune-panel-header:has(.art-lune-settings-nav > button:nth-child(5)) .art-lune-settings-nav { flex-basis: 100%; }
-}

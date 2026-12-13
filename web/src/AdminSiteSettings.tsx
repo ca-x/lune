@@ -166,7 +166,7 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
         <TabPanel id="playback">
           <fieldset className="admin-settings-fields" disabled={disabled}>
             <div className="site-playback-concurrency">
-              <label htmlFor={watchedId}>{t("剧集已看完阈值", "Episode completion threshold")} · {watchedPercent}%</label>
+              <label className="site-watched-label" htmlFor={watchedId}>{t("剧集已看完阈值", "Episode completion threshold")}<span>{watchedPercent}%</span></label>
               <input id={watchedId} type="range" min={1} max={100} step={1} value={watchedPercent}
                 aria-valuetext={`${watchedPercent}%`} aria-describedby={`${watchedId}-help`}
                 onChange={(event) => change("EpisodeWatchedPercent", event.target.valueAsNumber)} />

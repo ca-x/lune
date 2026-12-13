@@ -132,71 +132,33 @@ def presentation_fallback(browser, origin, clip):
     ctx.close()
 
 
-def scroll_mini_player(browser, origin, clip):
+def player_settings(browser, origin, clip):
     ctx, page, video, errors = session(browser, origin, clip,
         context_options={"viewport": {"width": 1280, "height": 840}})
-    slot = page.locator(".cinema-playback")
-    viewport = page.locator(".workspace-scroll")
-    toggle = page.get_by_role("button", name="Mini player on scroll", exact=True)
-    restore = page.get_by_role("button", name="Return to player", exact=True)
-    page.evaluate("""() => {
-        const tail = document.createElement('div');
-        tail.style.height = '200vh';
-        document.querySelector('.watch-page').append(tail);
-        window.originalVideo = document.querySelector('video');
-    }""")
-    height = slot.evaluate("el => el.getBoundingClientRect().height")
-    expect(toggle).to_have_attribute("aria-pressed", "false")
-    viewport.evaluate("el => el.scrollBy(0, innerHeight * 1.25)")
-    video.evaluate("el => el.play()")
-    expect(restore).to_have_count(0)
-    video.evaluate("el => el.pause()")
-    viewport.evaluate("el => el.scrollTo(0, 0)")
-    toggle.press("Enter")
-    expect(toggle).to_have_attribute("aria-pressed", "true")
-    viewport.evaluate("el => el.scrollBy(0, innerHeight * 1.25)")
-    expect(restore).to_have_count(0)
-    video.evaluate("el => el.play()")
-    expect(restore).to_be_visible()
-    assert slot.evaluate("el => el.getBoundingClientRect().bottom") < viewport.evaluate("el => el.getBoundingClientRect().top")
-    assert abs(slot.evaluate("el => el.getBoundingClientRect().height") - height) < 1
-    assert video.evaluate("el => el === window.originalVideo && !el.paused")
-    assert page.locator(".art-media").evaluate("el => getComputedStyle(el).position === 'fixed'")
-
-    video.evaluate("el => el.pause()")
-    expect(restore).to_be_visible()
-    assert video.evaluate("el => el === window.originalVideo && el.paused")
-    video.evaluate("el => el.play()")
-    pip = page.get_by_role("button", name="Picture-in-picture", exact=True)
-    pip.press("Enter")
-    page.wait_for_function("document.pictureInPictureElement === window.originalVideo")
-    expect(restore).to_have_count(0)
-    page.evaluate("document.exitPictureInPicture()")
-    expect(restore).to_be_visible()
-
-    fullscreen = page.get_by_role("button", name="Fullscreen", exact=True)
-    fullscreen.press("Enter")
-    page.wait_for_function("document.fullscreenElement === document.querySelector('.cinema-stage')")
-    expect(restore).to_have_count(0)
-    fullscreen.press("Enter")
-    expect(restore).to_be_visible()
-
-    web = page.get_by_role("button", name="Web fullscreen", exact=True)
-    web.press("Enter")
-    expect(page.locator(".cinema-stage")).to_have_attribute("data-web-fullscreen", "true")
-    expect(restore).to_have_count(0)
-    web.press("Enter")
-    expect(restore).to_be_visible()
-
-    restore.press("Enter")
-    expect(restore).to_have_count(0)
-    expect(video).to_be_focused()
-    assert video.evaluate("el => el === window.originalVideo && !el.paused")
-    assert slot.evaluate("el => el.getBoundingClientRect().top") >= viewport.evaluate("el => el.getBoundingClientRect().top")
-    page.set_viewport_size({"width": 900, "height": 840})
-    expect(toggle).to_be_hidden()
-    viewport.evaluate("el => el.scrollBy(0, innerHeight * 1.25)")
-    expect(restore).to_have_count(0)
+    expect(page.get_by_role("button", name="Mini player on scroll")).to_have_count(0)
+    for width, name, rate in [(1280, "Playback and buffering", 1.5), (390, "Player settings", 1.25), (320, "Player settings", 1)]:
+        page.set_viewport_size({"width": width, "height": 840})
+        opener = page.get_by_role("button", name=name, exact=True)
+        opener.press("Enter")
+        options = page.get_by_role("group", name="Playback speed", exact=True)
+        expect(options.get_by_role("button")).to_have_count(7)
+        if width <= 390:
+            assert page.locator('.art-lune-settings-nav').evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+        choice = options.get_by_role("button", name=f"{rate}×", exact=True)
+        choice.click()
+        expect(choice).to_have_attribute("aria-pressed", "true")
+        expect(video).to_have_js_property("playbackRate", rate)
+        assert options.evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert options.evaluate('''el => {
+            const rows = Array.from(el.querySelectorAll('button'), button => button.offsetTop);
+            return rows.filter(top => top === rows.at(-1)).length >= 3;
+        }''')
+        assert page.locator('.pt-slider input').first.bounding_box()['width'] >= options.bounding_box()['width'] * 0.9
+        pin = page.get_by_role("button", name="Always show controls")
+        pin.click()
+        expect(pin).to_have_attribute("aria-pressed", "false" if width == 390 else "true")
+        page.keyboard.press("Escape")
+        expect(opener).to_be_focused()
     assert not errors, errors
     ctx.close()
 
@@ -240,7 +202,7 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(executable_path=os.environ.get("CHROME_BIN"))
         platform_controls(browser, origin, clip)
         presentation_fallback(browser, origin, clip)
-        scroll_mini_player(browser, origin, clip)
+        player_settings(browser, origin, clip)
         child_mode(browser, origin, clip)
         browser.close()
-    print("Passed desktop double-click, native PiP, WebKit presentation fallback, system media actions, scroll mini-player, cleanup and child mode.")
+    print("Passed desktop double-click, native PiP, WebKit presentation fallback, system media actions, settings and child mode.")

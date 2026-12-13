@@ -179,7 +179,7 @@ summary:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
-input,
+input:not(:where([type="checkbox"], [type="radio"])),
 textarea,
 select {
   color: var(--text);
@@ -188,10 +188,17 @@ select {
   border-radius: 8px;
   max-width: 100%;
 }
-input,
+input:not(:where([type="checkbox"], [type="radio"])),
 select {
   height: 44px;
   padding: 0 0.78rem;
+}
+input:where([type="checkbox"], [type="radio"]) {
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
 }
 textarea {
   width: 100%;
@@ -204,7 +211,7 @@ label {
   font-size: 0.9rem;
   font-weight: 570;
 }
-label input {
+label input:not(:where([type="checkbox"], [type="radio"])) {
   width: 100%;
 }
 .brand {

@@ -74,7 +74,6 @@ export function PlaybackPanel({
     <div className="pt-body">
       {general && (
         <section className="pt-group" aria-label={t("常规", "General")}>
-          <h3 className="pt-group-title">{t("常规", "General")}</h3>
           {general}
         </section>
       )}

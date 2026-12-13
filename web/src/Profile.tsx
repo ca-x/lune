@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import "./profile.css";
 import LocalRoutes from "./LocalRoutes";
@@ -39,6 +40,15 @@ function watchTime(seconds: number, lang: string) {
 export default function Profile({ user }: { user: Session }) {
   const [params] = useSearchParams();
   const selected = params.get("section");
+  const navigation = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const bar = navigation.current;
+    const active = bar?.querySelector('[aria-current="page"]');
+    if (!bar || !active || bar.scrollWidth <= bar.clientWidth) return;
+    const link = active.getBoundingClientRect();
+    const bounds = bar.getBoundingClientRect();
+    bar.scrollLeft += link.left - bounds.left + (link.width - bounds.width) / 2;
+  }, [selected]);
   const section =
     selected === "history" ||
     selected === "tracking" ||
@@ -63,6 +73,7 @@ export default function Profile({ user }: { user: Session }) {
         </span>
       </header>
       <nav
+        ref={navigation}
         className="profile-nav"
         aria-label={t("个人资料栏目", "Profile sections")}
       >

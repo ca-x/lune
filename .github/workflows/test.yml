@@ -35,6 +35,23 @@ jobs:
           npm ci
           npm run build
           node --test src/*.test.mjs src/player-tools/*.test.mjs
+      - name: Check plugin market, settings, profile and player in Chrome
+        working-directory: web
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser"
+          source "$RUNNER_TEMP/browser/bin/activate"
+          pip install playwright
+          if ! command -v ffmpeg; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          node_modules/.bin/vite preview --host 127.0.0.1 --port 5299 --strictPort &
+          trap 'kill "$!"' EXIT
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:5299/ -o /dev/null
+          export CHROME_BIN="$(command -v google-chrome)"
+          python src/plugin-market.browser.py http://127.0.0.1:5299
+          python src/settings.browser.py http://127.0.0.1:5299
+          python src/player-tools/platform-playback.browser.py http://127.0.0.1:5299
       - name: Test the Rust server
         env:
           LUNE_WEB_DIST: web/dist

@@ -43,6 +43,26 @@
   background: var(--panel);
   box-shadow: inset 0 0 0 1px var(--line);
 }
+@media (max-width: 40rem) {
+  .lune-profile { grid-template-columns: minmax(0, 1fr); }
+  .lune-profile .profile-nav {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: thin;
+  }
+  .lune-profile .profile-nav a {
+    flex: none;
+    white-space: nowrap;
+    outline-offset: -3px;
+  }
+  .lune-profile .settings-tabs > .settings-tab-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    justify-self: stretch;
+  }
+}
 .profile-nav a span {
   padding-inline: 0.4rem;
   min-width: 1.25rem;

@@ -68,7 +68,7 @@ export default function PlayerTools({ account, nas = false, controls, bookmarkEp
   const panelOpen = open !== undefined && (open !== "danmu" || danmuEnabled) && (open !== "offline" || downloadEnabled);
   const close = useCallback(() => {
     setOpen(undefined);
-    lastTrigger.current?.focus();
+    lastTrigger.current?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
     controls.art.template.$player.toggleAttribute("data-pinned", pinned);
@@ -127,21 +127,18 @@ export default function PlayerTools({ account, nas = false, controls, bookmarkEp
   }, [close, open, panelOpen]);
   useEffect(() => {
     if (content.current) content.current.scrollTop = 0;
-  }, [open]);
+    if (open) controls.panel.querySelector<HTMLElement>('.art-lune-settings-nav [aria-pressed="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [controls, open]);
   return (
     <>
-      <div className="art-lune-tool-shortcuts">
+      <div className="art-lune-tool-shortcuts" role="group" aria-label={t("播放工具", "Playback tools")}>
         {nav.filter(({ id: page }) => page !== "bookmarks").map(({ id: page, label, Icon }) => (
           <button key={page} type="button" title={label} aria-label={label}
             aria-expanded={open === page} aria-controls={id}
             onClick={(event) => toggle(page, event.currentTarget)}>
-            <Icon size={18} aria-hidden="true" />
+            {page === "playback" ? <Settings2 size={19} aria-hidden /> : <Icon size={18} aria-hidden />}
           </button>
         ))}
-        <button type="button" className="pt-pin" aria-pressed={pinned}
-          title={pinLabel} aria-label={pinLabel} onClick={togglePin}>
-          <Pin size={18} aria-hidden="true" />
-        </button>
       </div>
       <button type="button" className="art-lune-compact-settings" title={settingsLabel} aria-label={settingsLabel}
         aria-expanded={panelOpen} aria-controls={id}
@@ -156,8 +153,8 @@ export default function PlayerTools({ account, nas = false, controls, bookmarkEp
               {nav.find((item) => item.id === open)?.label ?? settingsLabel}
             </h2>
             <div className="art-lune-settings-nav" role="group" aria-label={settingsLabel}>
-              {nav.map(({ id: page, short, Icon }) => (
-                <button key={page} type="button" title={short} aria-pressed={open === page} onClick={() => setOpen(page)}>
+              {nav.map(({ id: page, short, label, Icon }) => (
+                <button key={page} type="button" title={label} aria-pressed={open === page} onClick={() => setOpen(page)}>
                   <Icon size={16} aria-hidden />
                   <span>{short}</span>
                 </button>
@@ -174,13 +171,13 @@ export default function PlayerTools({ account, nas = false, controls, bookmarkEp
             <PlaybackPanel {...props} nas={nas} account={account} strategy={strategy} systemSaving={systemSaving}
               bufferStatus={bufferStatus} t={t} open={open === "playback"}
               general={open === "playback" && (
-                <div className="pt-fields">
-                  <label>
-                    {t("播放速度", "Playback speed")}
-                    <select value={speed} onChange={(event) => changeSpeed(Number(event.target.value))}>
-                      {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => <option key={s} value={s}>{s}×</option>)}
-                    </select>
-                  </label>
+                <div className="pt-speed" role="group" aria-label={t("播放速度", "Playback speed")}>
+                  <h3 className="pt-group-title">{t("播放速度", "Playback speed")}</h3>
+                  <div className="pt-speed-options">
+                    {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(rate => (
+                      <button key={rate} type="button" aria-pressed={speed === rate} onClick={() => changeSpeed(rate)}>{rate}×</button>
+                    ))}
+                  </div>
                 </div>
               )} />
             {!nas && <SkipPanel {...props} t={t} art={controls.art} open={open === "skip"} />}

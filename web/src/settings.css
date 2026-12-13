@@ -108,6 +108,7 @@
   font-weight: 600;
 }
 .appearance-panel {
+  inline-size: min(21rem, calc(100vw - 2rem));
   padding: 0.65rem 1rem 1rem;
 }
 .appearance-title {
@@ -163,10 +164,26 @@
 .mode-options span {
   display: grid;
   place-items: center;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  padding-inline: 0.2rem;
+  font-variant-numeric: tabular-nums;
   min-block-size: 44px;
   border: 1px solid transparent;
   border-radius: 0.5rem;
   color: var(--muted);
+}
+.mode-options label:has(:disabled) {
+  opacity: 0.65;
+  cursor: default;
+}
+.mode-options input:disabled { cursor: default; }
+.mode-options label:has(:focus-visible) { border-radius: 0.5rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .mode-options span, .color-options label {
+    transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out;
+  }
 }
 .mode-options input:checked + span {
   background: var(--panel);

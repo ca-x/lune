@@ -998,7 +998,7 @@ export default function Admin() {
   const section = items.find(({ id }) => id === params.get("section"))?.id ?? items[0].id;
   const sourceTab = owner && params.get("sourcesTab") === "add" ? "add" : "mine";
   const sourceDraft = readDraft(draft);
-  const settingsActions = <form className="admin-settings-save" onSubmit={save}>{configFeedback(true)}</form>;
+  const settingsActions = <form className="admin-settings-save" data-dirty={changed || undefined} onSubmit={save}>{configFeedback(true)}</form>;
   function configEditor(children: ReactNode, listLabel?: string) {
     if (config.isError) return <Problem retry={config.refetch}>{message(config.error)}</Problem>;
     if (config.isPending || !draft) {

@@ -140,24 +140,6 @@
   flex: 1 1 10.5rem;
   max-width: 14rem;
 }
-.art-lune-buttons { position: relative; }
-.art-lune-buttons .pt-pin {
-  display: grid;
-  place-items: center;
-  inline-size: 2.4rem;
-  block-size: 2.4rem;
-  padding: 0;
-  border: 0;
-  border-radius: 0.55rem;
-  background: transparent;
-  color: inherit;
-}
-.art-lune-buttons .pt-pin[aria-pressed="true"] {
-  background: rgb(255 255 255 / 20%);
-  color: var(--focus, #bee0ff);
-}
-.art-lune-buttons .pt-pin svg { fill: none; }
-.art-lune-buttons .pt-pin[aria-pressed="true"] svg { fill: currentColor; }
 /* Text on the left, toggle on the right. */
 .pt-switch {
   display: flex !important;

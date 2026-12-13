@@ -37,7 +37,19 @@ def exercise(browser, origin, reduced):
     section = page.locator(".market-updates")
     section.locator("summary").click()
     section.locator("select").select_option("6")
-    section.locator("input").check()
+    choice = section.locator(".market-update-choice")
+    box = choice.locator("input")
+    bounds = box.bounding_box()
+    assert 14 <= bounds["width"] <= 24 and 14 <= bounds["height"] <= 24, bounds
+    text = choice.evaluate('''label => {
+        const range = document.createRange();
+        range.selectNodeContents(label.querySelector('input').nextSibling);
+        return range.getBoundingClientRect().toJSON();
+    }''')
+    assert 0 < text["left"] - bounds["x"] - bounds["width"] <= 20, (text, bounds)
+    assert abs(text["top"] + text["height"] / 2 - bounds["y"] - bounds["height"] / 2) < 4
+    choice.click()
+    expect(box).to_be_checked()
     section.locator("button").click()
     expect(section.get_by_role("status")).to_be_visible()
     assert settings["schedule"] == dict(hours=6, selected={"parental-control": "ca-x/test"})
