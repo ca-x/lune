@@ -95,7 +95,7 @@ function Subscription({
   const t = useText(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
-    [review, setReview] = useState(false),
+    [skipped, setSkipped] = useState<number | null>(null),
     [typed, setTyped] = useState<{ text: string; key: string }>();
   const current = readDraft(draft);
   const settings = current?.ConfigSubscribtion as
@@ -111,14 +111,14 @@ function Subscription({
   function updateSettings(patch: SubscriptionSettings) {
     if (current)
       edit({ ...current, ConfigSubscribtion: { ...settings, ...patch } });
-    setReview(false);
+    setSkipped(null);
   }
   async function fetchSources(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!urls.length || !current || busy) return;
     setBusy(true);
     setError("");
-    setReview(false);
+    setSkipped(null);
     try {
       const mediaKeys = [
         "api_site",
@@ -133,7 +133,10 @@ function Subscription({
       const draftMedia = Object.fromEntries(
         mediaKeys.filter((k) => k in current).map((k) => [k, current[k]]),
       );
-      const { mergedMedia } = await post<{ mergedMedia: Config }>(
+      const { mergedMedia, skippedSources = 0 } = await post<{
+        mergedMedia: Config;
+        skippedSources?: number;
+      }>(
         "/api/admin/config_subscription/fetch",
         { urls, draft_media: draftMedia },
       );
@@ -152,7 +155,7 @@ function Subscription({
         LastCheck: new Date().toISOString(),
       };
       edit(next);
-      setReview(true);
+      setSkipped(skippedSources);
     } catch (err) {
       setError(message(err));
     } finally {
@@ -206,8 +209,8 @@ function Subscription({
         </label>
         <p id="subscription-format">
           {t(
-            "每行一个 HTTP(S) 地址，支持 JSON 和 Base58。订阅越多，读取和合并可能越慢。",
-            "Enter one HTTP(S) URL per line. JSON and Base58 are supported. More subscriptions can take longer to fetch and merge.",
+            "每行一个 HTTP(S) 地址，支持 JSON 和 Base58。CupO-X 订阅可导入苹果 CMS JSON 站点和直播列表。",
+            "Enter one HTTP(S) URL per line. JSON and Base58 are supported. CupO-X imports include Apple CMS JSON sites and live playlists.",
           )}
         </p>
         <Button
@@ -230,8 +233,12 @@ function Subscription({
         {t("保存后每天自动更新", "Refresh daily after saving")}
       </label>
       {error && <Problem>{error}</Problem>}
-      {review && (
+      {skipped !== null && (
         <p role="status">
+          {skipped > 0 && t(
+            `已跳过 ${skipped} 个不支持、无效或重复的订阅项。`,
+            `Skipped ${skipped} unsupported, invalid or duplicate entries. `,
+          )}
           {t(
             "已合并订阅片源。检查后保存配置。",
             "Subscription sources merged. Review the changes before saving.",

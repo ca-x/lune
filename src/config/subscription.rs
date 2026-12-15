@@ -29,7 +29,7 @@ pub(super) async fn fetch(
     Json(input): Json<Subscription>,
 ) -> Reply {
     owner(&user, &state)?;
-    let media = if let Some(urls) = input.urls {
+    let Feed { media, skipped } = if let Some(urls) = input.urls {
         let urls = normalize_urls(urls.iter().map(String::as_str))?;
         if urls.is_empty() {
             return Err(Error::bad("at least one subscription URL is required"));
@@ -51,10 +51,12 @@ pub(super) async fn fetch(
         });
         merge(&mut draft, media);
         validate(&draft)?;
-        return Ok(Json(json!({"success":true,"mergedMedia":draft})));
+        return Ok(Json(
+            json!({"success":true,"skippedSources":skipped,"mergedMedia":draft}),
+        ));
     }
     Ok(Json(
-        json!({"success":true,"configContent":media.to_string()}),
+        json!({"success":true,"skippedSources":skipped,"configContent":media.to_string()}),
     ))
 }
 
@@ -90,7 +92,7 @@ pub(super) fn configured_urls(sub: &Value) -> Result<Vec<String>, Error> {
     normalize_urls(sub["URL"].as_str().filter(|url| http_url(url.trim())))
 }
 
-async fn download_all(client: &reqwest::Client, urls: &[String]) -> Result<Value, Error> {
+async fn download_all(client: &reqwest::Client, urls: &[String]) -> Result<Feed, Error> {
     let feeds = stream::iter(
         urls.iter()
             .cloned()
@@ -104,10 +106,15 @@ async fn download_all(client: &reqwest::Client, urls: &[String]) -> Result<Value
     .buffered(4);
     futures_util::pin_mut!(feeds);
     let mut combined = CombinedFeeds::new();
+    let mut skipped = 0;
     while let Some(feed) = feeds.try_next().await? {
-        combined.push(feed);
+        skipped += feed.skipped;
+        combined.push(feed.media);
     }
-    Ok(combined.media)
+    Ok(Feed {
+        media: combined.media,
+        skipped,
+    })
 }
 
 struct CombinedFeeds {
@@ -153,7 +160,7 @@ impl CombinedFeeds {
     }
 }
 
-async fn download(client: &reqwest::Client, url: &str) -> Result<Value, Error> {
+async fn download(client: &reqwest::Client, url: &str) -> Result<Feed, Error> {
     if !http_url(url) {
         return Err(Error::bad("invalid subscription URL"));
     }
@@ -165,7 +172,7 @@ async fn download(client: &reqwest::Client, url: &str) -> Result<Value, Error> {
         .and_then(|r| r.error_for_status())
         .map_err(|_| Error::bad("subscription request failed"))?;
     let bytes = read_payload(response).await?;
-    tokio::task::spawn_blocking(move || decode(&bytes))
+    tokio::task::spawn_blocking(move || decode_feed(&bytes))
         .await
         .map_err(Error::internal)?
 }
@@ -191,7 +198,120 @@ pub(crate) async fn read_payload(mut response: reqwest::Response) -> Result<Vec<
     Ok(bytes)
 }
 
+struct Feed {
+    media: Value,
+    skipped: usize,
+}
+
+fn cupo_source(row: &Value, field: &str) -> Option<(String, Value)> {
+    use sha2::{Digest, Sha256};
+
+    let raw = row
+        .get(field)
+        .or_else(|| (field == "api").then(|| &row["apiUrl"]))?
+        .as_str()?
+        .trim();
+    if !http_url(raw) {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    let path = url.path().to_ascii_lowercase();
+    if [".jar", ".js", ".xml", ".html"]
+        .iter()
+        .any(|suffix| path.ends_with(suffix))
+    {
+        return None;
+    }
+    if field == "api" {
+        let supported = match &row["type"] {
+            Value::Number(n) => matches!(n.as_u64(), Some(1 | 4)),
+            Value::String(s) => matches!(s.trim(), "1" | "4" | "cmsJson"),
+            Value::Null => path.contains("/provide/vod"),
+            _ => false,
+        };
+        if !supported {
+            return None;
+        }
+    }
+    let key = row["key"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('+') && s.chars().count() <= 128)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let hash = Sha256::digest(url.as_str());
+            format!("cupo_{field}_{hash:.24x}")
+        });
+    let name = row["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&key);
+    let mut entry = json!({"name":name, (field):raw});
+    if row["disabled"] == true
+        || row["disabled"] == 1
+        || row["enabled"] == false
+        || row["enabled"] == 0
+    {
+        entry["disabled"] = true.into();
+    }
+    if row["is_adult"] == true || row["is_adult"] == 1 {
+        entry["is_adult"] = true.into();
+    }
+    if field == "url" {
+        for key in ["ua", "epg"] {
+            if let Some(value) = row[key].as_str() {
+                entry[key] = value.into();
+            }
+        }
+    }
+    Some((key, entry))
+}
+
+fn normalize_cupo(obj: &mut Map<String, Value>) -> Result<usize, Error> {
+    let mut skipped = 0;
+    let mut converted = false;
+    for (input, output, field) in [("sites", "api_site", "api"), ("lives", "lives", "url")] {
+        let Some(rows) = obj.get_mut(input).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        converted = true;
+        let rows = std::mem::take(rows);
+        obj.shift_remove(input);
+        let sources = obj
+            .entry(output)
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| Error::bad("invalid subscription sources"))?;
+        for row in rows {
+            if let Some((key, entry)) = cupo_source(&row, field)
+                && !sources.contains_key(&key)
+            {
+                sources.insert(key, entry);
+            } else {
+                skipped += 1;
+            }
+        }
+    }
+    if converted
+        && !["api_site", "lives"].iter().any(|key| {
+            obj.get(*key)
+                .and_then(Value::as_object)
+                .is_some_and(|map| !map.is_empty())
+        })
+    {
+        return Err(Error::bad(
+            "subscription has no supported JSON CMS sites or live playlists",
+        ));
+    }
+    Ok(skipped)
+}
+
 pub(crate) fn decode(bytes: &[u8]) -> Result<Value, Error> {
+    Ok(decode_feed(bytes)?.media)
+}
+
+fn decode_feed(bytes: &[u8]) -> Result<Feed, Error> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| Error::bad("invalid subscription encoding"))?
         .trim()
@@ -222,6 +342,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Value, Error> {
     if let Some(categories) = obj.shift_remove("CustomCategories") {
         obj.insert("custom_category".into(), categories);
     }
+    let skipped = normalize_cupo(obj)?;
     obj.retain(|key, _| MEDIA_KEYS.contains(&key.as_str()));
     if obj.is_empty() {
         return Err(Error::bad("subscription has no media configuration"));
@@ -246,7 +367,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Value, Error> {
         }
     }
     validate(&parsed)?;
-    Ok(parsed)
+    Ok(Feed {
+        media: parsed,
+        skipped,
+    })
 }
 
 fn due(config: &Value) -> Result<Vec<String>, Error> {
@@ -405,7 +529,7 @@ async fn refresh(state: &AppState) -> Result<(), Error> {
             )
             .all(|key| current[*key] == snapshot[*key])
     {
-        merge(&mut current, remote);
+        merge(&mut current, remote.media);
         current["ConfigSubscribtion"]["LastCheck"] = Utc::now().to_rfc3339().into();
         validate(&current)?;
         storage::save_config(&tx, &current).await?;
@@ -426,6 +550,64 @@ pub(crate) async fn refresh_subscriptions(state: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cupo_import_filters_unsupported_sources_and_preserves_local_settings() {
+        let mut data = json!({
+            "sites":[
+                {"key":"a","name":"A","type":1,"api":"https://a.test/vod","enabled":false,"is_adult":true,"from":"custom"},
+                {"key":"a","type":"4","api":"https://duplicate.test/"},
+                {"type":"pan_html","api":"https://pan.test"},
+                {"type":0,"api":"https://xml.test/provide/vod"},
+                {"type":3,"api":"csp_demo"},
+                {"type":1,"api":"file:///tmp/test"},
+                {"type":"cmsJson","apiUrl":"https://b.test/feed"}
+            ],
+            "lives":[{"name":"TV","url":"https://tv.test/live.m3u","ua":"test"}],
+            "SiteConfig":{"AllowRegister":true}
+        });
+        let Feed { media, skipped } = decode_feed(data.to_string().as_bytes()).unwrap();
+        assert_eq!(skipped, 5);
+        assert_eq!(media["api_site"].as_object().unwrap().len(), 2);
+        assert_eq!(
+            media["api_site"]["a"],
+            json!({"api":"https://a.test/vod","name":"A","is_adult":true,"disabled":true})
+        );
+        assert!(media.get("SiteConfig").is_none());
+        let key = media["lives"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        assert_eq!(media["lives"][&key]["ua"], "test");
+        let mut local = json!({});
+        merge(&mut local, media);
+        local["lives"][&key]["disabled"] = true.into();
+        data["lives"][0]["name"] = "TV2".into();
+        data["sites"].as_array_mut().unwrap().swap(0, 6);
+        merge(&mut local, decode(data.to_string().as_bytes()).unwrap());
+        assert_eq!(local["lives"][&key]["name"], "TV2");
+        assert_eq!(local["lives"][&key]["disabled"], true);
+        assert_eq!(local["api_site"].as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn cupo_rejects_empty_refresh_and_accepts_mixed_native_feeds() {
+        for sites in [
+            json!([]),
+            json!([{"type":"pan_html","api":"https://pan.test"}]),
+        ] {
+            assert!(decode(json!({"sites":sites,"lives":[]}).to_string().as_bytes()).is_err());
+        }
+        let data = json!({"api_site":{"native":{"api":"https://native.test"}},
+            "sites":[{"key":"b","api":"https://b.test/provide/vod"}],
+            "lives":{"tv":{"url":"https://tv.test/live.txt"}}});
+        let media = decode(data.to_string().as_bytes()).unwrap();
+        assert_eq!(media["api_site"].as_object().unwrap().len(), 2);
+        assert_eq!(media["lives"], data["lives"]);
+    }
+
     #[test]
     fn remote_configuration_updates_only_media_and_preserves_local_controls() {
         let external = json!({"api_site":{"a":{"name":"updated","api":"https://a.test","disabled":false}},"SiteConfig":{"SiteName":"new"},"UserConfig":{"AllowRegister":true},"ConfigSubscribtion":{"URL":"https://new.test"}});
