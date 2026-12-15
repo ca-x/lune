@@ -35,6 +35,16 @@ def exercise(browser, origin, width, locale):
     playback = group.get_by_role("tab", name="视频播放" if locale == "zh-CN" else "Playback", exact=True)
     playback.click()
     slider = group.locator('input[type="range"]').first
+    expect(slider).to_be_visible()
+    assert page.evaluate("""() => {
+        const root = document.documentElement;
+        const viewport = document.querySelector('.workspace-scroll');
+        return getComputedStyle(root).overflowY === 'hidden' &&
+            root.clientWidth === innerWidth && viewport.scrollHeight > viewport.clientHeight;
+    }""")
+    group.get_by_label("看完剧集后清理" if locale == "zh-CN" else "Clear watched episodes").check()
+    group.get_by_label("剧集保留时长" if locale == "zh-CN" else "Episode retention", exact=True).fill("3")
+    group.get_by_label("剧集时间单位" if locale == "zh-CN" else "Episode time unit").select_option("days")
     slider.press("ArrowRight")
     expect(slider).to_have_attribute("aria-valuetext", "91%")
     save = group.locator('.admin-settings-save[data-dirty] button[type="submit"]')
@@ -48,6 +58,7 @@ def exercise(browser, origin, width, locale):
         save.click()
     assert update.value.headers.get("if-match") == '"test"'
     expect(save).to_have_count(0)
+    assert config["VideoCacheConfig"]["watchedEpisode"] == {"enabled": True, "amount": 3, "unit": "days"}
     assert config["SiteConfig"]["EpisodeWatchedPercent"] == 91
     assert config["SiteConfig"]["SiteName"] == "Lune"
     page.reload()

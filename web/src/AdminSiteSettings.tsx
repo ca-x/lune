@@ -230,6 +230,39 @@ export default function AdminSiteSettings({ config, edit, disabled, actions }: {
                 }}
               />
             </label>
+            <div className="watched-cleanup">
+              <strong>{t("看完后清理缓存", "Clear watched videos")}</strong>
+              <small>{t(
+                `达到 ${watchedPercent}% 后，从最后一次保存进度起计时。每小时检查，固定的缓存会保留。保留天数和容量上限仍然生效。`,
+                `At ${watchedPercent}%, the timer starts from the last saved position. Checked hourly. Pinned videos stay. Retention and storage limits still apply.`,
+              )}</small>
+              {(["watchedEpisode", "watchedMovie"] as const).map(key => {
+                const episode = key === "watchedEpisode";
+                const rule = cache?.[key] as Config | undefined;
+                const enabled = rule?.enabled === true;
+                const amount = Number(rule?.amount ?? 24);
+                const unit = rule?.unit === "days" ? "days" : "hours";
+                const update = (patch: Config) => changeCache({ [key]: { enabled, amount, unit, ...patch } });
+                return <div className="watched-rule" key={key}>
+                  <label className="check-label">
+                    <input type="checkbox" checked={enabled}
+                      onChange={event => update({ enabled: event.target.checked, amount: amount || 24 })} />
+                    {episode ? t("看完剧集后清理", "Clear watched episodes") : t("看完电影后清理", "Clear watched movies")}
+                  </label>
+                  {enabled && <div className="watched-delay">
+                    <input type="number" min={1} max={unit === "days" ? 3650 : 87600} step={1} required
+                      aria-label={episode ? t("剧集保留时长", "Episode retention") : t("电影保留时长", "Movie retention")}
+                      value={amount || ""} onChange={event => update({ amount: Number(event.target.value) })} />
+                    <select value={unit}
+                      aria-label={episode ? t("剧集时间单位", "Episode time unit") : t("电影时间单位", "Movie time unit")}
+                      onChange={event => update({ unit: event.target.value })}>
+                      <option value="hours">{t("小时", "Hours")}</option>
+                      <option value="days">{t("天", "Days")}</option>
+                    </select>
+                  </div>}
+                </div>;
+              })}
+            </div>
             <label>
               {t("单账号并行缓存数", "Parallel caches per account")}
               <input

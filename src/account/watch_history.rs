@@ -4,13 +4,13 @@ use serde_json::{Map, Value, json};
 
 use crate::storage::{self, entities::entry};
 
-pub(super) const KIND: &str = "watch_history";
+pub(crate) const KIND: &str = "watch_history";
 
 fn prefix(media: &str) -> String {
     format!("{}:", super::digest(media))
 }
 
-fn key(media: &str, episode: u64) -> String {
+pub(crate) fn key(media: &str, episode: u64) -> String {
     format!("{}{episode}", prefix(media))
 }
 

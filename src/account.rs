@@ -26,7 +26,7 @@ mod stats;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tracking;
-mod watch_history;
+pub(crate) mod watch_history;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -712,6 +712,7 @@ impl Catalog {
 }
 
 pub(crate) struct EpisodeAddress {
+    pub(crate) episode_count: usize,
     pub(crate) year: Option<String>,
     pub(crate) douban_id: Option<u64>,
     pub(crate) episode_identity: Option<String>,
@@ -804,6 +805,7 @@ pub(crate) async fn episode_address(
         .ok_or_else(|| crate::Error::bad("Episode is unavailable"))?;
     let address = url(address)?;
     Ok(EpisodeAddress {
+        episode_count: video["episodes"].as_array().map_or(0, Vec::len),
         douban_id: video["douban_id"]
             .as_u64()
             .or_else(|| video["douban_id"].as_str()?.trim().parse().ok())

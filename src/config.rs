@@ -140,6 +140,8 @@ pub(crate) fn validate(config: &Value) -> Result<(), Error> {
         if !cache.is_object() {
             return Err(Error::bad("VideoCacheConfig must be an object"));
         }
+        watched_delay(cache, "watchedEpisode")?;
+        watched_delay(cache, "watchedMovie")?;
         if cache.get("quality").is_some_and(|value| {
             !value
                 .as_str()
@@ -159,6 +161,40 @@ pub(crate) fn validate(config: &Value) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RetentionUnit {
+    Hours,
+    Days,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatchedRetention {
+    enabled: bool,
+    amount: u32,
+    unit: RetentionUnit,
+}
+
+pub(crate) fn watched_delay(cache: &Value, name: &str) -> Result<Option<u64>, Error> {
+    let Some(value) = cache.get(name) else {
+        return Ok(None);
+    };
+    let invalid = || {
+        Error::bad("Expected a watched cache rule with enabled, amount and unit (hours or days)")
+    };
+    let rule: WatchedRetention = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    let hours = u64::from(rule.amount)
+        * match rule.unit {
+            RetentionUnit::Hours => 1,
+            RetentionUnit::Days => 24,
+        };
+    if !(1..=3650 * 24).contains(&hours) {
+        return Err(invalid());
+    }
+    Ok(rule.enabled.then_some(hours * 3600))
 }
 
 pub(super) async fn initialize(state: &AppState) -> anyhow::Result<()> {

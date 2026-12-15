@@ -818,6 +818,8 @@ struct Job {
     #[serde(default)]
     episode_identity: Option<String>,
     #[serde(default)]
+    episode_count: usize,
+    #[serde(default)]
     source_name: Option<String>,
     /// Legacy jobs have unknown provenance; treat them as explicit user selections.
     #[serde(default)]
@@ -939,6 +941,7 @@ impl Job {
     fn fill_metadata(&mut self, asset: &EpisodeAddress) {
         self.year.clone_from(&asset.year);
         self.douban_id = asset.douban_id;
+        self.episode_count = asset.episode_count;
         self.episode_identity.clone_from(&asset.episode_identity);
         self.source_name = Some(asset.source.name.clone());
     }
@@ -1477,6 +1480,7 @@ async fn start(
         year: asset.year.clone(),
         douban_id: asset.douban_id,
         episode_identity: asset.episode_identity.clone(),
+        episode_count: asset.episode_count,
         source_name: Some(asset.source.name.clone()),
         automatic: automatic && previous_was_automatic,
         superseded: false,
@@ -1584,6 +1588,7 @@ impl Runner {
         value["automatic"] = Value::Bool(current.automatic);
         if job.source_name.is_none() && current.source_name.is_some() {
             value["sourceName"] = json!(current.source_name);
+            value["episodeCount"] = json!(current.episode_count);
             value["episodeIdentity"] = json!(current.episode_identity);
             value["year"] = json!(current.year);
         }
@@ -2029,14 +2034,129 @@ async fn download_asset(
     Ok((bytes, digest))
 }
 
+struct WatchedExpiry {
+    episodes: Option<u64>,
+    movies: Option<u64>,
+    percent: u64,
+}
+
+impl WatchedExpiry {
+    fn from_config(config: &Value) -> Self {
+        let cache = &config["VideoCacheConfig"];
+        Self {
+            episodes: crate::config::watched_delay(cache, "watchedEpisode")
+                .ok()
+                .flatten(),
+            movies: crate::config::watched_delay(cache, "watchedMovie")
+                .ok()
+                .flatten(),
+            percent: config["SiteConfig"]["EpisodeWatchedPercent"]
+                .as_u64()
+                .unwrap_or(90),
+        }
+    }
+
+    fn due(&self, job: &Job, row: &Value, now: u64) -> bool {
+        let Some(count) = row["total_episodes"].as_u64() else {
+            return false;
+        };
+        let episode = job.selection.episode as u64;
+        if !job.ready
+            || job.pinned
+            || !(1..=count).contains(&episode)
+            || row["index"].as_u64() != Some(episode)
+            || row["media_key"] != job.selection.media_key()
+        {
+            return false;
+        }
+        // Offline playback of episode one may only know the current index.
+        let series = count > 1
+            || job.episode_count > 1
+            || job
+                .episode_identity
+                .as_deref()
+                .is_some_and(|id| id.starts_with("label:"));
+        let Some(delay) = (if series { self.episodes } else { self.movies }) else {
+            return false;
+        };
+        let (Some(saved), Some(position), Some(duration)) = (
+            row["save_time"].as_u64(),
+            row["play_time"].as_f64(),
+            row["total_time"].as_f64(),
+        ) else {
+            return false;
+        };
+        duration > 0.
+            && position <= duration
+            && position * 100. >= duration * self.percent as f64
+            && saved > 0
+            && saved / 1000 >= job.created
+            && now.saturating_mul(1000).saturating_sub(saved) >= delay * 1000
+    }
+
+    async fn expired(
+        &self,
+        db: &sea_orm::DatabaseConnection,
+        jobs: &[(String, String, Job)],
+        now: u64,
+    ) -> Result<HashSet<String>> {
+        use account::watch_history;
+        use sea_orm::ExprTrait;
+        use storage::entities::entry::{Column, Entity};
+        let mut expired = HashSet::new();
+        if self.episodes.is_none() && self.movies.is_none() {
+            return Ok(expired);
+        }
+        // Query only exact owner/episode pairs and bound SQL parameters per batch.
+        for batch in jobs.chunks(100) {
+            let mut wanted = HashMap::new();
+            let mut condition = sea_orm::Condition::any();
+            for (id, owner, job) in batch {
+                if job.pinned || !job.ready {
+                    continue;
+                }
+                let key =
+                    watch_history::key(&job.selection.media_key(), job.selection.episode as u64);
+                condition = condition.add(Column::Username.eq(owner).and(Column::Key.eq(&key)));
+                wanted
+                    .entry((owner.as_str(), key))
+                    .or_insert_with(Vec::new)
+                    .push((id, job));
+            }
+            if wanted.is_empty() {
+                continue;
+            }
+            for row in Entity::find()
+                .filter(Column::Kind.eq(watch_history::KIND))
+                .filter(condition)
+                .all(db)
+                .await?
+            {
+                if let Some(matches) = wanted.get(&(row.username.as_str(), row.key)) {
+                    for &(id, job) in matches {
+                        if self.due(job, &row.value, now) {
+                            expired.insert(id.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(expired)
+    }
+}
+
+impl Selection {
+    fn media_key(&self) -> String {
+        format!("{}+{}", self.source, self.video_id)
+    }
+}
+
 impl Cache {
     /// Drop expired entries first, then the least recently used ones, until the
     /// cache fits its configured size. Pinned entries stay.
     async fn evict(&self, state: &AppState) -> Result<()> {
-        let (limit, retention, _) = limits(
-            &state.config().await?,
-            state.licenses.video_cache_task_limit(),
-        );
+        let config = state.config().await?;
+        let (limit, retention, _) = limits(&config, state.licenses.video_cache_task_limit());
         let now = now();
         let rows = storage::entities::entry::Entity::find()
             .filter(storage::entities::entry::Column::Kind.eq(KIND))
@@ -2054,28 +2174,20 @@ impl Cache {
             total = total.saturating_add(job.bytes);
             ready.push((row.key, row.username, job));
         }
-        ready.sort_by_key(|(_, _, job)| job.accessed);
-        let mut removed = 0;
-        let expired = |job: &Job| {
-            retention > 0
-                && job.accessed > 0
-                && now.saturating_sub(job.accessed) > retention * 86_400
+        let watched = WatchedExpiry::from_config(&config)
+            .expired(&state.db, &ready, now)
+            .await?;
+        ready.retain(|(_, _, job)| !job.pinned);
+        let expired = |id: &str, job: &Job| {
+            watched.contains(id)
+                || (retention > 0
+                    && job.accessed > 0
+                    && now.saturating_sub(job.accessed) > retention * 86_400)
         };
-        // Expired entries go first. After that, the least recently used entries
-        // leave until the cache fits its configured size.
-        let mut candidates = ready
-            .iter()
-            .filter(|(_, _, job)| !job.pinned && expired(job))
-            .map(|(id, owner, job)| (id.clone(), owner.clone(), job.clone()))
-            .collect::<Vec<_>>();
-        candidates.extend(
-            ready
-                .iter()
-                .filter(|(_, _, job)| !job.pinned && !expired(job))
-                .map(|(id, owner, job)| (id.clone(), owner.clone(), job.clone())),
-        );
-        for (id, owner, job) in candidates {
-            if total <= limit && !expired(&job) {
+        ready.sort_by_key(|(id, _, job)| (!expired(id, job), job.accessed));
+        let mut removed = 0;
+        for (id, owner, job) in ready {
+            if total <= limit && !expired(&id, &job) {
                 break;
             }
             if self.active.lock().await.contains_key(&id) {

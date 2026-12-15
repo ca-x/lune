@@ -258,7 +258,7 @@
 @media (min-height: 32rem) {
   .admin-settings-save[data-dirty]:not(:has(.problem)) {
     position: sticky;
-    inset-block-end: 0;
+    inset-block-end: var(--settings-save-offset, 0px);
     z-index: 2;
     padding-block: 0.65rem;
     background: var(--panel);
@@ -1067,3 +1067,27 @@
 .admin-service-form fieldset > label:not(.check-label) { inline-size: 100%; }
 .admin-service-form legend { padding: 0; margin-block-end: 0.65rem; font-weight: 650; }
 .admin-service-form fieldset > small { color: var(--muted); }
+
+.watched-cleanup {
+  display: grid;
+  gap: 0.4rem;
+  padding-block: 0.8rem;
+  border-block: 1px solid var(--line);
+}
+.watched-rule, .watched-delay {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.watched-rule {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.watched-delay input { inline-size: 6rem; }
+.watched-delay select { inline-size: auto; }
+
+@media (max-width: 690px) {
+  .admin-settings-save {
+    --settings-save-offset: calc(59px + env(safe-area-inset-bottom, 0px));
+  }
+}
