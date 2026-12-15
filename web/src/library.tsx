@@ -1,3 +1,4 @@
+import { DirectorySearch } from "./DirectorySearch";
 import { useProviderPoster } from "./useProviderPoster";
 import { Fragment, useEffect, useState, useRef, useLayoutEffect, type ReactNode } from "react";
 import {
@@ -900,6 +901,7 @@ export function SearchView({ site }: { site: Site }) {
       </header>
       {term ? (
         <>
+          <DirectorySearch key={`directory-${term}`} term={term} />
           <ResultSet key={term} term={term} fluid={site.FluidSearch !== false} />
         </>
       ) : (

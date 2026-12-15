@@ -2,7 +2,8 @@ use super::{
     AppState, Duration, Failure, Json, Params, Query, Result, Source, Sources, State, StatusCode,
     Url, Value, field, json, url,
 };
-use axum::http::header;
+use super::{decode_text, relay::StreamHeaders};
+use axum::http::{HeaderValue, header};
 use futures_util::{StreamExt, stream};
 use regex::Regex;
 use serde::Serialize;
@@ -23,6 +24,8 @@ pub(super) struct Channel {
     logo: String,
     pub(super) group: String,
     pub(super) url: String,
+    #[serde(skip)]
+    headers: StreamHeaders,
 }
 pub(super) struct Playlist {
     pub(super) channels: Vec<Channel>,
@@ -46,12 +49,33 @@ fn attributes(line: &str) -> HashMap<&str, &str> {
         .filter_map(|m| Some((m.get(1)?.as_str(), m.get(2)?.as_str())))
         .collect()
 }
+fn set_header(headers: &mut StreamHeaders, name: &str, value: &str) {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 512 || HeaderValue::from_str(value).is_err() {
+        return;
+    }
+    match name.trim().to_ascii_lowercase().as_str() {
+        "http-user-agent" | "user-agent" => headers.user_agent = Some(value.into()),
+        "http-referrer" | "http-referer" | "referer" | "referrer"
+            if Url::parse(value).is_ok_and(|u| {
+                matches!(u.scheme(), "http" | "https")
+                    && u.username().is_empty()
+                    && u.password().is_none()
+            }) =>
+        {
+            headers.referer = Some(value.into())
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn playlist(key: &str, base: &Url, document: &str) -> Playlist {
     let mut result = Playlist {
         channels: Vec::new(),
         epg: String::new(),
     };
     let mut pending = None;
+    let mut headers = StreamHeaders::default();
     let mut group = "默认分组";
     for line in document
         .trim_start_matches('\u{feff}')
@@ -73,12 +97,31 @@ pub(super) fn playlist(key: &str, base: &Url, document: &str) -> Playlist {
                 .map(|(_, n)| n.trim())
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| attr.get("tvg-name").copied().unwrap_or_default());
+            headers = StreamHeaders::default();
             pending = Some((title, attr));
+            continue;
+        }
+        if let Some(option) = line.strip_prefix("#EXTVLCOPT:") {
+            if let Some((key, value)) = option.split_once('=') {
+                set_header(&mut headers, key, value);
+            }
+            continue;
+        }
+        if let Some(raw) = line.strip_prefix("#EXTHTTP:") {
+            if let Ok(Value::Object(values)) = serde_json::from_str(raw) {
+                for (key, value) in values {
+                    if let Some(value) = value.as_str() {
+                        set_header(&mut headers, &key, value);
+                    }
+                }
+            }
             continue;
         }
         if line.starts_with('#') {
             continue;
         }
+        let options = std::mem::take(&mut headers);
+        let m3u = pending.is_some();
         let (name, group, tvg_id, logo, stream) = if let Some((title, attrs)) = pending.take() {
             (
                 title,
@@ -92,32 +135,54 @@ pub(super) fn playlist(key: &str, base: &Url, document: &str) -> Playlist {
                 group = title.trim();
                 continue;
             }
-            (
-                title.trim(),
-                group,
-                title.trim(),
-                "",
-                stream.split(['$', '#']).next().unwrap_or_default(),
-            )
+            (title.trim(), group, title.trim(), "", stream)
         } else {
             continue;
         };
-        let address = resolved(base, stream);
-        if !name.is_empty() && !address.is_empty() {
-            result.channels.push(Channel {
-                id: format!("{key}-{}", result.channels.len()),
-                tvg_id: tvg_id.into(),
-                name: name.into(),
-                logo: resolved(base, logo),
-                group: group.into(),
-                url: address,
-            });
+        for (index, line) in stream.split(|c| !m3u && c == '#').take(32).enumerate() {
+            // A plain URL fragment is not a second channel.
+            if index > 0
+                && !["http://", "https://"]
+                    .iter()
+                    .any(|s| line.trim_start().starts_with(*s))
+            {
+                continue;
+            }
+            let mut headers = options.clone();
+            let line = if m3u {
+                line
+            } else {
+                line.split('$').next().unwrap_or_default()
+            };
+            let address = if let Some((address, fields)) = line.split_once('|') {
+                for (name, value) in url::form_urlencoded::parse(fields.as_bytes()) {
+                    set_header(&mut headers, &name, &value);
+                }
+                address
+            } else {
+                line
+            };
+            let address = resolved(base, address.trim());
+            if !name.is_empty() && !address.is_empty() {
+                result.channels.push(Channel {
+                    id: format!("{key}-{}", result.channels.len()),
+                    tvg_id: tvg_id.into(),
+                    name: name.into(),
+                    logo: resolved(base, logo),
+                    group: group.into(),
+                    url: address,
+                    headers,
+                });
+            }
         }
     }
     let mut seen = HashSet::new();
-    result
-        .channels
-        .retain(|channel| seen.insert(stream_identity(&channel.url).to_owned()));
+    result.channels.retain(|channel| {
+        seen.insert((
+            stream_identity(&channel.url).to_owned(),
+            channel.headers.clone(),
+        ))
+    });
     result
 }
 fn stream_identity(url: &str) -> &str {
@@ -130,7 +195,7 @@ pub(super) async fn load(state: &AppState, source: &Source, ttl: Duration) -> Re
         .fetch_from(source, &base, &base, ttl, super::CacheKind::Live)
         .await?;
     // Resolve nested TVBox and playlist references against the final URL of each response.
-    let text = String::from_utf8_lossy(&first.bytes);
+    let text = decode_text(&first.bytes);
     let text = text.trim_start_matches('\u{feff}').trim_start();
     let nested = if text.starts_with('{')
         && let Ok(wrapper) = serde_json::from_str::<Value>(text)
@@ -159,7 +224,11 @@ pub(super) async fn load(state: &AppState, source: &Source, ttl: Duration) -> Re
         None
     };
     let document = nested.as_ref().unwrap_or(&first);
-    let raw = String::from_utf8_lossy(&document.bytes);
+    let raw = if nested.is_some() {
+        decode_text(&document.bytes)
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
     let endpoint = &document.url;
     let mut list = playlist(&source.key, endpoint, &raw);
     if raw.contains("#EXT-X-") && raw.trim_start_matches('\u{feff}').starts_with("#EXTM3U") {
@@ -170,6 +239,7 @@ pub(super) async fn load(state: &AppState, source: &Source, ttl: Duration) -> Re
             logo: String::new(),
             group: "无分组".into(),
             url: endpoint.to_string(),
+            headers: StreamHeaders::default(),
         }];
     }
     if !source.epg.is_empty() {
@@ -204,6 +274,12 @@ fn favorite_key(source: &str, channel: &Channel, shared_ids: &HashSet<String>) -
     hash.update(source);
     hash.update(kind);
     hash.update(value);
+    if kind == "stream" && channel.headers != StreamHeaders::default() {
+        hash.update([0]);
+        hash.update(channel.headers.user_agent.as_deref().unwrap_or_default());
+        hash.update([0]);
+        hash.update(channel.headers.referer.as_deref().unwrap_or_default());
+    }
     format!("{:x}", hash.finalize())
 }
 
@@ -225,8 +301,14 @@ pub(super) async fn channels(
         .channels
         .into_iter()
         .map(|channel| {
-            let playback = state.catalog.relay.live(&cfg, site, &channel.url);
+            let playback = state
+                .catalog
+                .relay
+                .live(&cfg, site, &channel.url, &channel.headers);
             let mut data = json!(channel);
+            if channel.headers != StreamHeaders::default() {
+                data["url"] = json!(playback);
+            }
             data["playback_url"] = json!(playback);
             data["favoriteKey"] = json!(favorite_key(&site.key, &channel, &shared_ids));
             data
@@ -234,6 +316,18 @@ pub(super) async fn channels(
         .collect::<Vec<_>>();
     Ok(Json(json!({"success":true,"data":channels})))
 }
+fn stream_line(channel: &Channel) -> String {
+    let mut output = String::new();
+    if let Some(ua) = &channel.headers.user_agent {
+        let _ = writeln!(output, "#EXTVLCOPT:http-user-agent={ua}");
+    }
+    if let Some(referer) = &channel.headers.referer {
+        let _ = writeln!(output, "#EXTVLCOPT:http-referrer={referer}");
+    }
+    output.push_str(&channel.url);
+    output
+}
+
 pub(super) async fn merged(
     State(state): State<AppState>,
     cfg: Sources,
@@ -253,7 +347,7 @@ pub(super) async fn merged(
     while let Some((source, result)) = sources.next().await {
         if let Ok(list) = result {
             for c in list.channels {
-                if !seen.insert(stream_identity(&c.url).to_owned()) {
+                if !seen.insert((stream_identity(&c.url).to_owned(), c.headers.clone())) {
                     continue;
                 }
                 let group = if c.group == "无分组" {
@@ -268,7 +362,7 @@ pub(super) async fn merged(
                     escape(&c.logo),
                     escape(group),
                     escape(&c.name),
-                    c.url
+                    stream_line(&c)
                 );
             }
         }
@@ -434,6 +528,50 @@ pub(super) async fn epg(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reads_gbk_txt_backups_and_keeps_headers_per_stream() {
+        let input = "央视频道,#genre#\n新闻,https://tv.test/1|User-Agent=My%20TV&Cookie=secret#https://tv.test/2$备用";
+        let bytes = encoding_rs::GBK.encode(input).0;
+        let base = Url::parse("https://tv.test").unwrap();
+        let list = playlist("news", &base, &decode_text(&bytes));
+        assert_eq!(list.channels.len(), 2);
+        assert_eq!(list.channels[0].name, "新闻");
+        assert_eq!(list.channels[1].group, "央视频道");
+        assert_eq!(
+            stream_line(&list.channels[0]),
+            "#EXTVLCOPT:http-user-agent=My TV\nhttps://tv.test/1"
+        );
+        assert_eq!(stream_line(&list.channels[1]), "https://tv.test/2");
+    }
+
+    #[test]
+    fn m3u_header_variants_are_distinct_and_never_leak_to_next_item() {
+        let input = r#"#EXTM3U
+#EXTINF:-1,Test
+#EXTVLCOPT:http-user-agent=One
+#EXTHTTP:{"Referer":"https://tv.test/","Authorization":"secret"}
+stream.m3u8
+#EXTINF:-1,Test
+stream.m3u8|User-Agent=Two&Referer=bad%0D%0AX-Test
+#EXTINF:-1,Other
+other.m3u8
+"#;
+        let base = Url::parse("https://tv.test").unwrap();
+        let list = playlist("test", &base, input);
+        assert_eq!(list.channels.len(), 3);
+        assert_eq!(
+            stream_line(&list.channels[0]),
+            "#EXTVLCOPT:http-user-agent=One\n#EXTVLCOPT:http-referrer=https://tv.test/\nhttps://tv.test/stream.m3u8"
+        );
+        assert_eq!(
+            stream_line(&list.channels[1]),
+            "#EXTVLCOPT:http-user-agent=Two\nhttps://tv.test/stream.m3u8"
+        );
+        assert_eq!(list.channels[2].headers, StreamHeaders::default());
+        let id = |i| favorite_key("test", &list.channels[i], &HashSet::new());
+        assert_ne!(id(0), id(1));
+    }
+
     #[test]
     fn xmltv_maps_names_when_channel_identifiers_differ() {
         let xml = r#"<tv><channel id="guide1"><display-name>News</display-name><icon src="https://tv.test/news.png"/></channel><programme start="20261201090000 +0000" stop="20261201100000 +0000" channel="guide1"><title>早间 &amp; 新闻</title></programme></tv>"#;

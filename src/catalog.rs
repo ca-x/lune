@@ -4,6 +4,7 @@ mod cache;
 mod cms;
 mod content;
 mod diagnostics;
+mod directories;
 mod live;
 mod mirrors;
 pub(crate) mod personal;
@@ -46,6 +47,13 @@ type Params = HashMap<String, String>;
 type Result<T> = std::result::Result<T, Failure>;
 
 pub(crate) const DEFAULT_USER_AGENT: &str = concat!("Lune/", env!("CARGO_PKG_VERSION"));
+
+fn decode_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.into(),
+        Err(_) => encoding_rs::GBK.decode_without_bom_handling(bytes).0,
+    }
+}
 
 pub(crate) fn user_agent(configured: &str) -> &str {
     let configured = configured.trim();
@@ -903,6 +911,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/search", get(search::search))
         .route("/api/search/ws", get(search::progressive))
         .route("/api/search/one", get(search::one))
+        .route("/api/search/directories", get(directories::browse))
         .route("/api/search/resources", get(sources))
         .route("/api/search/suggestions", get(search::suggestions))
         .route("/api/search/quick", get(search::quick_titles))

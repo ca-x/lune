@@ -1,0 +1,19 @@
+.cloud-directory {
+  margin-block: 1rem;
+  padding: .8rem 1rem;
+  border-radius: 1rem;
+  background: var(--soft);
+}
+.cloud-directory summary { cursor: pointer; font-weight: 600; }
+.cloud-directory p { font-size: .9rem; margin-block: .7rem; }
+.cloud-directory .filter-row { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; }
+.cloud-directory button, .cloud-shares a {
+  padding: .5rem .8rem;
+  border-radius: .7rem;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cloud-directory button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px currentColor; }
+.cloud-shares { display: flex; flex-wrap: wrap; gap: .35rem; }
+.cloud-shares a { text-decoration: underline; text-underline-offset: .2em; }

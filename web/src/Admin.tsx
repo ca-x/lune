@@ -122,6 +122,7 @@ function Subscription({
     try {
       const mediaKeys = [
         "api_site",
+        "pan_sites",
         "lives",
         "live_sources",
         "SourceConfig",
@@ -209,8 +210,8 @@ function Subscription({
         </label>
         <p id="subscription-format">
           {t(
-            "每行一个 HTTP(S) 地址，支持 JSON 和 Base58。CupO-X 订阅可导入苹果 CMS JSON 站点和直播列表。",
-            "Enter one HTTP(S) URL per line. JSON and Base58 are supported. CupO-X imports include Apple CMS JSON sites and live playlists.",
+            "每行一个 HTTP(S) 地址，支持 JSON 和 Base58。CupO-X 订阅可导入苹果 CMS JSON 站点、网盘目录和直播列表。",
+            "Enter one HTTP(S) URL per line. JSON and Base58 are supported. CupO-X imports include Apple CMS JSON sites, cloud directories and live playlists.",
           )}
         </p>
         <Button
@@ -233,6 +234,9 @@ function Subscription({
         {t("保存后每天自动更新", "Refresh daily after saving")}
       </label>
       {error && <Problem>{error}</Problem>}
+      {current?.pan_sites != null && typeof current.pan_sites === "object" && Object.keys(current.pan_sites).length > 0 && (
+        <p>{t("网盘目录可在搜索页按需查询。分享链接将在网盘官网打开。", "Search cloud directories on demand. Shares open on the provider’s website.")} {Object.entries(current.pan_sites).map(([key, row]) => String(row?.name || key)).join(" · ")}</p>
+      )}
       {skipped !== null && (
         <p role="status">
           {skipped > 0 && t(

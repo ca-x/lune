@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useMemo,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -33,6 +34,7 @@ import PlayerStage from "./player-tools/PlayerStage";
 import ProgrammeGuide from "./LiveProgramme";
 import { useLiveFavorites } from "./useLiveFavorites";
 import { useLiveResume } from "./useLiveResume";
+import { channelLines } from "./liveLines";
 import "./live.css";
 type Channel = {
   id: string;
@@ -110,16 +112,18 @@ export default function Live() {
       query("/api/live/channels", { source: source?.key, expectedUser: user }),
       !!source,
     ),
-    channels = listing.data?.data || [],
-    index = channels.findIndex((c) => c.favoriteKey === channelParam || c.id === channelParam),
-    current = channels[index],
+    allLines = listing.data?.data,
+    current = allLines?.find((c) => c.favoriteKey === channelParam || c.id === channelParam),
+    { channels, lines } = useMemo(() => channelLines(allLines ?? [], current), [allLines, current]),
+    index = current ? channels.indexOf(current) : -1,
     groups = [...new Set(channels.map((c) => c.group).filter(Boolean))],
-    matches = channels.filter(
+    matches = (favoritesOnly ? allLines ?? [] : channels).filter(
       (c) =>
         (!group || c.group === group) &&
         (!favoritesOnly || favorites.selected.has(c.favoriteKey)) &&
         c.name.toLowerCase().includes(term.trim().toLowerCase()),
     );
+  const lineIndex = current ? lines.indexOf(current) : -1;
   const resumeSource = sources.data?.find((s) => s.key === resume.channel?.source);
   const resumeListing = useApi<{ data: Channel[] }>(
     query("/api/live/channels", { source: resumeSource?.key, expectedUser: user }),
@@ -194,7 +198,7 @@ export default function Live() {
     if (item.top < frame.top) viewport.scrollTop += item.top - frame.top;
     else if (item.bottom > frame.bottom) viewport.scrollTop += item.bottom - frame.bottom;
   }, [current?.id, presentation]);
-  function tune(channel: Channel, focusPlayer: boolean, resumeFrom?: Source) {
+  function tune(channel: Channel, focusPlayer: boolean, resumeFrom?: Source, playLine = false) {
     const target = resumeFrom ?? source;
     if (!target) return;
     const floating = presentation === "floating";
@@ -218,7 +222,7 @@ export default function Live() {
     returnToResume.current ||= !!resumeFrom;
     toPlayer.current = focusPlayer;
     continueOn.current =
-      resumeFrom || (media.current && !media.current.paused) ? channel.favoriteKey : "";
+      playLine || resumeFrom || (media.current && !media.current.paused) ? channel.favoriteKey : "";
     setParams(
       { source: target.key, channel: channel.favoriteKey },
       {
@@ -406,7 +410,7 @@ export default function Live() {
           <Empty figure="live"
             title={
               favoritesOnly &&
-              !channels.some((channel) =>
+              !allLines?.some((channel) =>
                 favorites.selected.has(channel.favoriteKey),
               )
                 ? t(
@@ -550,6 +554,10 @@ export default function Live() {
                   title={current.name}
                   autoplay={continueOn.current === current.favoriteKey}
                   onElement={setMedia}
+                  onFailure={() => {
+                    const next = lines[lineIndex + 1];
+                    if (next) tune(next, false, undefined, true);
+                  }}
                   onStarted={() => resume.remember({ source: source.key, channel: current.favoriteKey })}
                 />
               </PlayerStage>
@@ -591,6 +599,22 @@ export default function Live() {
                   </>
                 )}
               </nav>
+              {lines.length > 1 && (
+                <label className="live-line">
+                  {t("播放线路", "Stream")}
+                  <select value={current.favoriteKey} onChange={(event) => {
+                    const line = lines.find((c) => c.favoriteKey === event.target.value);
+                    if (line) tune(line, false, undefined, true);
+                  }}>
+                    {lines.map((line, i) => <option key={line.favoriteKey} value={line.favoriteKey}>
+                      {i + 1} / {lines.length}
+                    </option>)}
+                  </select>
+                  <small role="status">{lineIndex < lines.length - 1
+                    ? t("播放失败时自动尝试下一条", "Tries the next stream on failure")
+                    : t("已是最后一条线路", "Last stream")}</small>
+                </label>
+              )}
               <ProgrammeGuide
                 key={`${source.key}-${current.id}`}
                 source={source.key}

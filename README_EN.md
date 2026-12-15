@@ -73,7 +73,7 @@ cargo build --release --locked
 ## Add your first source
 
 1. Open the account menu and choose **Administration → Playback sources → Configuration**.
-2. Open **Import sources from a subscription**. Enter an HTTP(S) address serving JSON or Base58-encoded JSON and select **Fetch subscription**. CupO-X feeds import Apple CMS JSON sites and live playlists. Cloud drive directory sites are skipped. You can also add an Apple CMS JSON endpoint or an M3U or TXT live playlist under **Add a video or live TV source**.
+2. Open **Import sources from a subscription**. Enter an HTTP(S) address serving JSON or Base58-encoded JSON and select **Fetch subscription**. CupO-X feeds import Apple CMS JSON sites, live playlists and MacCMS cloud directories. After a title search, expand **Search cloud directories** and select a site. Baidu, Quark and UC shares open on the provider’s website and may require sign-in. You can also add an Apple CMS JSON endpoint or an M3U or TXT live playlist under **Add a video or live TV source**.
 3. Review the draft, select **Save configuration** and return to the library. Enable daily refresh to pick up subscription changes. Sources you add manually are retained.
 
 Search displays each source as soon as it responds. Playback supports HLS, progressive video and browser-decodable FLV/MPEG-TS streams. You can retry a failed stream or look for the same title on another source. When you switch sources, LUNE matches the episode and resumes at your position. If the episode lists differ and there is no clear match, you can pick an episode to play from the beginning. Returning to search restores the results, filters and scroll position.

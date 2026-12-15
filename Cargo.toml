@@ -1,12 +1,14 @@
 [package]
 name = "lune"
-version = "0.5.6"
+version = "0.5.7"
 edition = "2024"
 rust-version = "1.95"
 description = "Self-hosted video library with an embedded React client"
 license-file = "LICENSE"
 
 [dependencies]
+encoding_rs = "0.8"
+scraper = { version = "0.27", default-features = false }
 aimux-core = "=0.7.0"
 aimux-provider-utils = { version = "=0.7.0", default-features = false }
 aimux-providers = { version = "=0.7.0", default-features = false }

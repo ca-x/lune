@@ -90,6 +90,7 @@ pub(crate) fn validate(config: &Value) -> Result<(), Error> {
     }
     for (group, field) in [
         ("api_site", "api"),
+        ("pan_sites", "api"),
         ("lives", "url"),
         ("live_sources", "url"),
     ] {
@@ -402,6 +403,7 @@ async fn legacy_save(
         crate::openlist::restore(&mut imported, value)?;
         for key in [
             "api_site",
+            "pan_sites",
             "custom_category",
             "CustomCategories",
             "lives",

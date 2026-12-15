@@ -569,3 +569,12 @@
     transform: scale(0.97);
   }
 }
+
+.live-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .6rem;
+  margin-block: .5rem 1rem;
+}
+.live-line select { width: auto; min-height: 2.5rem; padding-inline: .65rem; }

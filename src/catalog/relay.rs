@@ -50,6 +50,8 @@ struct Grant {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     content: Option<ContentScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    live_headers: Option<StreamHeaders>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     mirror: Option<mirrors::Scope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     child: Option<ChildGrant>,
@@ -68,11 +70,17 @@ struct Grant {
 struct ContentScope {
     mature: bool,
     session: String,
-    referer: Option<String>,
-    origin: Option<String>,
-    user_agent: Option<String>,
+    #[serde(flatten)]
+    headers: StreamHeaders,
     #[serde(default)]
     playlist: bool,
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub(super) struct StreamHeaders {
+    pub(super) referer: Option<String>,
+    origin: Option<String>,
+    pub(super) user_agent: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -437,6 +445,7 @@ impl Relay {
     fn grant(&self, cfg: &Sources, source: &Source, f: Feed, address: &str) -> Grant {
         Grant {
             content: None,
+            live_headers: None,
             mirror: None,
             child: None,
             personal: source.personal_revision.is_some(),
@@ -552,8 +561,18 @@ impl Relay {
         );
         video
     }
-    pub(super) fn live(&self, cfg: &Sources, site: &Source, address: &str) -> String {
-        self.mint(cfg, site, Feed::Live, address)
+    pub(super) fn live(
+        &self,
+        cfg: &Sources,
+        site: &Source,
+        address: &str,
+        headers: &StreamHeaders,
+    ) -> String {
+        let mut grant = self.grant(cfg, site, Feed::Live, address);
+        if headers != &StreamHeaders::default() {
+            grant.live_headers = Some(headers.clone());
+        }
+        self.sign(&grant).unwrap_or_default()
     }
 
     pub(super) fn personal_poster(&self, cfg: &Sources, site: &Source, row: &mut Value) {
@@ -593,7 +612,7 @@ impl Relay {
         ua: &str,
         mut target: Url,
         media_headers: Option<&HeaderMap>,
-        content: Option<&ContentScope>,
+        content: Option<&StreamHeaders>,
         require_https: bool,
     ) -> Result<(Url, reqwest::Response)> {
         let clients = self.clients()?;
@@ -612,7 +631,10 @@ impl Relay {
                 return Err(DENIED);
             }
             let mut request = origins.for_hop(configured, &target)?.get(target.clone());
-            request = request.header(header::USER_AGENT, user_agent(ua));
+            request = request.header(
+                header::USER_AGENT,
+                user_agent(content.and_then(|s| s.user_agent.as_deref()).unwrap_or(ua)),
+            );
             if let Some(scope) = content {
                 if let Some(referer) = &scope.referer {
                     request = request.header(header::REFERER, referer);
@@ -805,12 +827,15 @@ pub(crate) fn content_grant(
         .as_str()
         .ok_or_else(|| crate::Error::upstream("Missing playback URL"))?;
     Ok(state.catalog.relay.sign(&Grant {
+        live_headers: None,
         content: Some(ContentScope {
             mature,
             session,
-            referer: field("referer"),
-            origin: field("origin"),
-            user_agent: field("user-agent"),
+            headers: StreamHeaders {
+                referer: field("referer"),
+                origin: field("origin"),
+                user_agent: field("user-agent"),
+            },
             playlist: stream["format"] == "hls",
         }),
         mirror: None,
@@ -896,7 +921,7 @@ pub(super) async fn serve(
             }
             content_source = Source {
                 address: grant.a.clone(),
-                ua: scope.user_agent.clone().unwrap_or_default(),
+                ua: scope.headers.user_agent.clone().unwrap_or_default(),
                 personal_revision: Some(grant.v.clone().into()),
                 ..Default::default()
             };
@@ -966,13 +991,17 @@ pub(super) async fn serve(
         }
         return Ok(response);
     }
+    let stream_headers = grant
+        .live_headers
+        .as_ref()
+        .or_else(|| grant.content.as_ref().map(|s| &s.headers));
     let (mut target, mut origin) = relay
         .request(
             allowed_origin,
             &source.ua,
             url(&grant.a)?,
             Some(&headers),
-            grant.content.as_ref(),
+            stream_headers,
             false,
         )
         .await?;
@@ -994,7 +1023,7 @@ pub(super) async fn serve(
                 &source.ua,
                 target,
                 Some(&HeaderMap::new()),
-                grant.content.as_ref(),
+                stream_headers,
                 false,
             )
             .await?;
@@ -1327,6 +1356,7 @@ mod tests {
         let source = cfg.site("a").unwrap();
         let grant = Grant {
             content: None,
+            live_headers: None,
             mirror: None,
             child: None,
             personal: false,

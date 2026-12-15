@@ -14,7 +14,13 @@ use std::{
 const MAX_JSON: usize = 2 * 1024 * 1024;
 // Base58 conversion is quadratic. Large subscriptions can be served as plain JSON.
 const MAX_BASE58: usize = 64 * 1024;
-const MEDIA_KEYS: [&str; 4] = ["api_site", "lives", "custom_category", "cache_time"];
+const MEDIA_KEYS: [&str; 5] = [
+    "api_site",
+    "pan_sites",
+    "lives",
+    "custom_category",
+    "cache_time",
+];
 
 #[derive(Deserialize)]
 pub(super) struct Subscription {
@@ -126,13 +132,13 @@ impl CombinedFeeds {
     fn new() -> Self {
         Self {
             // An absent group in the complete feed set removes former subscription rows.
-            media: json!({"api_site":{},"lives":{},"custom_category":[]}),
+            media: json!({"api_site":{},"pan_sites":{},"lives":{},"custom_category":[]}),
             categories: HashSet::new(),
         }
     }
 
     fn push(&mut self, mut feed: Value) {
-        for key in ["api_site", "lives"] {
+        for key in ["api_site", "lives", "pan_sites"] {
             if let (Some(sources), Some(incoming)) =
                 (self.media[key].as_object_mut(), feed[key].as_object_mut())
             {
@@ -203,7 +209,7 @@ struct Feed {
     skipped: usize,
 }
 
-fn cupo_source(row: &Value, field: &str) -> Option<(String, Value)> {
+fn cupo_source(row: &Value, field: &str, directory: bool) -> Option<(String, Value)> {
     use sha2::{Digest, Sha256};
 
     let raw = row
@@ -222,7 +228,7 @@ fn cupo_source(row: &Value, field: &str) -> Option<(String, Value)> {
     {
         return None;
     }
-    if field == "api" {
+    if field == "api" && !directory {
         let supported = match &row["type"] {
             Value::Number(n) => matches!(n.as_u64(), Some(1 | 4)),
             Value::String(s) => matches!(s.trim(), "1" | "4" | "cmsJson"),
@@ -278,13 +284,17 @@ fn normalize_cupo(obj: &mut Map<String, Value>) -> Result<usize, Error> {
         converted = true;
         let rows = std::mem::take(rows);
         obj.shift_remove(input);
-        let sources = obj
-            .entry(output)
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .ok_or_else(|| Error::bad("invalid subscription sources"))?;
+        obj.entry(output).or_insert_with(|| json!({}));
         for row in rows {
-            if let Some((key, entry)) = cupo_source(&row, field)
+            let directory = field == "api"
+                && (row["type"] == 2
+                    || matches!(row["type"].as_str(), Some("2" | "pan_html" | "panHtml")));
+            let sources = obj
+                .entry(if directory { "pan_sites" } else { output })
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| Error::bad("invalid subscription sources"))?;
+            if let Some((key, entry)) = cupo_source(&row, field, directory)
                 && !sources.contains_key(&key)
             {
                 sources.insert(key, entry);
@@ -294,14 +304,14 @@ fn normalize_cupo(obj: &mut Map<String, Value>) -> Result<usize, Error> {
         }
     }
     if converted
-        && !["api_site", "lives"].iter().any(|key| {
+        && !["api_site", "lives", "pan_sites"].iter().any(|key| {
             obj.get(*key)
                 .and_then(Value::as_object)
                 .is_some_and(|map| !map.is_empty())
         })
     {
         return Err(Error::bad(
-            "subscription has no supported JSON CMS sites or live playlists",
+            "subscription has no supported CMS sites, cloud directories or live playlists",
         ));
     }
     Ok(skipped)
@@ -388,6 +398,9 @@ fn due(config: &Value) -> Result<Vec<String>, Error> {
 }
 
 fn merge(config: &mut Value, mut remote: Value) {
+    if let Some(directories) = remote.get_mut("pan_sites") {
+        config["pan_sites"] = directories.take();
+    }
     for (key, legacy) in [("api_site", "SourceConfig"), ("lives", "LiveConfig")] {
         let Some(incoming) = remote[key].as_object_mut() else {
             continue;
@@ -566,7 +579,8 @@ mod tests {
             "SiteConfig":{"AllowRegister":true}
         });
         let Feed { media, skipped } = decode_feed(data.to_string().as_bytes()).unwrap();
-        assert_eq!(skipped, 5);
+        assert_eq!(skipped, 4);
+        assert_eq!(media["pan_sites"].as_object().unwrap().len(), 1);
         assert_eq!(media["api_site"].as_object().unwrap().len(), 2);
         assert_eq!(
             media["api_site"]["a"],
@@ -594,10 +608,7 @@ mod tests {
 
     #[test]
     fn cupo_rejects_empty_refresh_and_accepts_mixed_native_feeds() {
-        for sites in [
-            json!([]),
-            json!([{"type":"pan_html","api":"https://pan.test"}]),
-        ] {
+        for sites in [json!([]), json!([{"type":3,"api":"https://pan.test"}])] {
             assert!(decode(json!({"sites":sites,"lives":[]}).to_string().as_bytes()).is_err());
         }
         let data = json!({"api_site":{"native":{"api":"https://native.test"}},
