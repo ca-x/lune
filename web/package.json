@@ -1,7 +1,7 @@
 {
   "name": "lune-web",
   "private": true,
-  "version": "0.5.8",
+  "version": "0.5.9",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,7 @@
     "check": "tsc -b"
   },
   "dependencies": {
-    "@lib-x/cherrystore-sdk": "https://codeload.github.com/lib-x/cherrystore-sdk/tar.gz/39d4c11063ae65b49092d41e8403b71b403ad6cf",
+    "@lib-x/cherrystore-sdk": "https://codeload.github.com/lib-x/cherrystore-sdk/tar.gz/9f773754be8f9cc59164801f2994b91318a19b16",
     "@lucasmarkes/hairline": "0.5.1",
     "@tanstack/react-query": "^5.108.4",
     "animal-island-ui": "4.0.2",
