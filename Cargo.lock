@@ -925,9 +925,9 @@ dependencies = [
 
 [[package]]
 name = "cherrystore-sdk"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b57617f21510366ebd019591bc13624987ca64dcc575339d514a39229903b8f"
+checksum = "2412c3d651697bcf72232ea577598f1b1df624cdb976873ceeaa37c06c47b382"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3380,7 +3380,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lune"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "aes 0.8.4",
  "aimux-core",

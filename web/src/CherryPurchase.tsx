@@ -3,6 +3,7 @@ import { Button } from "./ui";
 import { useLang } from "./preferences";
 import { PurchasePanel, type ConfirmationProps } from "@lib-x/cherrystore-sdk";
 export function CherryPurchase(props: {
+  renew: () => Promise<unknown>;
   install: (file: string) => Promise<void>;
   owner?: string;
   host?: string;

@@ -237,7 +237,10 @@ function LicenseSettings({ license, username, onChanged, onReminder, onDismiss }
         }}>{busy === "remove" ? t("正在移除…", "Removing…") : t("确认移除", "Remove license")}</Button>
       </footer>
     </> : <>
-      <CherryPurchase owner={username} host={license.currentDomain || location.hostname} email={license.email || ""} install={(body) => mutate("import", async (headers) => {
+      <CherryPurchase renew={async () => {
+        if (!isActiveOwner(username)) throw Error();
+        return api(licensePath + "/renewal", { method: "POST", headers: { "X-Lune-User": username } });
+      }} owner={username} host={license.currentDomain || location.hostname} email={license.email || ""} install={(body) => mutate("import", async (headers) => {
         const updated = await api<License>(licensePath, {
           method: "PUT", headers: { ...headers, "Content-Type": "application/octet-stream" }, body,
         });

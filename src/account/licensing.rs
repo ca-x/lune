@@ -631,6 +631,7 @@ async fn child_count(db: &impl ConnectionTrait) -> Result<u64, sea_orm::DbErr> {
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/license", get(status).put(install).delete(remove))
+        .route("/api/license/renewal", axum::routing::post(renewal))
         .route("/api/license/reminder", axum::routing::put(update_reminder))
         .layer(DefaultBodyLimit::max(LIMIT))
 }
@@ -874,6 +875,33 @@ impl Licenses {
             tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
         }
     }
+}
+
+async fn renewal(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    site: RequestSite,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, Error> {
+    require_owner(&state, &user, &headers)?;
+    let path = state
+        .licenses
+        .0
+        .path
+        .as_deref()
+        .ok_or_else(|| storage_error("license path"))?;
+    let bytes = read_file(path)
+        .await
+        .map_err(storage_error)?
+        .ok_or_else(|| Error::bad("LICENSE_INVALID"))?;
+    let p = online::Purchase::parse(&bytes).ok_or_else(|| Error::bad("LICENSE_INVALID"))?;
+    if p.domain != "*" && !site.permitted(&state.licenses.0.configured, &p.domain) {
+        return Err(domain_mismatch());
+    }
+    p.renewal(&path.with_file_name("lune-device.key"))
+        .await
+        .map(Json)
+        .map_err(|_| Error::bad("LICENSE_INVALID"))
 }
 
 async fn install(

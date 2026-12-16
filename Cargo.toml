@@ -1,6 +1,6 @@
 [package]
 name = "lune"
-version = "0.5.12"
+version = "0.5.13"
 edition = "2024"
 rust-version = "1.95"
 description = "Self-hosted video library with an embedded React client"
@@ -65,7 +65,7 @@ rutis = "=0.25.2"
 percent-encoding = "2"
 smb = { version = "=0.12.1", default-features = false, features = ["async", "sign", "encrypt"] }
 vouchkit-core = "=0.1.0"
-cherrystore-sdk = "=0.1.0"
+cherrystore-sdk = "=0.1.1"
 hex = "0.4"
 email_address = { version = "=0.2.9", default-features = false }
 
