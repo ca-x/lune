@@ -1,3 +1,4 @@
+import { CherryPurchase } from "./CherryPurchase";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Crown, FileBadge, HardDrive, Info, Layers, Settings, ShieldCheck, Trash2, Upload } from "lucide-react";
@@ -236,6 +237,12 @@ function LicenseSettings({ license, username, onChanged, onReminder, onDismiss }
         }}>{busy === "remove" ? t("正在移除…", "Removing…") : t("确认移除", "Remove license")}</Button>
       </footer>
     </> : <>
+      <CherryPurchase owner={username} host={license.currentDomain || location.hostname} email={license.email || ""} install={(body) => mutate("import", async (headers) => {
+        const updated = await api<License>(licensePath, {
+          method: "PUT", headers: { ...headers, "Content-Type": "application/octet-stream" }, body,
+        });
+        await onChanged(updated, "import");
+      })} />
       <form className="site-license-setting" aria-label={t("导入授权", "Import license")} onSubmit={install}>
         <h3>{t("导入授权", "Import license")}</h3>
         <p id={fileHint}>{t("选择 .vk 文件以升级或续期。", "Choose a .vk file to upgrade or renew.")}</p>

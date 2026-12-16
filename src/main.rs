@@ -234,6 +234,7 @@ async fn main() -> anyhow::Result<()> {
     state.owner = deployment.resolve(&state).await?;
     let tracking = account::tracking::start(state.clone());
     let backups = account::remote_backup::start(state.clone());
+    tokio::spawn(state.licenses.clone().renew());
     let subscriptions = tokio::spawn(config::refresh_subscriptions(state.clone()));
     let plugin_updates = tokio::spawn(plugin_market::updates::run(state.clone()));
     let content_subscriptions =

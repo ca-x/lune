@@ -190,3 +190,11 @@ bash scripts/test-browser.sh
 开发 Web 时可运行 `cd web && npm ci && npm run dev`，Vite 将 API 转给本机 3000 端口的 Rust 服务。`Test Lune` 在主分支和 PR 上运行格式检查、前端构建与单测、Rust 单测。Chromium、数据库和缓存的集成回归在本地运行。推送 `v*` 标签后，`Release Lune` 自动构建 Linux amd64 和 arm64，发布 GHCR 镜像及带 SHA-256 校验文件的 GitHub Release。
 
 实现对照、可选集成和运行边界见[移植与验收](docs/PORTING.md)。数据库、缓存、恢复与并发测试见[数据一致性审查](docs/DATA.md)。
+
+### 在线购买和迁移
+
+站点所有者可在「站点管理 → 关于 → 授权设置」中选购、使用折扣码、打开支付宝收银台、取消未付款订单和领取文件。商城未上线时仍可手动导入原有离线授权。购买的是软件服务，不含片源或内容版权。请仅使用获授权的内容，遵守版权和使用条款。
+
+在线授权绑定一台实例。迁移时在新站点用原购买邮箱验证，选择授权并确认新域名或 IPv4。签发后保留原到期日，旧授权撤销。请备份数据目录中的 lune-device.key 和 lune-license.vk，不要分享它们。首次激活需要联网，之后通常每天续签。断网可用至已验签租约到期，最长七天且不超过购买期限。退款确认、撤销或迁移后，旧实例联网收到有效撤销证明即停用。购买面板包含中英文隐私条款和售后联系方式。
+
+The site owner can purchase or transfer an online license in Site management → About → License settings. Verify the original purchase email to move to another host or device. Transfers preserve expiry and revoke the previous grant. Offline use is limited to the last verified lease, at most seven days. Existing offline files can still be imported. Software access includes no rights to third-party content.

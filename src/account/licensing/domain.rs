@@ -48,7 +48,12 @@ fn whitelisted(host: &Host<String>, bound: &str) -> bool {
                     .into_iter()
                     .any(|suffix| domain_or_subdomain(name, suffix))
         }
-        Host::Ipv4(addr) => addr.is_loopback() || addr.is_private() || addr.is_link_local(),
+        Host::Ipv4(addr) => {
+            addr.to_string() == bound
+                || addr.is_loopback()
+                || addr.is_private()
+                || addr.is_link_local()
+        }
         Host::Ipv6(addr) => {
             addr.is_loopback()
                 || addr.is_unique_local()

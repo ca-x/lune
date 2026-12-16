@@ -1,5 +1,6 @@
 //! The installed, signed file is authoritative. Requests use its verified claims in memory.
 mod domain;
+mod online;
 #[cfg(test)]
 mod tests;
 
@@ -151,6 +152,7 @@ struct Grant {
     domain: Option<DomainBinding>,
     email: String,
     starts_at: u64,
+    lease_until: Option<u64>,
     expires_at: Option<u64>,
     max_version: Option<(u16, u16, u16)>,
 }
@@ -166,6 +168,7 @@ impl Grant {
 
     fn expired(&self, now: u64) -> bool {
         self.expires_at.is_some_and(|expiry| now >= expiry)
+            || self.lease_until.is_some_and(|until| now >= until)
     }
 
     fn usable(&self, now: u64) -> bool {
@@ -240,6 +243,7 @@ impl Licenses {
                 domain: Some(DomainBinding::Any),
                 email: "fixture@example.test".into(),
                 starts_at: 0,
+                lease_until: None,
                 expires_at: Some(u64::MAX),
                 max_version: None,
             })),
@@ -251,7 +255,7 @@ impl Licenses {
         let path = data_dir.join(FILE);
         let current = match read_file(&path).await {
             Ok(None) => Installed::Included,
-            Ok(Some(bytes)) => verify(&bytes, &AUTHOR).map_or_else(
+            Ok(Some(bytes)) => installed_grant(&bytes, &path).map_or_else(
                 |_| {
                     tracing::warn!("installed LUNE license is invalid");
                     Installed::Invalid
@@ -498,6 +502,7 @@ fn verify(input: &[u8], author: &Verifier) -> Result<Grant, Error> {
         edition,
         domain,
         email: claim.subject.clone(),
+        lease_until: None,
         starts_at: claim.issued_at.max(claim.not_before.unwrap_or_default()),
         expires_at: claim.expires_at,
         max_version: claim.max_app_version,
@@ -799,6 +804,78 @@ async fn update_reminder(
     Ok(Json(reminder))
 }
 
+fn installed_grant(bytes: &[u8], path: &Path) -> Result<Grant, Error> {
+    let Some(p) = online::Purchase::parse(bytes) else {
+        return verify(bytes, &AUTHOR);
+    };
+    let g = p
+        .verify(&path.with_file_name("lune-device.key"), unix_time())
+        .map_err(|_| Error::bad("LICENSE_INVALID"))?;
+    let domain = if let Ok(ip) = p.domain.parse::<std::net::Ipv4Addr>() {
+        DomainBinding::Exact(ip.to_string())
+    } else {
+        DomainBinding::parse(&p.domain).ok_or_else(|| Error::bad("LICENSE_INVALID"))?
+    };
+    Ok(Grant {
+        id: g.id,
+        edition: if g.tier == 2 {
+            Edition::Professional
+        } else {
+            Edition::Ultimate
+        },
+        domain: Some(domain),
+        email: g.subject,
+        starts_at: 0,
+        expires_at: Some(g.paid_until),
+        lease_until: Some(g.until),
+        max_version: None,
+    })
+}
+
+static LICENSE_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+impl Licenses {
+    pub(crate) async fn renew(self) {
+        let Some(path) = self.0.path.clone() else {
+            return;
+        };
+        loop {
+            let mut delay = 5;
+            if let Ok(Some(original)) = read_file(&path).await
+                && let Some(mut p) = online::Purchase::parse(&original)
+                && matches!(
+                    p.watch(&path.with_file_name("lune-device.key"), unix_time())
+                        .await
+                        .inspect_err(|_| delay = 60),
+                    Ok(true)
+                )
+                && let Ok(bytes) = serde_json::to_vec(&p)
+            {
+                let active = !p.revoked_locally();
+                // A concurrent owner import or removal wins over this network response.
+                let _guard = super::background_write().await;
+                let _write = LICENSE_WRITE.lock().await;
+                if read_file(&path).await.ok().flatten().as_ref() == Some(&original) {
+                    let current = if active {
+                        installed_grant(&bytes, &path).map_or(Installed::Invalid, Installed::Signed)
+                    } else {
+                        Installed::Invalid
+                    };
+                    let file = path.clone();
+                    if matches!(
+                        tokio::task::spawn_blocking(move || persist(&file, &bytes)).await,
+                        Ok(Ok(_))
+                    ) || !active
+                    {
+                        *self.0.current.write().expect("license lock") = current;
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+        }
+    }
+}
+
 async fn install(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -807,7 +884,28 @@ async fn install(
     data: Bytes,
 ) -> Result<Json<Status>, Error> {
     require_owner(&state, &user, &headers)?;
-    let grant = verify(&data, &AUTHOR)?;
+    let (grant, data) = if let Some(mut p) = online::Purchase::parse(&data) {
+        let path = state
+            .licenses
+            .0
+            .path
+            .as_deref()
+            .ok_or_else(|| storage_error("license path"))?;
+        if p.domain != "*" && !site.permitted(&state.licenses.0.configured, &p.domain) {
+            return Err(domain_mismatch());
+        }
+        if !p
+            .update(&path.with_file_name("lune-device.key"), unix_time())
+            .await
+            .map_err(|_| Error::bad("LICENSE_INVALID"))?
+        {
+            return Err(Error::bad("LICENSE_EXPIRED"));
+        }
+        let bytes = serde_json::to_vec(&p).map_err(storage_error)?;
+        (installed_grant(&bytes, path)?, Bytes::from(bytes))
+    } else {
+        (verify(&data, &AUTHOR)?, data)
+    };
     change(state, site, headers, Change::Install { grant, data }).await
 }
 
@@ -854,6 +952,7 @@ async fn change(
     // Keep the database locks and file update alive if the client disconnects.
     tokio::spawn(async move {
         let _restore = super::background_write().await;
+        let _write = LICENSE_WRITE.lock().await;
         let tx = state.db.begin().await?;
         storage::lock_viewer(&tx, &state.owner).await?;
         super::lock_live_session(&tx, &state.owner, &headers).await?;

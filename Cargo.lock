@@ -924,6 +924,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cherrystore-sdk"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b57617f21510366ebd019591bc13624987ca64dcc575339d514a39229903b8f"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "hex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "vouchkit-client",
+ "vouchkit-core",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1978,6 +1995,16 @@ checksum = "33fee0259ffdc3d7bd64438b6b08437884d4df5700f9cb8a23b079c3958ae578"
 dependencies = [
  "num 0.4.3",
  "num-bigint 0.4.8",
+]
+
+[[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
 ]
 
 [[package]]
@@ -3353,7 +3380,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lune"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "aes 0.8.4",
  "aimux-core",
@@ -3368,6 +3395,7 @@ dependencies = [
  "bs58",
  "cbc 0.1.2",
  "chacha20poly1305",
+ "cherrystore-sdk",
  "chrono",
  "dotenvy",
  "ed25519-dalek 2.2.0",
@@ -3376,6 +3404,7 @@ dependencies = [
  "fast2s",
  "flate2",
  "futures-util",
+ "hex",
  "hmac 0.12.1",
  "html-escape",
  "http-body",
@@ -7178,6 +7207,23 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vouchkit-client"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9154ca73644fe2b54d82045b5558d028d3fdf2a9dff2b6bdaca5e8ab06bcd6f7"
+dependencies = [
+ "async-trait",
+ "fs2",
+ "libc",
+ "postcard",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "vouchkit-core",
+ "zeroize",
+]
 
 [[package]]
 name = "vouchkit-core"
