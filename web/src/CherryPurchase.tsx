@@ -1,5 +1,7 @@
+import IdentityDialog from "./IdentityDialog";
+import { Button } from "./ui";
 import { useLang } from "./preferences";
-import { PurchasePanel } from "@lib-x/cherrystore-sdk";
+import { PurchasePanel, type ConfirmationProps } from "@lib-x/cherrystore-sdk";
 export function CherryPurchase(props: {
   install: (file: string) => Promise<void>;
   owner?: string;
@@ -11,6 +13,7 @@ export function CherryPurchase(props: {
   return (
     <PurchasePanel
       {...props}
+      Confirmation={PurchaseConfirmation}
       gateway="https://store.czyt.eu.org"
       product="81c1822e-0ae1-47da-be08-a0ec84e716db"
       en={en}
@@ -21,5 +24,17 @@ export function CherryPurchase(props: {
         "Software only. No content or streaming rights are included. Use authorized sources and respect technical protections.",
       )}
     />
+  );
+}
+
+function PurchaseConfirmation({ title, message, back, accept, dismiss }: ConfirmationProps) {
+  return (
+    <IdentityDialog title={title} onDismiss={dismiss}>
+      <p>{message}</p>
+      <footer>
+        <Button autoFocus onPress={dismiss}>{back}</Button>
+        <Button className="identity-danger" onPress={accept}>{title}</Button>
+      </footer>
+    </IdentityDialog>
   );
 }
